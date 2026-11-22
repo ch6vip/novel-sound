@@ -674,12 +674,16 @@ class _AudioPlaybackController extends ChangeNotifier
       final source = await _loadSourceWithRetry(itemId);
       if (!_current(generation)) return;
       final uri = Uri.tryParse(source.url);
-      // 离线命中给的是 `file://<path>`：本地文件桥不经 HTTP，没有 host。
+      // 离线命中给的是 `file://<path>` 或 SAF `content://<document>`：
+      // 两者都不经 HTTP，没有 host。
       final isLocalFile = uri != null && uri.scheme == 'file';
+      final isSafDocument = uri != null && uri.scheme == 'content';
       if (source.itemId != itemId ||
           uri == null ||
-          !(isLocalFile || const ['https', 'http'].contains(uri.scheme)) ||
-          (!isLocalFile && uri.host.isEmpty)) {
+          !(isLocalFile ||
+              isSafDocument ||
+              const ['https', 'http'].contains(uri.scheme)) ||
+          (!isLocalFile && !isSafDocument && uri.host.isEmpty)) {
         throw const FormatException('Invalid audio source');
       }
       await released;
@@ -871,6 +875,11 @@ class _AudioPlaybackController extends ChangeNotifier
     try {
       final cached = await store.chapter(itemId, toneId: toneId);
       if (cached == null) return null;
+      if (cached.plain) {
+        // SAF 的 content:// 不能用 File.exists 同步探测；记录由导出通道
+        // 在 rename 成功后写入，文件被外部删除时由播放器报错并允许重下。
+        return cached.toSource();
+      }
       // 用同步探测：这一层会在 widget 测试的 fake-async 区域里跑，真异步
       // 文件 I/O 在那里永不完成（CRIT-014 同源）。
       if (!File(cached.filePath).existsSync()) return null;

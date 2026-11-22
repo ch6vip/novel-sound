@@ -130,13 +130,14 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
       remaining: remaining,
       cachedCount: cachedCount,
     );
+    final title = widget.extraSection == null ? '章节缓存' : '离线下载';
     switch (widget.shell) {
       case ChapterCacheShell.home:
-        return HomeSheetFrame(title: '章节缓存', children: children);
+        return HomeSheetFrame(title: title, children: children);
       case ChapterCacheShell.reader:
         return ReaderSettingsSheetFrame(
           preset: widget.readerPreset,
-          title: '章节缓存',
+          title: title,
           closeTooltip: '关闭',
           scrollKey: const ValueKey('chapter-cache-scroll'),
           children: children,
@@ -175,16 +176,11 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
         ),
       ];
     }
-    return [
-      Text(widget.book.title),
-      const SizedBox(height: 6),
-      Text('已缓存 $cachedCount / ${widget.book.chapters.length} 章'),
-      const SizedBox(height: 16),
-      Text(
-        widget.includeCurrentChapter
-            ? '从当前章节开始缓存，已有缓存会自动复用。插图首次查看需要联网，显示后会自动缓存。'
-            : '阅读过的章节会自动保存，也可提前缓存后续章节。插图首次查看需要联网，显示后会自动缓存。',
-      ),
+    final description = widget.includeCurrentChapter
+        ? '从当前章节开始缓存，已有缓存会自动复用；插图首次查看需联网。'
+        : '阅读过的章节会自动保存，也可提前缓存后续章节；插图首次查看需联网。';
+    final textContent = <Widget>[
+      Text(description),
       const SizedBox(height: 16),
       if (remaining == 0)
         const Text('当前已是最后一章')
@@ -237,11 +233,32 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
       if (message != null) ...[const SizedBox(height: 12), Text(message)],
       const SizedBox(height: 12),
       Text(
-        '关闭此面板会停止下载。「全部下载」的章节会一直保留；自动缓存的章节最多保留 '
-        '$capacity 章或 80 MB，超出后清理较久未读的。',
+        '关闭此面板会停止下载；「全部下载」会保留，自动缓存最多 '
+        '$capacity 章或 80 MB。',
         style: Theme.of(context).textTheme.bodySmall,
       ),
-      if (widget.extraSection != null) widget.extraSection!,
+    ];
+    final cacheCount = Text(
+      '已缓存 $cachedCount / ${widget.book.chapters.length} 章',
+    );
+    if (widget.extraSection != null) {
+      return [
+        Text(widget.book.title),
+        widget.extraSection!,
+        const Divider(height: 32),
+        Text('正文缓存', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 6),
+        cacheCount,
+        const SizedBox(height: 12),
+        ...textContent,
+      ];
+    }
+    return [
+      Text(widget.book.title),
+      const SizedBox(height: 6),
+      cacheCount,
+      const SizedBox(height: 16),
+      ...textContent,
     ];
   }
 
@@ -407,14 +424,14 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
               const SizedBox(height: 16),
               Text(
                 widget.includeCurrentChapter
-                    ? '从当前章节开始缓存，已有缓存自动复用。插图首次查看需联网，显示后自动缓存。'
-                    : '阅读过的章节自动保存，可提前缓存后续章节。插图首次查看需联网，显示后自动缓存。',
+                    ? '从当前章节开始缓存，已有缓存自动复用；插图首次查看需联网。'
+                    : '阅读过的章节自动保存，可提前缓存后续章节；插图首次查看需联网。',
                 style: secondary,
               ),
               const SizedBox(height: 8),
               Text(
-                '关闭面板会停止下载。「全部下载」一直保留；自动缓存最多保留 '
-                '$capacity 章或 80 MB，超出后清理较久未读的。',
+                '关闭面板会停止下载；「全部下载」会保留，自动缓存最多 '
+                '$capacity 章或 80 MB。',
                 style: secondary,
               ),
               if (widget.extraSection != null) widget.extraSection!,

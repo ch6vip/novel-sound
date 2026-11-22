@@ -70,6 +70,26 @@ class _MemoryAudioStore implements AudioDownloadStore {
   }
 
   @override
+  Future<AudioDownloadSummary> summary({
+    String? bookId,
+    String? toneId,
+  }) async => const AudioDownloadSummary();
+
+  @override
+  Future<List<CachedAudioEncryptedBook>> encryptedBooks() async => const [];
+
+  @override
+  Future<void> removeEncryptedChapter(
+    String itemId, {
+    required String toneId,
+  }) async {
+    chapters.remove('$itemId|$toneId');
+  }
+
+  @override
+  Future<void> clearEncryptedCache({String? bookId, String? toneId}) async {}
+
+  @override
   Future<int> totalBytes() async => 0;
 }
 

@@ -1319,6 +1319,7 @@ class _AudioPageState extends State<AudioPage> {
           cover: c._cover,
           toneId: c._toneId,
           chapters: c._chapters,
+          toneName: c._mode == 'narrator' ? _narratorLabel : '智能朗读',
         ),
       ),
     );

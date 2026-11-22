@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_library(sp_crypto_core STATIC
     crypto_core/sp_error.c
     crypto_core/sp_stream.c
+    crypto_core/sp_export.c
     crypto_core/mp4_cenc.c
     crypto_core/sp_aes.c
     third_party/tiny_aes/aes.c

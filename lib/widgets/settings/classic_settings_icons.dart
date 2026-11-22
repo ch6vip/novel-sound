@@ -36,6 +36,7 @@ IconData classicSettingsIcon(String title, IconData fallback) =>
       '问题反馈' => LucideIcons.message_square,
       '朗读引擎' => LucideIcons.audio_lines,
       '小说离线缓存' => LucideIcons.bookmark,
+      '听书音频缓存' => LucideIcons.headphones,
       '短剧离线缓存' => LucideIcons.clapperboard,
       '书架点书直接进入阅读' => LucideIcons.book_open,
       '小说阅读器' => LucideIcons.book_open_check,

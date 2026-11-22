@@ -168,6 +168,97 @@ class _MemoryStore implements AudioDownloadStore {
   }
 
   @override
+  Future<AudioDownloadSummary> summary({String? bookId, String? toneId}) async {
+    var downloadedChapters = 0;
+    var downloadedBytes = 0;
+    var encryptedChapters = 0;
+    var encryptedBytes = 0;
+    for (final chapter in chapters.values) {
+      if (bookId != null && chapter.bookId != bookId) continue;
+      if (toneId != null && chapter.toneId != toneId) continue;
+      downloadedChapters++;
+      downloadedBytes += chapter.bytes;
+      if (!chapter.plain || chapter.encryptedPath.isNotEmpty) {
+        encryptedChapters++;
+        encryptedBytes += chapter.plain
+            ? chapter.encryptedBytes
+            : chapter.bytes;
+      }
+    }
+    return AudioDownloadSummary(
+      downloadedChapters: downloadedChapters,
+      downloadedBytes: downloadedBytes,
+      encryptedChapters: encryptedChapters,
+      encryptedBytes: encryptedBytes,
+    );
+  }
+
+  @override
+  Future<List<CachedAudioEncryptedBook>> encryptedBooks() async {
+    final grouped = <String, List<CachedAudioChapter>>{};
+    for (final chapter in chapters.values) {
+      if (chapter.plain && chapter.encryptedPath.isEmpty) continue;
+      grouped
+          .putIfAbsent(
+            '${chapter.bookId}|${chapter.toneId}',
+            () => <CachedAudioChapter>[],
+          )
+          .add(chapter);
+    }
+    return [
+      for (final entry in grouped.entries)
+        CachedAudioEncryptedBook(
+          bookId: entry.value.first.bookId,
+          toneId: entry.value.first.toneId,
+          title: '测试书',
+          toneName: '',
+          cover: '',
+          chapters: entry.value,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> removeEncryptedChapter(
+    String itemId, {
+    required String toneId,
+  }) async {
+    final key = '$itemId|$toneId';
+    final chapter = chapters[key];
+    if (chapter == null) return;
+    if (chapter.plain) {
+      chapters[key] = CachedAudioChapter(
+        bookId: chapter.bookId,
+        itemId: chapter.itemId,
+        toneId: chapter.toneId,
+        title: chapter.title,
+        index: chapter.index,
+        keyHex: chapter.keyHex,
+        bytes: chapter.bytes,
+        filePath: chapter.filePath,
+        cachedAt: chapter.cachedAt,
+        durationMs: chapter.durationMs,
+        plain: true,
+        targetLabel: chapter.targetLabel,
+      );
+    } else {
+      chapters.remove(key);
+    }
+    _changes.value++;
+  }
+
+  @override
+  Future<void> clearEncryptedCache({String? bookId, String? toneId}) async {
+    chapters.removeWhere(
+      (_, chapter) =>
+          (bookId == null || chapter.bookId == bookId) &&
+          (toneId == null || chapter.toneId == toneId) &&
+          !chapter.plain,
+    );
+    _changes.value++;
+  }
+
+  @override
   Future<int> totalBytes() async =>
       chapters.values.fold<int>(0, (sum, chapter) => sum + chapter.bytes);
 }
@@ -508,4 +599,69 @@ void main() {
     await settle(engine);
     expect(engine.value.length, firstCount);
   });
+
+  test(
+    'an encrypted cache is reused without resolving the audio anew',
+    () async {
+      final first = downloader();
+      await first.enqueue(book: book(), chapters: [chapterOne()]);
+      await settle(first);
+      expect(store.chapters['ch1|toneA'], isNotNull);
+
+      var resolves = 0;
+      final second = downloader(
+        resolve: (bookId, itemId, toneId) async {
+          resolves++;
+          throw StateError('已有加密缓存不应重新取流');
+        },
+      );
+      await second.enqueue(book: book(), chapters: [chapterOne()]);
+      await settle(second);
+
+      expect(resolves, 0);
+      expect(second.value.single.status, AudioDownloadStatus.completed);
+    },
+  );
+
+  test(
+    'a plain-only export does not block downloading encrypted audio',
+    () async {
+      store.chapters['ch1|toneA'] = CachedAudioChapter(
+        bookId: 'book1',
+        itemId: 'ch1',
+        toneId: 'toneA',
+        title: '一',
+        index: 0,
+        keyHex: '',
+        bytes: 100,
+        filePath:
+            'content://com.android.externalstorage.documents/document/'
+            'primary%3AMusic%2Fch1.m4a',
+        cachedAt: 1,
+        plain: true,
+        targetLabel: '测试书-音色/001 一.m4a',
+      );
+      var resolves = 0;
+      final engine = downloader(
+        resolve: (bookId, itemId, toneId) async {
+          resolves++;
+          return AudioSource(
+            itemId: itemId,
+            url: cdn.url,
+            toneId: toneId,
+            keyHex: '00112233445566778899aabbccddeeff',
+            duration: const Duration(seconds: 42),
+          );
+        },
+      );
+      await engine.enqueue(book: book(), chapters: [chapterOne()]);
+      await settle(engine);
+
+      expect(resolves, 1);
+      final cached = store.chapters['ch1|toneA'];
+      expect(cached, isNotNull);
+      expect(cached!.plain, isFalse);
+      expect(File(cached.filePath).readAsBytesSync(), content);
+    },
+  );
 }

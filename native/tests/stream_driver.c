@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #condition); return 1; \
@@ -267,11 +269,26 @@ static int mutate(const char *path) {
     return 0;
 }
 
+static int export_file(const char *path, const char *output) {
+    int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd >= 0);
+    sp_error error = {0};
+    uint64_t written = 0;
+    sp_status status = sp_export_to_fd(path, fd, key, &written, &error);
+    if (status != SP_OK) {
+        fprintf(stderr, "Export failed: %d %s\n", status, error.message);
+    }
+    CHECK(status == SP_OK);
+    CHECK(written > 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "compare") == 0) return compare(argv[2], argv[3]);
     if (argc == 4 && strcmp(argv[1], "decrypt") == 0) return decrypt(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "export") == 0) return export_file(argv[2], argv[3]);
     if (argc == 3 && strcmp(argv[1], "reject") == 0) return reject(argv[2]);
     if (argc == 3 && strcmp(argv[1], "mutate") == 0) return mutate(argv[2]);
-    fprintf(stderr, "Usage: stream_driver compare|decrypt input output; reject|mutate input\n");
+    fprintf(stderr, "Usage: stream_driver compare|decrypt|export input output; reject|mutate input\n");
     return 2;
 }

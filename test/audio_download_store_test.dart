@@ -42,6 +42,7 @@ void main() {
     int bytes = 2048,
     String? filePath,
     int? durationMs = 61000,
+    int cachedAt = 1700000000000,
   }) {
     final file = File(
       filePath ?? '${audioDir.path}${Platform.pathSeparator}$itemId.m4a',
@@ -59,8 +60,38 @@ void main() {
       keyHex: keyHex,
       bytes: bytes,
       filePath: file.path,
-      cachedAt: 1700000000000,
+      cachedAt: cachedAt,
       durationMs: durationMs,
+    );
+  }
+
+  CachedAudioChapter plainChapter({
+    String bookId = 'book1',
+    String itemId = 'ch1',
+    String toneId = 'toneA',
+    int plainBytes = 1000,
+    int encryptedBytes = 2000,
+    int cachedAt = 1700000000000,
+  }) {
+    final encrypted = File(
+      '${audioDir.path}${Platform.pathSeparator}$itemId-$toneId-enc.m4a',
+    )..writeAsBytesSync(List<int>.filled(16, 7));
+    return CachedAudioChapter(
+      bookId: bookId,
+      itemId: itemId,
+      toneId: toneId,
+      title: '第 $itemId 章',
+      index: 0,
+      keyHex: 'aabbccdd00112233445566778899aabb',
+      bytes: plainBytes,
+      filePath:
+          'content://com.android.externalstorage.documents/document/'
+          'primary%3AMusic%2F$itemId.m4a',
+      cachedAt: cachedAt,
+      plain: true,
+      targetLabel: '书名-音色/001 第$itemId章.m4a',
+      encryptedPath: encrypted.path,
+      encryptedBytes: encryptedBytes,
     );
   }
 
@@ -155,6 +186,144 @@ void main() {
     expect(await store.totalBytes(), 3500);
     await store.removeChapter('ch1', toneId: 'toneA');
     expect(await store.totalBytes(), 2500);
+  });
+
+  test(
+    'summary keeps plain export and retained encrypted cache separate',
+    () async {
+      await store.saveChapter(
+        plainChapter(itemId: 'ch1', plainBytes: 1000, encryptedBytes: 2000),
+      );
+      await store.saveChapter(
+        plainChapter(
+          itemId: 'ch2',
+          plainBytes: 3000,
+          encryptedBytes: 4000,
+          cachedAt: 1700000001000,
+        ),
+      );
+      final scoped = await store.summary(bookId: 'book1', toneId: 'toneA');
+      expect(scoped.downloadedChapters, 2);
+      expect(scoped.downloadedBytes, 4000);
+      expect(scoped.encryptedChapters, 2);
+      expect(scoped.encryptedBytes, 6000);
+      expect(scoped.latestExportLabel, '书名-音色/001 第ch2章.m4a');
+
+      final other = await store.summary(bookId: 'book2', toneId: 'toneA');
+      expect(other.downloadedChapters, 0);
+      expect(other.encryptedChapters, 0);
+    },
+  );
+
+  test('clearEncryptedCache deletes only encrypted copies', () async {
+    final plain = plainChapter();
+    await store.saveChapter(plain);
+    final encrypted = File(plain.encryptedPath);
+    expect(encrypted.existsSync(), isTrue);
+
+    await store.clearEncryptedCache();
+
+    expect(encrypted.existsSync(), isFalse);
+    final cached = await store.chapter('ch1', toneId: 'toneA');
+    expect(cached, isNotNull);
+    expect(cached!.plain, isTrue);
+    expect(cached.keyHex, isEmpty);
+    expect(cached.encryptedPath, isEmpty);
+    final summary = await store.summary(bookId: 'book1', toneId: 'toneA');
+    expect(summary.downloadedChapters, 1);
+    expect(summary.encryptedChapters, 0);
+    final box = Hive.box<dynamic>('audio_download_v1_enc');
+    expect(box.get('key:ch1|toneA'), isNull);
+  });
+
+  test(
+    'removing a plain record also removes its retained encrypted file',
+    () async {
+      final plain = plainChapter();
+      await store.saveChapter(plain);
+      await store.removeChapter('ch1', toneId: 'toneA');
+      expect(File(plain.encryptedPath).existsSync(), isFalse);
+      expect(await store.chapter('ch1', toneId: 'toneA'), isNull);
+    },
+  );
+
+  test(
+    'encryptedBooks groups by book and tone and only lists retained copies',
+    () async {
+      await store.ensureBook(
+        CachedAudioBook(
+          bookId: 'book1',
+          title: '测试书',
+          cover: '',
+          toneId: 'toneA',
+          toneName: '旁白：小明',
+          chapters: [
+            Chapter(itemId: 'ch1', title: '一', volumeName: ''),
+            Chapter(itemId: 'ch2', title: '二', volumeName: ''),
+          ],
+        ),
+      );
+      await store.saveChapter(chapter(itemId: 'ch1', bytes: 1000));
+      await store.saveChapter(
+        plainChapter(itemId: 'ch2', plainBytes: 300, encryptedBytes: 2000),
+      );
+      await store.saveChapter(
+        chapter(itemId: 'ch3', bookId: 'book2', toneId: 'toneB', bytes: 500),
+      );
+
+      final books = await store.encryptedBooks();
+      expect(books.length, 2);
+      final first = books.firstWhere((book) => book.toneId == 'toneA');
+      expect(first.title, '测试书');
+      expect(first.toneName, '旁白：小明');
+      expect(first.chapterCount, 2);
+      expect(first.bytes, 3000);
+      expect(first.chapters.map((chapter) => chapter.itemId), ['ch1', 'ch2']);
+      expect(first.chapters.first.plain, isFalse);
+      expect(first.chapters.last.plain, isTrue);
+    },
+  );
+
+  test('removeEncryptedChapter keeps a plain export record', () async {
+    final plain = plainChapter();
+    await store.saveChapter(plain);
+    await store.removeEncryptedChapter('ch1', toneId: 'toneA');
+    expect(File(plain.encryptedPath).existsSync(), isFalse);
+    final cached = await store.chapter('ch1', toneId: 'toneA');
+    expect(cached, isNotNull);
+    expect(cached!.plain, isTrue);
+    expect(cached.encryptedPath, isEmpty);
+    expect(cached.keyHex, isEmpty);
+    final summary = await store.summary(bookId: 'book1', toneId: 'toneA');
+    expect(summary.encryptedChapters, 0);
+    expect(await store.encryptedBooks(), isEmpty);
+  });
+
+  test('removeEncryptedChapter deletes an encrypted-only chapter', () async {
+    final cached = chapter();
+    await store.saveChapter(cached);
+    await store.removeEncryptedChapter('ch1', toneId: 'toneA');
+    expect(File(cached.filePath).existsSync(), isFalse);
+    expect(await store.chapter('ch1', toneId: 'toneA'), isNull);
+    final box = Hive.box<dynamic>('audio_download_v1_enc');
+    expect(box.get('key:ch1|toneA'), isNull);
+  });
+
+  test('clearEncryptedCache can be scoped to one book and tone', () async {
+    await store.saveChapter(
+      chapter(itemId: 'ch1', bookId: 'book1', toneId: 'toneA'),
+    );
+    await store.saveChapter(
+      chapter(itemId: 'ch2', bookId: 'book1', toneId: 'toneB'),
+    );
+    await store.saveChapter(
+      chapter(itemId: 'ch3', bookId: 'book2', toneId: 'toneA'),
+    );
+    await store.clearEncryptedCache(bookId: 'book1', toneId: 'toneA');
+    expect(await store.encryptedBooks(), hasLength(2));
+    expect(await store.chapter('ch1', toneId: 'toneA'), isNull);
+    expect(await store.chapter('ch2', toneId: 'toneB'), isNotNull);
+    expect(await store.chapter('ch3', toneId: 'toneA'), isNotNull);
   });
 
   test('ensureBook stores the catalogue without inventing chapters', () async {

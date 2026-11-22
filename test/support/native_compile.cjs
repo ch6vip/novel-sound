@@ -26,6 +26,7 @@ function compileDriver() {
     'native/tests/stream_driver.c',
     'native/crypto_core/sp_error.c',
     'native/crypto_core/sp_stream.c',
+    'native/crypto_core/sp_export.c',
     'native/crypto_core/mp4_cenc.c',
     'native/crypto_core/sp_aes.c',
     'native/third_party/tiny_aes/aes.c',

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define SP_JNI_BUFFER_BYTES (64u * 1024u)
 
@@ -535,4 +536,45 @@ JNIEXPORT jint JNICALL Java_com_example_shortplay_CryptoNative_nativePrewarmHead
 JNIEXPORT jint JNICALL Java_com_example_shortplay_CryptoNative_nativePrewarm(
         JNIEnv *env, jobject instance, jstring url, jstring key_hex) {
     return Java_com_example_shortplay_CryptoNative_nativePrewarmHeaderOnly(env, instance, url, key_hex);
+}
+
+/* 导出已下载完整的加密音频到 SAF Document 的 fd。输出 fd 由 C 层关闭；
+ * 成功返回明文字节数，失败抛出 IOException，调用方负责删除 .part。 */
+JNIEXPORT jlong JNICALL Java_com_example_shortplay_CryptoNative_nativeExportAudio(
+        JNIEnv *env, jclass type, jstring input_path, jint output_fd, jbyteArray key_bytes) {
+    (void)type;
+    if (input_path == NULL || key_bytes == NULL) {
+        if (output_fd >= 0) close(output_fd);
+        throw_io(env, "audio export requires input path and key");
+        return -1;
+    }
+    const jsize key_length = (*env)->GetArrayLength(env, key_bytes);
+    if (key_length != 16) {
+        if (output_fd >= 0) close(output_fd);
+        throw_io(env, "audio export requires a 16-byte content key");
+        return -1;
+    }
+    const char *path = (*env)->GetStringUTFChars(env, input_path, NULL);
+    if (path == NULL) {
+        if (output_fd >= 0) close(output_fd);
+        return -1;
+    }
+    jbyte *key = (*env)->GetByteArrayElements(env, key_bytes, NULL);
+    if (key == NULL) {
+        (*env)->ReleaseStringUTFChars(env, input_path, path);
+        if (output_fd >= 0) close(output_fd);
+        return -1;
+    }
+    sp_error error = {0};
+    uint64_t written = 0;
+    const sp_status status = sp_export_to_fd(
+            path, output_fd, (const uint8_t *)key, &written, &error);
+    memset(key, 0, (size_t)key_length);
+    (*env)->ReleaseByteArrayElements(env, key_bytes, key, JNI_ABORT);
+    (*env)->ReleaseStringUTFChars(env, input_path, path);
+    if (status != SP_OK) {
+        throw_io(env, error.message[0] ? error.message : "audio export failed");
+        return -1;
+    }
+    return (jlong)written;
 }

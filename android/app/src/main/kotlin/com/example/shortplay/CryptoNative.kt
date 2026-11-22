@@ -67,6 +67,18 @@ object CryptoNative {
     @JvmStatic external fun nativePlayerStreamSize(handle: Long): Long
 
     @JvmStatic external fun nativePlayerStreamClose(handle: Long)
+
+    /** 明文导出：outputFd 由 native 层接管并关闭。 */
+    @JvmStatic external fun nativeExportAudio(inputPath: String, outputFd: Int, key: ByteArray): Long
+
+    /**
+     * 把已下载完整的加密音频导出到 SAF Document 的 fd。输出 fd 由 native 层
+     * 关闭；成功返回明文字节数。失败时由调用方删除尚未改名的 .part。
+     */
+    fun exportAudio(inputPath: String, outputFd: Int, key: ByteArray): Long {
+        require(key.size == 16) { "A CENC content key must contain 16 bytes" }
+        return nativeExportAudio(inputPath, outputFd, key)
+    }
 }
 
 /**

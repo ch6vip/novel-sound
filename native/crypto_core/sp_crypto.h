@@ -50,6 +50,13 @@ int64_t sp_stream_size(const sp_stream *stream);
 void sp_stream_cancel(sp_stream *stream);
 void sp_stream_close(sp_stream *stream);
 
+/* 把本地加密文件导出成明文 MP4/M4A。output_fd 由本函数接管并关闭；
+ * progress 可选，用于从另一线程观察已写字节数。调用方应先让输出落在
+ * .part 上，SP_OK 后再 rename，失败时删除半成品。 */
+sp_status sp_export_to_fd(
+        const char *input_path, int output_fd, const uint8_t key[16],
+        uint64_t *progress, sp_error *error);
+
 #ifdef __cplusplus
 }
 #endif

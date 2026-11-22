@@ -6,11 +6,20 @@ import 'package:flutter/foundation.dart';
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
 import 'api_client.dart';
+import 'audio_download_preferences.dart';
 import 'audio_download_store.dart';
 import 'audio_download_transfer.dart';
+import 'audio_export_channel.dart';
 import 'download_resume_store.dart';
 
-enum AudioDownloadStatus { waiting, downloading, paused, completed, failed }
+enum AudioDownloadStatus {
+  waiting,
+  downloading,
+  exporting,
+  paused,
+  completed,
+  failed,
+}
 
 /// 一个听书音频下载任务的不可变快照：弹层与管理界面都按它渲染。
 @immutable
@@ -605,6 +614,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
           }
         }
       }
+      await _exportPlainIfNeeded(key, run);
       if (run.stage == DownloadRunStage.transferring) _check(key, run);
       if (!run.discardRequested &&
           identical(_tasks[key], task) &&
@@ -664,24 +674,108 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     durationMs: durationMs,
   );
 
+  /// 下载完成后按设置自动导出明文。
+  ///
+  /// 加密终稿先正常提交，保证导出失败时仍可重试而不必重新下载；导出成功
+  /// 后把记录换成 SAF `content://` 明文文件，同时保留应用私有的加密终稿
+  /// （`encryptedPath`/`encryptedBytes`），供缓存统计和后续清理使用。
+  /// 未开启明文导出、未选择目录或非 Android 时保持原行为。
+  Future<void> _exportPlainIfNeeded(String key, _AudioRun run) async {
+    final task = run.task!;
+    _check(key, run);
+    // 非 Android（包括桌面和单元测试宿主）没有 SAF 通道，直接保持原行为，
+    // 也避免在测试里无谓触碰 SharedPreferences。
+    if (!AudioExportChannel.instance.isSupported) return;
+    final settings = await AudioDownloadPreferences.instance.load();
+    _check(key, run);
+    if (!settings.plainExport || !settings.hasDirectory) return;
+    final cached = await _store.chapter(run.key.itemId, toneId: run.key.toneId);
+    _check(key, run);
+    if (cached == null || cached.plain) return;
+    final files = run.files!;
+    if (cached.filePath != files.finalFile.path) {
+      throw const DownloadTransferFailure('加密缓存路径与导出源不一致');
+    }
+    final chapterPosition = task.catalogue.chapters.indexWhere(
+      (chapter) => chapter.itemId == run.key.itemId,
+    );
+    task.snapshot = task.snapshot.copyWith(
+      status: AudioDownloadStatus.exporting,
+      clearError: true,
+    );
+    _publish();
+    final exported = await AudioExportChannel.instance.exportAudio(
+      inputPath: files.finalFile.path,
+      treeUri: settings.treeUri!,
+      bookTitle: task.catalogue.title,
+      toneName: task.catalogue.toneName,
+      chapterIndex: chapterPosition >= 0
+          ? chapterPosition + 1
+          : task.snapshot.index + 1,
+      chapterTitle: task.snapshot.title,
+      keyHex: cached.keyHex,
+    );
+    _check(key, run);
+    if (exported.uri.isEmpty || exported.bytes <= 0) {
+      throw const DownloadTransferFailure('明文导出结果无效');
+    }
+    await _store.saveChapter(
+      CachedAudioChapter(
+        bookId: task.snapshot.bookId,
+        itemId: run.key.itemId,
+        toneId: run.key.toneId,
+        title: cached.title,
+        index: cached.index,
+        keyHex: cached.keyHex,
+        bytes: exported.bytes,
+        filePath: exported.uri,
+        cachedAt: cached.cachedAt,
+        durationMs: cached.durationMs,
+        plain: true,
+        targetLabel: exported.label,
+        encryptedPath: files.finalFile.path,
+        encryptedBytes: cached.bytes,
+      ),
+    );
+    _check(key, run);
+    // 明文记录已落库；加密终稿保留下来，不再随导出成功自动删除。
+    run.completedBytes = exported.bytes;
+    if (!run.discardRequested) await _journal.remove(run.key);
+  }
+
   Future<bool> _recover(String key, _AudioRun run) async {
     final files = run.files!;
     final entry = run.entry;
     final cached = await _store.chapter(run.key.itemId, toneId: run.key.toneId);
     _check(key, run);
+    // 只有明文导出、加密副本已不存在的记录不是音频缓存：用户再次选中
+    // 这些集时应重新下载，不能被旧明文记录挡住。
+    final encryptedCached = cached == null
+        ? null
+        : (!cached.plain || cached.encryptedPath.isNotEmpty)
+        ? cached
+        : null;
+    if (encryptedCached?.plain == true) {
+      // 明文导出记录不指向 offline-audio 私有路径，不能套用下面的本地文件
+      // 冲突检查；它本身就是终态，只需清掉可能残留的旧断点记录。
+      run.completedBytes = encryptedCached!.bytes;
+      run.stage = DownloadRunStage.committing;
+      if (entry != null) await _journal.remove(run.key);
+      return true;
+    }
     final partLength = await files.length(files.part);
     _check(key, run);
     final finalLength = await files.length(files.finalFile);
     _check(key, run);
     if (entry == null) {
-      if (cached != null) {
-        if (cached.filePath != files.finalFile.path ||
-            finalLength != cached.bytes ||
-            cached.bytes <= 0 ||
+      if (encryptedCached != null) {
+        if (encryptedCached.filePath != files.finalFile.path ||
+            finalLength != encryptedCached.bytes ||
+            encryptedCached.bytes <= 0 ||
             partLength != null) {
           throw const DownloadTransferFailure('已下载记录与文件冲突');
         }
-        run.completedBytes = cached.bytes;
+        run.completedBytes = encryptedCached.bytes;
         run.stage = DownloadRunStage.committing;
         await _journal.remove(run.key);
         return true;
@@ -697,18 +791,19 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     }
     final full = entry.stage != DownloadResumeStage.receiving;
     if (!full) {
-      if (cached != null || finalLength != null) {
+      if (encryptedCached != null || finalLength != null) {
         throw const DownloadTransferFailure('断点记录与已下载文件冲突');
       }
       return false;
     }
     if ((partLength == null) == (finalLength == null) ||
         (partLength ?? finalLength) != identity.total ||
-        (cached != null && !entry.matchesAudio(cached, files.finalFile.path))) {
+        (encryptedCached != null &&
+            !entry.matchesAudio(encryptedCached, files.finalFile.path))) {
       throw const DownloadTransferFailure('断点恢复文件或记录冲突');
     }
     run.ownsFinal = finalLength != null;
-    if (cached != null && finalLength != null) {
+    if (encryptedCached != null && finalLength != null) {
       _check(key, run);
       run.stage = DownloadRunStage.committing;
       run.completedBytes = identity.total;
@@ -716,7 +811,9 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       await _journal.remove(run.key);
       return true;
     }
-    if (cached != null) throw const DownloadTransferFailure('已登记记录缺少终稿');
+    if (encryptedCached != null) {
+      throw const DownloadTransferFailure('已登记记录缺少终稿');
+    }
     await _commit(key, run);
     return true;
   }
@@ -760,7 +857,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       run.key.itemId,
       toneId: run.key.toneId,
     );
-    if (existing != null &&
+    final existingHasEncrypted =
+        existing != null &&
+        (!existing.plain || existing.encryptedPath.isNotEmpty);
+    if (existingHasEncrypted &&
         !promoted.matchesAudio(existing, files.finalFile.path)) {
       throw const DownloadTransferFailure('提交遇到其他下载记录，已保留');
     }

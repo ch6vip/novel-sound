@@ -49,7 +49,9 @@ import '../widgets/settings/classic_settings_icons.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'api_service_page.dart';
+import 'audio_download_settings_page.dart';
 import 'boss_key_settings_page.dart';
+import 'cached_audio_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'library_backup_page.dart';
@@ -173,10 +175,22 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         icon: SettingsCategoryIcons.listening,
         title: '听书',
-        subtitle: '后台播放、通知栏控制与系统朗读',
+        subtitle: '后台播放、音频下载与系统朗读',
         items: [
           _backgroundAudioItem(),
           if (!isMediaDesktop) _audioRateEngineItem(),
+          if (!isMediaDesktop)
+            SettingsItem(
+              icon: CupertinoIcons.arrow_down_circle,
+              title: '音频下载',
+              subtitle: '明文导出、保存目录与离线音频',
+              onTap: (context, _) => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AudioDownloadSettingsPage(),
+                ),
+              ),
+            ),
           SettingsItem(
             icon: CupertinoIcons.mic,
             title: '系统朗读',
@@ -238,6 +252,15 @@ class _SettingsPageState extends State<SettingsPage> {
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const CachedBooksPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: CupertinoIcons.headphones,
+            title: '听书音频缓存',
+            subtitle: '按书查看分集占用和清理缓存',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CachedAudioPage()),
             ),
           ),
           SettingsItem(

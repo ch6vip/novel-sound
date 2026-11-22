@@ -9,6 +9,8 @@ Android 仍加载 `libshortplay_crypto.so`，保留 `com.example.shortplay.Crypt
 - [sp_stream.c](crypto_core/sp_stream.c)：只读取顶层 box 头和 `moov` 索引，跳过 `mdat`；
   播放时按需读取，每次最多 64 KiB，按加密样本/子样本交集解密。支持前置/尾置 `moov`、
   64 位偏移、多个 `mdat`、任意字节 seek，保持完整文件长度和所有数据偏移不变。
+- [sp_export.c](crypto_core/sp_export.c)：复用同一读取视图顺序导出明文 MP4/M4A，供 Android SAF
+  下载导出使用；不重新实现 CENC 元数据补丁或样本解密。
 - [mp4_cenc.c](crypto_core/mp4_cenc.c)：验证每个父子 box 的边界、样本表、轨道间重叠、
   `tenc`、`senc` 和可选的 `saiz/saio`；恢复 `frma` 原格式，将保护信息改成等长 `free`。
 - [sp_aes.c](crypto_core/sp_aes.c)：封装 [tiny-AES-c](third_party/tiny_aes/README.md) 的 AES-128。

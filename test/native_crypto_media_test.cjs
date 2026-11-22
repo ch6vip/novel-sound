@@ -64,6 +64,11 @@ for (const format of ['avc1', 'hvc1']) {
       run(driver, ['decrypt', encrypted, clear]);
       assert.equal(fs.statSync(clear).size, fs.statSync(encrypted).size, 'Decryption must preserve MP4 offsets');
       assert.deepEqual(frameHashes(clear), reference.frames, 'Every decoded video/audio frame must match the known clear media');
+      // 明文导出走 sp_export_to_fd（本地文件输入 + fd 输出），结果同样必须可解码。
+      const exported = path.join(output, `${name}-exported.mp4`);
+      run(driver, ['export', encrypted, exported]);
+      assert.equal(fs.statSync(exported).size, fs.statSync(encrypted).size, 'Export must preserve MP4 offsets');
+      assert.deepEqual(frameHashes(exported), reference.frames, 'Exported MP4 must decode identically to the clear reference');
       // Re-read the same real file with random seeks and short network reads.
       run(driver, ['compare', encrypted, clear]);
     });

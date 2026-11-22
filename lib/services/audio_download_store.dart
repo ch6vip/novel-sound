@@ -6,14 +6,18 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
+import 'audio_export_channel.dart';
 import 'encrypted_hive.dart';
 import 'secure_key_provider.dart';
 
-/// 一章真人讲书/智能朗读音频的离线缓存记录。
+/// 一章真人讲书/智能朗读音频的离线记录。
 ///
-/// 落盘的是**原始 cenc-aes-ctr 加密字节**（与短剧离线同一姿态）：回放时把
-/// `file://` 路径和内容密钥一起交给原生播放器，解密仍发生在 C 核心流层，
-/// 磁盘上永远没有明文音频。
+/// 默认（[plain] = false）落盘的是**原始 cenc-aes-ctr 加密字节**：回放时把
+/// `file://` 路径和内容密钥一起交给原生播放器，解密发生在 C 核心流层。
+/// 开启“下载为通用音频”后，新下载会先保留这份加密终稿，随后自动导出
+/// 明文到 SAF 目录；导出成功后记录改为 [plain] = true，`filePath` 保存
+/// `content://` URI，原加密路径与大小保留在 [encryptedPath]/[encryptedBytes]。
+/// 导出后不再删除加密文件，设置页和下载页可单独展示这份缓存。
 ///
 /// 与短剧一样，keyHex **不进章节记录本身**：它只存在同一个加密箱里的
 /// `key:<itemId>|<toneId>` 条目下，读取时由 [AudioDownloadStore] 拼回
@@ -31,6 +35,10 @@ class CachedAudioChapter {
     required this.filePath,
     required this.cachedAt,
     this.durationMs,
+    this.plain = false,
+    this.targetLabel = '',
+    this.encryptedPath = '',
+    this.encryptedBytes = 0,
   });
 
   final String bookId;
@@ -42,12 +50,34 @@ class CachedAudioChapter {
   final String title;
   final int index;
 
-  /// 该流的内容密钥（hex）；明文流为空串。
+  /// 该流的内容密钥（hex）。明文导出记录仍保留原加密缓存的密钥，方便
+  /// 未来回退或清理；[toSource] 对明文不使用它。
   final String keyHex;
   final int bytes;
+
+  /// 加密缓存是应用私有路径；明文导出是 SAF `content://` URI。
   final String filePath;
   final int cachedAt;
   final int? durationMs;
+
+  /// true 表示导出到 SAF 的明文音频；false 表示应用私有加密缓存。
+  final bool plain;
+
+  /// 展示给用户的导出位置（例如 `书名-音色/001 章节.m4a`）。
+  final String targetLabel;
+
+  /// 明文导出后仍保留的加密终稿路径；仅 [plain] = true 时可能非空。
+  final String encryptedPath;
+
+  /// 上述加密终稿的字节数。
+  final int encryptedBytes;
+
+  /// 是否有可展示的加密缓存。
+  bool get hasEncryptedCache =>
+      plain ? encryptedPath.isNotEmpty : filePath.isNotEmpty;
+
+  /// 这条记录当前占用应用私有加密空间的字节数。
+  int get retainedEncryptedBytes => plain ? encryptedBytes : bytes;
 
   /// 章节记录 as persisted：故意不带 keyHex。
   Map<String, dynamic> toMap() => {
@@ -60,6 +90,10 @@ class CachedAudioChapter {
     'filePath': filePath,
     'cachedAt': cachedAt,
     if (durationMs != null) 'durationMs': durationMs,
+    if (plain) 'plain': true,
+    if (targetLabel.isNotEmpty) 'targetLabel': targetLabel,
+    if (plain && encryptedPath.isNotEmpty) 'encryptedPath': encryptedPath,
+    if (plain && encryptedBytes > 0) 'encryptedBytes': encryptedBytes,
   };
 
   /// 用记录 + 单独存放的密钥拼回一条缓存章节。[keyHex] 对明文流是 ''。
@@ -92,18 +126,75 @@ class CachedAudioChapter {
       durationMs: raw['durationMs'] is num
           ? (raw['durationMs'] as num).toInt()
           : null,
+      plain: raw['plain'] == true,
+      targetLabel: raw['targetLabel']?.toString() ?? '',
+      encryptedPath: raw['encryptedPath']?.toString() ?? '',
+      encryptedBytes: raw['encryptedBytes'] is num
+          ? (raw['encryptedBytes'] as num).toInt()
+          : 0,
     );
   }
 
-  /// 离线回放的取流结果：url 是 `file://` 标记，原生播放器据此走本地文件桥
-  /// 并用同一把 key 解密。
+  /// 离线回放的取流结果。
+  ///
+  /// 加密缓存给 `file://` + key，由原生层边读边解密；明文导出直接给
+  /// `content://` URI，ExoPlayer 按普通音频读取，不再需要密钥。
   AudioSource toSource() => AudioSource(
     itemId: itemId,
-    url: 'file://$filePath',
+    url: plain && filePath.contains('://') ? filePath : 'file://$filePath',
     toneId: toneId,
     duration: durationMs == null ? null : Duration(milliseconds: durationMs!),
-    keyHex: keyHex,
+    keyHex: plain ? '' : keyHex,
   );
+}
+
+/// 一本书/一个音色（或全库）的听书缓存汇总。
+///
+/// [downloadedBytes] 是记录自身的明文或加密体积；明文记录额外保留的加密
+/// 终稿单独计入 [encryptedBytes]，避免把「可以播放的明文」和「仅本应用可用
+/// 的加密缓存」混成一个数字。
+@immutable
+class AudioDownloadSummary {
+  const AudioDownloadSummary({
+    this.downloadedChapters = 0,
+    this.downloadedBytes = 0,
+    this.encryptedChapters = 0,
+    this.encryptedBytes = 0,
+    this.latestExportLabel,
+  });
+
+  final int downloadedChapters;
+  final int downloadedBytes;
+  final int encryptedChapters;
+  final int encryptedBytes;
+
+  /// 最近一次成功导出的展示路径；没有明文导出时为 null。
+  final String? latestExportLabel;
+}
+
+/// 管理页的按书/音色聚合视图。只包含仍然保留着加密音频的章节。
+@immutable
+class CachedAudioEncryptedBook {
+  CachedAudioEncryptedBook({
+    required this.bookId,
+    required this.toneId,
+    required this.title,
+    required this.toneName,
+    required this.cover,
+    required List<CachedAudioChapter> chapters,
+  }) : chapters = List<CachedAudioChapter>.unmodifiable(chapters);
+
+  final String bookId;
+  final String toneId;
+  final String title;
+  final String toneName;
+  final String cover;
+  final List<CachedAudioChapter> chapters;
+
+  int get chapterCount => chapters.length;
+
+  int get bytes =>
+      chapters.fold(0, (sum, chapter) => sum + chapter.retainedEncryptedBytes);
 }
 
 /// 一本书在某个音色下的下载目录（书名/封面/章节表），入队时落库，管理界面
@@ -116,6 +207,7 @@ class CachedAudioBook {
     required this.cover,
     required this.toneId,
     required List<Chapter> chapters,
+    this.toneName = '',
   }) : chapters = List<Chapter>.unmodifiable(chapters);
 
   final String bookId;
@@ -124,11 +216,15 @@ class CachedAudioBook {
   final String toneId;
   final List<Chapter> chapters;
 
+  /// 导出目录使用的音色显示名；为空时由导出层回退到“默认音色”。
+  final String toneName;
+
   Map<String, dynamic> toMap() => {
     'bookId': bookId,
     'title': title,
     'cover': cover,
     'toneId': toneId,
+    if (toneName.isNotEmpty) 'toneName': toneName,
     'chapters': [
       for (final chapter in chapters)
         {'itemId': chapter.itemId, 'title': chapter.title},
@@ -157,6 +253,7 @@ class CachedAudioBook {
       cover: raw['cover']?.toString() ?? '',
       toneId: toneId,
       chapters: chapters,
+      toneName: raw['toneName']?.toString() ?? '',
     );
   }
 }
@@ -189,6 +286,20 @@ abstract interface class AudioDownloadStore {
   Future<void> removeChapter(String itemId, {required String toneId});
 
   Future<void> removeBook(String bookId, {required String toneId});
+
+  /// 缓存汇总。传入 [bookId]/[toneId] 时只统计对应范围；都不传时统计全库。
+  Future<AudioDownloadSummary> summary({String? bookId, String? toneId});
+
+  /// 按书/音色聚合仍保留加密音频的章节，供设置页逐本查看和逐集删除。
+  Future<List<CachedAudioEncryptedBook>> encryptedBooks();
+
+  /// 删除一集的加密音频。若这一集已有明文导出，只删加密副本并保留明文记录；
+  /// 否则连章节记录一起删除。
+  Future<void> removeEncryptedChapter(String itemId, {required String toneId});
+
+  /// 只清理应用私有的加密音频；已导出的明文 M4A 不受影响。
+  /// 传入 [bookId]/[toneId] 时只清理对应范围。
+  Future<void> clearEncryptedCache({String? bookId, String? toneId});
 
   Future<int> totalBytes();
 
@@ -311,7 +422,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
         chapter.toneId.isEmpty) {
       return;
     }
-    await _requireExistingFile(chapter.filePath, chapter.bytes);
+    await _requireChapterFile(chapter);
     // 先写密钥：中途崩溃只会留下一条孤立密钥（下次删除/重下覆盖），
     // 不会出现「记录说有 key 但箱里没有」的不可播记录。
     await box.put(_keyKey(chapter.itemId, chapter.toneId), chapter.keyHex);
@@ -360,7 +471,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
       _serialize((box) async {
         if (itemId.isEmpty || toneId.isEmpty) return;
         final raw = box.get(_chapterKey(itemId, toneId));
-        if (_isChapter(raw)) await _deleteOwnedFile(raw['filePath'] as String);
+        if (_isChapter(raw)) await _deleteChapterFile(raw);
         await box.deleteAll([
           _chapterKey(itemId, toneId),
           _keyKey(itemId, toneId),
@@ -383,11 +494,196 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
           doomed
             ..add(_chapterKey(value['itemId'] as String, toneId))
             ..add(_keyKey(value['itemId'] as String, toneId));
-          await _deleteOwnedFile(value['filePath'] as String);
+          await _deleteChapterFile(value);
         }
         await box.deleteAll(doomed);
         changes.value++;
       });
+
+  @override
+  Future<AudioDownloadSummary> summary({String? bookId, String? toneId}) =>
+      _serialize((box) async {
+        var downloadedChapters = 0;
+        var downloadedBytes = 0;
+        var encryptedChapters = 0;
+        var encryptedBytes = 0;
+        String? latestExportLabel;
+        var latestExportAt = -1;
+        for (final value in box.values) {
+          if (!_isChapter(value)) continue;
+          if (bookId != null && value['bookId'] != bookId) continue;
+          if (toneId != null && value['toneId'] != toneId) continue;
+          final rawBytes = value['bytes'];
+          final bytes = rawBytes is num && rawBytes.isFinite && rawBytes > 0
+              ? rawBytes.toInt()
+              : 0;
+          downloadedChapters++;
+          downloadedBytes += bytes;
+
+          final plain = value['plain'] == true;
+          final encryptedPath = value['encryptedPath'];
+          final retainedEncrypted =
+              !plain || encryptedPath is String && encryptedPath.isNotEmpty;
+          if (retainedEncrypted) {
+            encryptedChapters++;
+            if (plain) {
+              final rawEncryptedBytes = value['encryptedBytes'];
+              if (rawEncryptedBytes is num &&
+                  rawEncryptedBytes.isFinite &&
+                  rawEncryptedBytes > 0) {
+                encryptedBytes += rawEncryptedBytes.toInt();
+              }
+            } else {
+              encryptedBytes += bytes;
+            }
+          }
+
+          if (!plain) continue;
+          final label = value['targetLabel'];
+          if (label is! String || label.isEmpty) continue;
+          final rawCachedAt = value['cachedAt'];
+          final cachedAt = rawCachedAt is num && rawCachedAt.isFinite
+              ? rawCachedAt.toInt()
+              : 0;
+          if (cachedAt >= latestExportAt) {
+            latestExportAt = cachedAt;
+            latestExportLabel = label;
+          }
+        }
+        return AudioDownloadSummary(
+          downloadedChapters: downloadedChapters,
+          downloadedBytes: downloadedBytes,
+          encryptedChapters: encryptedChapters,
+          encryptedBytes: encryptedBytes,
+          latestExportLabel: latestExportLabel,
+        );
+      });
+
+  @override
+  Future<List<CachedAudioEncryptedBook>> encryptedBooks() => _serialize((
+    box,
+  ) async {
+    final books = <(String, String), CachedAudioBook>{};
+    final grouped = <(String, String), List<CachedAudioChapter>>{};
+    for (final key in box.keys) {
+      if (key is! String) continue;
+      final value = box.get(key);
+      if (key.startsWith('book:')) {
+        final book = CachedAudioBook.fromMap(value);
+        if (book != null) books[(book.bookId, book.toneId)] = book;
+        continue;
+      }
+      if (!key.startsWith('chapter:') || !_isChapter(value)) continue;
+      final plain = value['plain'] == true;
+      final encryptedPath = value['encryptedPath'];
+      final hasEncrypted =
+          !plain || (encryptedPath is String && encryptedPath.isNotEmpty);
+      if (!hasEncrypted) continue;
+      final chapter = CachedAudioChapter.fromMap(value);
+      if (chapter == null) continue;
+      grouped
+          .putIfAbsent((
+            chapter.bookId,
+            chapter.toneId,
+          ), () => <CachedAudioChapter>[])
+          .add(chapter);
+    }
+
+    final result = <CachedAudioEncryptedBook>[];
+    for (final entry in grouped.entries) {
+      final chapters = entry.value
+        ..sort((a, b) {
+          final byIndex = a.index.compareTo(b.index);
+          if (byIndex != 0) return byIndex;
+          final byTitle = a.title.compareTo(b.title);
+          if (byTitle != 0) return byTitle;
+          return a.itemId.compareTo(b.itemId);
+        });
+      final first = chapters.first;
+      final book = books[entry.key];
+      final title = book == null || book.title.isEmpty ? '未知有声书' : book.title;
+      result.add(
+        CachedAudioEncryptedBook(
+          bookId: first.bookId,
+          toneId: first.toneId,
+          title: title,
+          toneName: book?.toneName ?? '',
+          cover: book?.cover ?? '',
+          chapters: chapters,
+        ),
+      );
+    }
+    result.sort((a, b) {
+      final byTitle = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      if (byTitle != 0) return byTitle;
+      final byTone = a.toneName.toLowerCase().compareTo(
+        b.toneName.toLowerCase(),
+      );
+      if (byTone != 0) return byTone;
+      return a.toneId.compareTo(b.toneId);
+    });
+    return result;
+  });
+
+  @override
+  Future<void> removeEncryptedChapter(
+    String itemId, {
+    required String toneId,
+  }) => _serialize((box) async {
+    if (itemId.isEmpty || toneId.isEmpty) return;
+    final key = _chapterKey(itemId, toneId);
+    final value = box.get(key);
+    if (!_isChapter(value)) return;
+    await _clearEncryptedRecord(box, key, value);
+    await box.flush();
+    changes.value++;
+  });
+
+  @override
+  Future<void> clearEncryptedCache({String? bookId, String? toneId}) =>
+      _serialize((box) async {
+        var changed = false;
+        for (final key in box.keys.toList()) {
+          if (key is! String || !key.startsWith('chapter:')) continue;
+          final value = box.get(key);
+          if (!_isChapter(value)) continue;
+          if (bookId != null && value['bookId'] != bookId) continue;
+          if (toneId != null && value['toneId'] != toneId) continue;
+          await _clearEncryptedRecord(box, key, value);
+          changed = true;
+        }
+        if (!changed) return;
+        await box.flush();
+        changes.value++;
+      });
+
+  /// 把一条章节记录里的加密副本删掉。
+  ///
+  /// 有明文导出的记录只清掉 `encryptedPath`/`encryptedBytes`，`filePath`
+  /// 仍指向 SAF 明文；只有加密缓存的记录则连章节记录和密钥一起删除。
+  Future<void> _clearEncryptedRecord(
+    Box<dynamic> box,
+    String key,
+    Map<dynamic, dynamic> value,
+  ) async {
+    final itemId = value['itemId'] as String;
+    final toneId = value['toneId'] as String;
+    if (value['plain'] == true) {
+      final encryptedPath = value['encryptedPath'];
+      if (encryptedPath is String && encryptedPath.isNotEmpty) {
+        await _deleteOwnedFile(encryptedPath);
+      }
+      final next = Map<String, dynamic>.from(value)
+        ..remove('encryptedPath')
+        ..remove('encryptedBytes');
+      await box.put(key, next);
+      await box.delete(_keyKey(itemId, toneId));
+      return;
+    }
+    final path = value['filePath'];
+    if (path is String && path.isNotEmpty) await _deleteOwnedFile(path);
+    await box.deleteAll([key, _keyKey(itemId, toneId)]);
+  }
 
   @override
   Future<int> totalBytes() => _serialize((box) async {
@@ -399,6 +695,37 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     }
     return bytes;
   });
+
+  Future<void> _requireChapterFile(CachedAudioChapter chapter) async {
+    if (chapter.plain) {
+      // 明文导出是 SAF Document，不能用 File.exists 验证；导出通道在写入、
+      // rename 前已经完成校验，这里只拒绝明显不完整的记录。保留的加密终稿
+      // 由导出流程负责保证存在。
+      if (chapter.filePath.isEmpty || chapter.bytes <= 0) {
+        throw StateError('Exported audio record is incomplete');
+      }
+      return;
+    }
+    await _requireExistingFile(chapter.filePath, chapter.bytes);
+  }
+
+  Future<void> _deleteChapterFile(Map<dynamic, dynamic> value) async {
+    final path = value['filePath'] as String;
+    if (value['plain'] == true) {
+      // 外部明文文件只通过 SAF 删除；删除失败时仍移除记录，避免把无法访问
+      // 的目录永久卡在管理页里。
+      if (AudioExportChannel.instance.isSupported) {
+        await AudioExportChannel.instance.deleteExport(path);
+      }
+      // 明文导出后仍保留的加密终稿也归属这条记录；删除离线音频时一并回收。
+      final encryptedPath = value['encryptedPath'];
+      if (encryptedPath is String && encryptedPath.isNotEmpty) {
+        await _deleteOwnedFile(encryptedPath);
+      }
+      return;
+    }
+    await _deleteOwnedFile(path);
+  }
 
   Future<void> _requireExistingFile(String path, int bytes) async {
     final file = File(path);
