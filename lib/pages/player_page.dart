@@ -304,16 +304,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_loadHotComments());
     unawaited(_loadDanmakuPreference());
     unawaited(_loadDanmakuSettings());
-    // 进度心跳每秒喂一次调度器：进预取区间补拉下一批、落未覆盖处补数。
-    // 不挂在 200ms 进度流上，也不逐帧（上批逐帧滚动只属于渲染层）。
-    _danmakuProgressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_danmakuEnabled || !_playing || !_appActive) return;
-      final player = _player;
-      if (player == null || player.buffering || _paging || _error != null) {
-        return;
-      }
-      _danmakuLoader.onProgress(player.position.inMilliseconds);
-    });
+    // 进度心跳按需启停：关闭弹幕、暂停或退后台期间不再每秒唤醒 isolate。
+    _syncDanmakuProgressTimer();
   }
 
   /// 热评（官方 `SeriesHotCommentView`）：与评论计数同源，来自
@@ -363,6 +355,30 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 进度心跳（1 秒节流）。
   Timer? _danmakuProgressTimer;
+
+  /// Keep the heartbeat alive only while danmaku can consume progress.
+  /// Pausing or disabling danmaku now cancels the timer instead of waking the
+  /// UI isolate every second just to early-return.
+  void _syncDanmakuProgressTimer() {
+    final shouldRun = mounted && _danmakuEnabled && _playing && _appActive;
+    if (shouldRun) {
+      if (_danmakuProgressTimer != null) return;
+      _danmakuProgressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!_danmakuEnabled || !_playing || !_appActive) {
+          _syncDanmakuProgressTimer();
+          return;
+        }
+        final player = _player;
+        if (player == null || player.buffering || _paging || _error != null) {
+          return;
+        }
+        _danmakuLoader.onProgress(player.position.inMilliseconds);
+      });
+    } else {
+      _danmakuProgressTimer?.cancel();
+      _danmakuProgressTimer = null;
+    }
+  }
 
   /// 底部 band 装饰，一个 `seriesDetail` 请求全出：完结状态
   /// （`series_status`：官方 `SeriesStatus` 1=已完结/0=更新中/3=今日更新/
@@ -722,6 +738,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _danmakuEnabled = enabled);
     _danmakuLoader.setEnabled(enabled);
+    _syncDanmakuProgressTimer();
     if (enabled) _loadDanmaku();
   }
 
@@ -793,6 +810,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final enabled = !_danmakuEnabled;
     setState(() => _danmakuEnabled = enabled);
     _danmakuLoader.setEnabled(enabled);
+    _syncDanmakuProgressTimer();
     if (enabled) _loadDanmaku();
     await DanmakuPreference.save(enabled);
     if (!mounted) return;
@@ -856,6 +874,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _autoCacheTimer?.cancel();
     _dropWarm();
     _danmakuProgressTimer?.cancel();
+    _danmakuProgressTimer = null;
     _danmakuFlight?.cancel();
     _danmakuLoader.dispose();
     _seekHintTimer?.cancel();
@@ -954,6 +973,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _lastLifecycleState != AppLifecycleState.inactive) {
         return;
       }
+      // Register before the native start: the service can dispatch an action
+      // as soon as it is foregrounded, before startFloating's reply arrives.
+      NativePlayer.setFloatingCommandHandler(
+        owner: owner,
+        onAction: (action) => _handleFloatingRemoteAction(owner, action),
+      );
       await NativePlayer.startFloating(
         owner: owner,
         playerId: attempt.playerId,
@@ -971,10 +996,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _floatingOwner = owner;
       _pendingFloating = null;
       accepted = true;
-      NativePlayer.setFloatingCommandHandler(
-        owner: owner,
-        onAction: (action) => _handleFloatingRemoteAction(owner, action),
-      );
       if (_lastLifecycleState == AppLifecycleState.hidden ||
           _lastLifecycleState == AppLifecycleState.paused) {
         await NativePlayer.showFloating(owner);
@@ -1001,6 +1022,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       if (identical(_pendingFloating, attempt)) _pendingFloating = null;
       if (attempt.owner case final int owner when !accepted) {
+        NativePlayer.clearFloatingCommandHandler(owner);
         await NativePlayer.stopFloating(owner);
       }
       attempt.settled.complete();
@@ -1051,11 +1073,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       hasNext: _index + 1 < widget.eps.length,
       positionMs: player.position.inMilliseconds,
       durationMs: player.duration.inMilliseconds,
+      videoWidth: player.videoWidth,
+      videoHeight: player.videoHeight,
     );
   }
 
   void _handleFloatingRemoteAction(int owner, String action) {
-    if (!mounted || _floatingOwner != owner) return;
+    if (!mounted || (_floatingOwner != owner && _pendingFloating?.owner != owner)) return;
     final player = _player;
     switch (action) {
       case 'playPause':
@@ -1319,6 +1343,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _duration = Duration.zero;
       _playing = false;
     });
+    _syncDanmakuProgressTimer();
 
     NativePlayer? candidate;
     NativePlayer? adopted;
@@ -1487,6 +1512,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _playing = player.playing;
         _initVideo = false;
       });
+      _syncDanmakuProgressTimer();
       trace.stage('autoplayWait');
       _onFirstFrame(player, generation);
       _pendingAutoplay = autoplay ? player : null;
@@ -1565,6 +1591,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _initVideo = false;
       _playing = false;
     });
+    _syncDanmakuProgressTimer();
   }
 
   /// The source the current player was created from (includes the rendition
@@ -1661,6 +1688,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       await _tryAutoplay(generation);
       if (!_current(generation, fresh)) return;
       setState(() => _playing = fresh.playWhenReady);
+      _syncDanmakuProgressTimer();
     } catch (error) {
       if (_current(generation)) {
         _fail(error, generation);
@@ -1712,6 +1740,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // 官方在暂停时写 video_progress：心跳改成 5s 后不能只靠它兜底。
         if (_playing && !playing) unawaited(_persistProgress());
         if (_playing != playing) setState(() => _playing = playing);
+        _syncDanmakuProgressTimer();
         _syncWatchClock();
         _updatePrefetch();
         // 悬浮窗通知里的播放状态跟着变（系统按最后同步的位置 + 倍速外推）。
@@ -1722,6 +1751,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               playing: playing,
               positionMs: player.position.inMilliseconds,
               durationMs: player.duration.inMilliseconds,
+              videoWidth: player.videoWidth,
+              videoHeight: player.videoHeight,
             ),
           );
         }

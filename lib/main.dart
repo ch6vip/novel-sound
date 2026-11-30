@@ -123,7 +123,9 @@ Future<void> _prepareRuntime() async {
   if (isIOSPlatform) await IosPlatform.install();
   // 应用内日志：接管 debugPrint 与 FlutterError.onError，未处理异步异常由
   // [main] 的 runZonedGuarded 捕获；文件持久化异步开启，失败只退回内存模式。
-  AppLog.instance.install();
+  AppLog.instance.install(
+    minLevel: kReleaseMode ? LogLevel.warn : LogLevel.debug,
+  );
   unawaited(AppLog.instance.startPersistence());
   // 帧耗时采样（debug/profile）：真机上唯一能拿到 UI/raster 拆分的手段。
   // release 里 install() 直接返回，不产生任何开销。

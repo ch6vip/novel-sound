@@ -960,6 +960,8 @@ class NativePlayer {
     int? positionMs,
     int? durationMs,
     double? speed,
+    double? videoWidth,
+    double? videoHeight,
   }) async {
     try {
       await _channel
@@ -973,6 +975,8 @@ class NativePlayer {
             'positionMs': positionMs,
             'durationMs': durationMs,
             'speed': speed,
+            'videoWidth': videoWidth,
+            'videoHeight': videoHeight,
           })
           .timeout(_methodTimeout);
     } catch (_) {

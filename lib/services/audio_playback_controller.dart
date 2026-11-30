@@ -135,6 +135,9 @@ class _AudioPlaybackController extends ChangeNotifier
   bool _inShelf = false;
   bool _switchingVersion = false;
   _NextAudioChapter? _nextAudio;
+  String? _lastForegroundSignature;
+  DateTime? _lastForegroundSyncAt;
+  static const _foregroundProgressSyncInterval = Duration(seconds: 10);
   bool _automaticTone = true;
   int? _lateToneLookupGeneration;
   Timer? _sleepTimerTick;
@@ -178,6 +181,7 @@ class _AudioPlaybackController extends ChangeNotifier
       final source = await _loadSourceWithRetry(next.itemId, next.toneId);
       if (next.cancelled) return null;
       _validateAudioSource(source, next.itemId);
+      if (next.cancelled) return null;
       // iOS 在后台新建 media_kit Player 会卡在音频输出初始化；预取可能在
       // 前台发起、等待音源时退到后台，所以建播放器前还要再确认一次。
       if (isIOSPlatform && !_appActive) {
@@ -600,12 +604,40 @@ class _AudioPlaybackController extends ChangeNotifier
     if (!isLinuxDesktop &&
         !AudioPreferences.instance.backgroundPlayback.value &&
         (!isIOSPlatform || !_appActive)) {
+      _lastForegroundSignature = null;
+      _lastForegroundSyncAt = null;
       unawaited(NativePlayer.stopListenForeground(owner: _mediaOwner));
       return;
     }
     final player = _player;
     final isPlaying =
         (player?.playing ?? false) && _wantPlay && !_completed && !_loading;
+    // 系统媒体卡片按 position + elapsed * speed 外推进度；只有在状态真正
+    // 变化、显式 seek 或距上次同步超过 10 秒时才重建通知，否则每 5 秒的
+    // 落盘心跳也会白白 startForegroundService 一次。
+    final signature = <String>[
+      _mediaOwner,
+      _title,
+      _chapters[_index].itemId,
+      _chapters[_index].title,
+      _cover,
+      '$isPlaying',
+      '${player?.playerId ?? 0}',
+      '${_duration.inMilliseconds}',
+      '$_rate',
+      '${_index > 0}',
+      '${_index < _chapters.length - 1}',
+    ].join('|');
+    final now = DateTime.now();
+    if (!seeked &&
+        signature == _lastForegroundSignature &&
+        _lastForegroundSyncAt != null &&
+        now.difference(_lastForegroundSyncAt!) <
+            _foregroundProgressSyncInterval) {
+      return;
+    }
+    _lastForegroundSignature = signature;
+    _lastForegroundSyncAt = now;
     unawaited(
       NativePlayer.startListenForeground(
         owner: _mediaOwner,
@@ -766,6 +798,11 @@ class _AudioPlaybackController extends ChangeNotifier
     if (_closed || target < 0 || target >= _chapters.length) return;
     if (target == _index) return;
     final player = _player;
+    if (Platform.isAndroid && !_appActive && player != null && player.isCreated) {
+      // Android 也支持原地换源：复用同一 ExoPlayer，省掉释放+新建的取源空档。
+      await _advanceInBackground(target);
+      return;
+    }
     if (!isIOSPlatform || _appActive || player == null || !player.isCreated) {
       await _openChapter(target);
       return;
@@ -791,13 +828,18 @@ class _AudioPlaybackController extends ChangeNotifier
     }
   }
 
-  /// 后台复用同一播放器换章（配合 [IosAudioSession.beginBackgroundWindow]）。
+  /// 后台复用同一播放器换章：iOS 配合 [IosAudioSession.beginBackgroundWindow]，
+  /// Android 走 NativePlayer.reopen 原地换源。
   Future<void> _advanceInBackground(int target) async {
     final player = _player;
     if (player == null || !player.isCreated) {
       await _openChapter(target);
       return;
     }
+    _update(() {
+      _wantPlay =
+          _appActive || AudioPreferences.instance.backgroundPlayback.value;
+    });
     _discardNextAudio();
     final generation = ++_generation;
     _resetTrackRecovery(this);
@@ -983,8 +1025,20 @@ class _AudioPlaybackController extends ChangeNotifier
       } else if (resolvedSource == null) {
         _discardNextAudio();
       }
-      final prepared = await claimed?.ready;
-      if (claimed != null) await released;
+      final claimedReady = claimed?.ready;
+      final claimedForTimeout = claimed;
+      final prepared = claimedReady == null
+          ? null
+          : await claimedReady.timeout(
+              const Duration(seconds: 2),
+              onTimeout: () {
+                // A prefetch still inside native create() must not hold the
+                // chapter switch to the full create timeout. Discard it and
+                // take the normal source path instead.
+                unawaited(claimedForTimeout?.dispose());
+                return null;
+              },
+            );
       if (!_current(generation)) return;
       final warmedPlayer = claimed?.player;
       final reuse =
