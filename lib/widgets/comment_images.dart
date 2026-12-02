@@ -27,6 +27,8 @@ class CommentImages extends StatelessWidget {
             height: imageUrls.length == 1 ? 180 : 96,
             child: ReaderIllustration(
               image: ChapterImage(url: url, alt: '评论配图'),
+              // 评论配图没有 HEIF 来源，保持原来的网络解码路径。
+              allowHeifBridge: false,
               maxDecodeWidth: maxDecodeWidth,
               maxDecodeHeight: maxDecodeHeight,
             ),
