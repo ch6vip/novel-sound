@@ -68,6 +68,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   Future<void>? _bookmarkNavigationTask;
   bool _progressPreviewActive = false;
   bool _readerPanelOpen = false;
+  bool _findSheetOpen = false;
   final Object _desktopShellOwner = Object();
   bool _desktopCanToggleSidebar = false;
   bool _desktopCanToggleFullscreen = false;
