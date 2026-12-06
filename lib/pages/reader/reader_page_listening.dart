@@ -175,7 +175,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (cue == null || cue.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final at = block.text.indexOf(cue);
       if (at >= 0) return (block.start + at, block.start + at + cue.length);
     }
@@ -183,7 +183,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (needle.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final hit = _ReaderPageState._strippedIndex(block.text, needle);
       if (hit != null) {
         return (block.start + hit.start, block.start + hit.end);
@@ -199,7 +199,7 @@ extension _ReaderPageListening on _ReaderPageState {
       final tail = needle.substring(needle.length - take);
       for (var i = 1; i < layout.blocks.length && i <= 3; i++) {
         final block = layout.blocks[i];
-        if (block.isImage || block.text.isEmpty) continue;
+        if (!block.isProse || block.text.isEmpty) continue;
         final hit = _ReaderPageState._strippedIndex(block.text, tail);
         if (hit != null) {
           return (block.start + hit.start, block.start + hit.end);

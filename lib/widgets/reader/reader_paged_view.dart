@@ -1271,7 +1271,7 @@ class ReaderPageContent extends StatelessWidget {
             Positioned(
               top: fragment.top,
               left: fragment.column * columnStride,
-              width: spec.width,
+              width: fragment.block.isTable ? spec.pageWidth : spec.width,
               height: fragment.height,
               child: Builder(
                 builder: (context) {
@@ -1286,11 +1286,13 @@ class ReaderPageContent extends StatelessWidget {
                   final text = ReaderBlockText(
                     block: fragment.block,
                     spec: spec,
+                    selection: selection,
+                    highlightColor: selectionScope?.washColor,
                   );
                   final marked =
                       selectionScope != null &&
                           !fragment.block.isTitle &&
-                          !fragment.block.isImage &&
+                          fragment.block.isProse &&
                           fragment.block.lines.isNotEmpty
                       ? ReaderBlockMarkLayer(
                           key: ValueKey(
@@ -1318,11 +1320,14 @@ class ReaderPageContent extends StatelessWidget {
                       ),
                     ),
                   );
-                  return fragment.block.isImage
+                  if (fragment.block.isCode) return body;
+                  return fragment.block.isImage || fragment.block.isTable
                       ? ReaderBlockContent(
                           block: fragment.block,
                           spec: spec,
                           imageProviderFactory: imageProviderFactory,
+                          selection: selection,
+                          selectionScope: selectionScope,
                         )
                       : Semantics(
                           label: fragment.text,
