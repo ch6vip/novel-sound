@@ -71,6 +71,8 @@ jobs:
           test/audio_listening_boundaries_test.dart test/native_player_test.dart
           test/audio_preferences_test.dart test/system_tts_test.dart
           test/system_tts_settings_visual_test.dart test/reader_listen_capsule_test.dart
+          test/reader_illustration_heif_test.dart test/comment_image_decode_test.dart
+          test/comment_reply_images_test.dart
       - name: Restore matching release binaries
         id: bundle-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

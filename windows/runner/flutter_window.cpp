@@ -59,6 +59,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterBossKeyChannel();
   RegisterAwakeChannel();
+  RegisterHeicImageChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -75,6 +76,12 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   destroying_controller_ = true;
+  // Stop accepting decodes while the window handle is still alive: in-flight
+  // workers post their results here, and a dangling HWND would drop them.
+  if (heic_image_channel_) {
+    heic_image_channel_->Shutdown();
+    heic_image_channel_.reset();
+  }
   UnregisterHotkey(boss_hotkey_);
   UnregisterHotkey(playback_hotkey_);
   if (awake_channel_) {
@@ -231,6 +238,11 @@ void FlutterWindow::RegisterBossKeyChannel() {
       });
 }
 
+void FlutterWindow::RegisterHeicImageChannel() {
+  heic_image_channel_ = std::make_unique<heic_image::Channel>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+}
+
 void FlutterWindow::UnregisterHotkey(HotkeyRegistration& hotkey) {
   if (!hotkey.registered) return;
   if (HWND hwnd = GetHandle()) {
@@ -245,6 +257,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (heic_image_channel_ &&
+      heic_image_channel_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
+
   if (message == WM_HOTKEY) {
     for (auto* hotkey : {&boss_hotkey_, &playback_hotkey_}) {
       if (hotkey->registered && wparam == static_cast<WPARAM>(hotkey->id)) {
