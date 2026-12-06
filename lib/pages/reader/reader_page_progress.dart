@@ -20,6 +20,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         _layoutDisplayRevision == _aiRevision) {
       return _chapterLayout!;
     }
+    _resetAutoRead();
     // Reuse the measured text layout only when nothing that feeds it changed.
     // Switching page mode keeps the same spec and page-insensitive measurements,
     // so it must not re-measure — but bubbles or 划线 must.
@@ -283,7 +284,10 @@ extension _ReaderPageProgress on _ReaderPageState {
   /// Captures the page on screen so a chapter boundary can animate. Returns
   /// null when paging is off or the reader is set to turn without animation.
   ReaderChapterTurn? _captureChapterTurn(int direction) {
-    if (!_paged || _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
+    if (!_paged ||
+        _autoReadCommitting ||
+        einkModeNotifier.value ||
+        _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
       return null;
     }
     final layout = _chapterLayout;
@@ -452,6 +456,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   /// page while「下一章」lands on the first made the pair feel broken
   /// (issue #110).
   Future<void> _prev({bool startAtEnd = false}) async {
+    if (!_autoReadCommitting) _pauseAutoTurn();
     ++_readerNavigationGeneration;
     if (_index <= 0 || _changingChapter) return;
     // 用户主动换章 = 不想被朗读拽回去，否则轮询 100ms 后又跳回正在播的那章。
@@ -474,6 +479,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   }
 
   Future<void> _next() async {
+    if (!_autoReadCommitting) _pauseAutoTurn();
     ++_readerNavigationGeneration;
     if (_changingChapter) return;
     if (_index >= widget.chapters.length - 1) {
@@ -505,6 +511,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     int? navigationGeneration,
   }) async {
     if (!followListening) {
+      if (!_autoReadCommitting) _pauseAutoTurn();
       _pauseListenFollow();
       if (navigationGeneration == null) ++_readerNavigationGeneration;
     }
@@ -524,7 +531,7 @@ extension _ReaderPageProgress on _ReaderPageState {
               !_appActive ||
               _controlsVisible ||
               !_preferences.listeningFollow ||
-              _autoTurnTimer != null ||
+              _autoRead.isActive ||
               DateTime.now().isBefore(_listenFollowPausedUntil) ||
               !ListeningSession.instance.matches(
                 widget.bookId,
@@ -548,10 +555,11 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
-  Future<void> _turnPage(int direction) async {
+  Future<void> _turnPage(int direction, {bool automatic = false}) async {
+    if (!automatic) _pauseAutoTurn();
     if (_loading || !_progressReady || _changingChapter) return;
     if (_paged) {
-      await _pagedKey.currentState?.turnPage(direction);
+      await _pagedKey.currentState?.turnPage(direction, animate: !automatic);
       return;
     }
     // 滚动模式的离散翻页（音量键/点按边缘/自动翻页）记一次，连续拖拽不计入。
@@ -575,11 +583,15 @@ extension _ReaderPageProgress on _ReaderPageState {
       position.minScrollExtent,
       position.maxScrollExtent,
     );
-    await _scrollController.animateTo(
-      target,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-    );
+    if (einkModeNotifier.value) {
+      _scrollController.jumpTo(target);
+    } else {
+      await _scrollController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _desktopScroll(PointerSignalEvent signal) {

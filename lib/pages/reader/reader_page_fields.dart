@@ -86,11 +86,13 @@ mixin _ReaderPageFields on State<ReaderPage> {
   BackendRequest? _readerTonesRequest;
   DateTime? _readerTonesAttempt;
 
-  /// 自动翻页: a repeating timer flips forward every [ReaderPreferences.autoTurnSeconds]
-  /// seconds; any tap or drag stops it. See
-  /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-  Timer? _autoTurnTimer;
-  bool _autoTurnKeepsControls = false;
+  final _autoReadProgress = ValueNotifier<double>(0);
+  final _autoReadPanelRoutes = <TransitionRoute<dynamic>>{};
+  bool _autoReadCommitting = false;
+  int _autoReadRevision = 0;
+  int? _autoReadNextIndex;
+  ReaderChapterLayout? _autoReadNextLayout;
+  Future<void>? _autoReadNextRequest;
 
   /// 听书跟随翻页: the audio page is narrating this chapter, so land on the
   /// page holding the estimated playback position. Instant jumps — the

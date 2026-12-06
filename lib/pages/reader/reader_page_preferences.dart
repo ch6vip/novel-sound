@@ -100,7 +100,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       return;
     }
     _takeOverListening();
-    _stopAutoTurn();
+    _pauseAutoTurn();
     unawaited(_turnPage(direction));
   }
 
@@ -351,7 +351,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _toggleControls() {
-    if (!_autoTurnKeepsControls) _stopAutoTurn();
+    _pauseAutoTurn();
     if (!_controlsVisible) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
     }
@@ -360,6 +360,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _setControlsVisible(bool visible) {
+    if (visible) _pauseAutoTurn();
     if (visible != _controlsVisible) _dismissReaderNotice();
     if (!visible) {
       _cancelVideoOpen();
@@ -422,6 +423,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.einkRefreshInterval != _preferences.einkRefreshInterval;
     final joinChanged =
         preferences.scrollChapterMode != _preferences.scrollChapterMode;
+    final autoReadModeChanged =
+        preferences.autoReadPageMode != _preferences.autoReadPageMode;
+    if (autoReadModeChanged) _resetAutoRead();
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
@@ -431,6 +435,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       // 刷新间隔改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged) _einkPageCounter = 0;
     });
+    _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
@@ -440,6 +445,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   Future<void> _showTextReplacement() async {
+    _pauseAutoTurn();
     _readerPanelOpen = false;
     _syncDesktopShell();
     _syncSystemBars();
@@ -454,7 +460,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   Future<void> _showAppearanceSettings({
     ReaderSettingsSection section = ReaderSettingsSection.all,
   }) async {
-    _stopAutoTurn();
+    _pauseAutoTurn();
     _readerPanelOpen = true;
     // The reader's own overlays retain its brightness and system-bar policy.
     // Navigation to a different page still releases that ownership.
@@ -471,8 +477,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
         onBrightness: _changeBrightness,
         onBrightnessEnd: () => unawaited(_savePreferences()),
         onFollowSystem: _followSystemBrightness,
-        autoTurnActive: _autoTurnTimer != null,
-        onAutoTurn: _toggleAutoTurn,
+        autoTurnActive: _autoRead.isActive,
+        onRoute: _trackAutoReadPanelRoute,
+        onAutoTurn: _autoRead.isActive
+            ? () => _setControlsVisible(false)
+            : _toggleAutoTurn,
         einkOverride: einkModeNotifier.value,
         oledOverride: oledActive(),
         onTextReplacement: _showTextReplacement,
@@ -559,6 +568,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   Future<void> _showDirectory() async {
+    _pauseAutoTurn();
     if (AppUiScope.isClassic(context)) return _showClassicBookPanel();
     _readerPanelOpen = true;
     _setControlsVisible(false);
@@ -604,6 +614,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   Future<void> _showCache() {
+    _pauseAutoTurn();
     _readerPanelOpen = true;
     _setControlsVisible(false);
     final preset = _effectivePreset;

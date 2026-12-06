@@ -72,7 +72,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     _longPressDragging = false;
     // 选中文字,暂停自动翻页 — the official selection helper does the same
     // (selection/h.java#a).
-    _stopAutoTurn();
+    _pauseAutoTurn();
     // A second long press replaces the selection; the old bar pops without
     // cancelling — the new selection takes over.
     _closeSelectionBar(clearSelection: false);
