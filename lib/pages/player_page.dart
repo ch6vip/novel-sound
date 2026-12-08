@@ -168,17 +168,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _pipEntryPending = false;
   bool? _pipSupported;
   ({int width, int height, bool auto, Rect? sourceRect})? _lastPipUpdate;
-
-  /// 悬浮窗播放中（#24）：应用切后台后画面搬进系统悬浮窗继续播。
-  /// 服务在 inactive（仍属前台过渡态）时启动，hidden 确认切后台后显示；
-  /// 回前台 / 页面销毁 / 打开听视频时停掉并恢复 Flutter 纹理。
-  int? _floatingOwner;
-  _FloatingAttempt? _pendingFloating;
-  bool get _floating => _floatingOwner != null;
-
-  /// 最近一次生命周期状态：悬浮窗启动是异步的，启动完成时要按当前
-  /// 状态收尾（已回前台就立刻停，已切后台就立即显示）。
-  AppLifecycleState _lastLifecycleState = AppLifecycleState.resumed;
   Completer<void>? _pagingSettled;
   int? _pendingCompletion;
   NativePlayer? _pendingAutoplay;
@@ -900,7 +889,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }),
       );
     }
-    unawaited(_stopFloating());
     _serviceRetryTimer?.cancel();
     _progressTimer?.cancel();
     _prefetchTimer?.cancel();
@@ -935,29 +923,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         'nativeTimestampMs': DateTime.now().millisecondsSinceEpoch,
       }),
     );
-    _lastLifecycleState = state;
     _loadTrace?.setAppActive(playbackAppIsActive(state));
     _syncWatchClock();
     if (playbackAppIsActive(state)) {
-      unawaited(_stopFloating());
       _resumePendingAutoplay();
     } else {
       unawaited(_persistProgress());
-      // 真正退到后台（不是悬浮窗）就不再占着第二个解码器。
-      if (!_floating) _dropWarm();
-      if (state == AppLifecycleState.inactive) {
-        // 悬浮窗在仍属前台的过渡态启动服务（后台启动前台服务会被系统拒绝），
-        // 等 hidden 确认切后台后再显示悬浮窗；只是下拉通知栏时 resumed 会
-        // 跟着来，服务随即停掉，悬浮窗全程不出现。
-        if (_canFloat()) unawaited(_startFloating());
-      } else if (state == AppLifecycleState.hidden ||
-          state == AppLifecycleState.paused) {
-        if (_floatingOwner case final int owner) {
-          unawaited(NativePlayer.showFloating(owner));
-        }
-      }
+      _dropWarm();
     }
-    if (state == AppLifecycleState.detached) unawaited(_stopFloating());
     _updatePrefetch();
   }
 
@@ -973,188 +946,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final supported = await PipService.instance.supported();
     if (!mounted || _pipSupported == supported) return;
     setState(() => _pipSupported = supported);
-  }
-
-  /// 是否满足进悬浮窗的条件：开关开 + 正在播 + 播放器就绪。
-  bool _canFloat() =>
-      !isWindowsDesktop &&
-      !_floating &&
-      !_externalPanelOpen &&
-      !_switchingSeries &&
-      !_pipEntryPending &&
-      !PipService.instance.inPictureInPicture.value &&
-      !PlayerPreferences.pictureInPictureAutoEnter &&
-      PlayerPreferences.floatingWindow &&
-      _player != null &&
-      _playing &&
-      _error == null;
-
-  String _episodeTitle() => widget.eps.isEmpty ? '' : widget.eps[_index].title;
-
-  // Install attempt identity synchronously, before allocation or permissions.
-  Future<void> _startFloating() {
-    final pending = _pendingFloating;
-    if (pending != null) return pending.settled.future;
-    final player = _player;
-    final playerId = player?.playerId;
-    if (!_canFloat() ||
-        _lastLifecycleState != AppLifecycleState.inactive ||
-        player == null ||
-        playerId == null) {
-      return Future<void>.value();
-    }
-    final attempt = _FloatingAttempt(player, playerId);
-    _pendingFloating = attempt;
-    unawaited(_runFloatingStart(attempt));
-    return attempt.settled.future;
-  }
-
-  bool _currentFloatingStart(_FloatingAttempt attempt) =>
-      mounted &&
-      identical(_pendingFloating, attempt) &&
-      !attempt.retired &&
-      identical(_player, attempt.player) &&
-      attempt.player.playerId == attempt.playerId &&
-      _canFloat() &&
-      _lastLifecycleState != AppLifecycleState.resumed &&
-      _lastLifecycleState != AppLifecycleState.detached;
-
-  Future<void> _runFloatingStart(_FloatingAttempt attempt) async {
-    var accepted = false;
-    try {
-      final owner = await NativePlayer.allocateFloatingOwner();
-      attempt.owner = owner;
-      if (!_currentFloatingStart(attempt)) return;
-      final allowed = await NativePlayer.canDrawOverlays();
-      // A permission result is not authority to start an FGS from hidden/paused.
-      if (!allowed ||
-          !_currentFloatingStart(attempt) ||
-          _lastLifecycleState != AppLifecycleState.inactive) {
-        return;
-      }
-      await NativePlayer.startFloating(
-        owner: owner,
-        playerId: attempt.playerId,
-        title: _seriesTitle.isNotEmpty ? _seriesTitle : widget.title,
-        episode: _episodeTitle(),
-        playing: _playing,
-        hasPrev: _index > 0,
-        hasNext: _index + 1 < widget.eps.length,
-        positionMs: attempt.player.position.inMilliseconds,
-        durationMs: attempt.player.duration.inMilliseconds,
-        videoWidth: attempt.player.videoWidth,
-        videoHeight: attempt.player.videoHeight,
-      );
-      if (!_currentFloatingStart(attempt)) return;
-      _floatingOwner = owner;
-      _pendingFloating = null;
-      accepted = true;
-      NativePlayer.setFloatingCommandHandler(
-        owner: owner,
-        onAction: (action) => _handleFloatingRemoteAction(owner, action),
-      );
-      if (_lastLifecycleState == AppLifecycleState.hidden ||
-          _lastLifecycleState == AppLifecycleState.paused) {
-        await NativePlayer.showFloating(owner);
-        if (!mounted ||
-            _floatingOwner != owner ||
-            _lastLifecycleState == AppLifecycleState.resumed ||
-            _lastLifecycleState == AppLifecycleState.detached) {
-          NativePlayer.clearFloatingCommandHandler(owner);
-          await NativePlayer.stopFloating(owner);
-        }
-      }
-    } catch (_) {
-      // Unsuccessful/late starts compensate their own allocation in finally.
-    } finally {
-      final pauseOnFailure =
-          !accepted &&
-          _currentFloatingStart(attempt) &&
-          (_lastLifecycleState == AppLifecycleState.hidden ||
-              _lastLifecycleState == AppLifecycleState.paused);
-      if (pauseOnFailure) {
-        try {
-          await attempt.player.pause();
-        } catch (_) {}
-      }
-      if (identical(_pendingFloating, attempt)) _pendingFloating = null;
-      if (attempt.owner case final int owner when !accepted) {
-        await NativePlayer.stopFloating(owner);
-      }
-      attempt.settled.complete();
-    }
-  }
-
-  Future<void> _retirePendingFloating() {
-    final attempt = _pendingFloating;
-    _pendingFloating = null;
-    if (attempt == null) return Future<void>.value();
-    attempt.retired = true;
-    final owner = attempt.owner;
-    return owner == null
-        ? Future<void>.value()
-        : NativePlayer.stopFloating(owner);
-  }
-
-  Future<void> _stopFloating() {
-    final pending = _retirePendingFloating();
-    final owner = _floatingOwner;
-    _floatingOwner = null;
-    if (owner != null) NativePlayer.clearFloatingCommandHandler(owner);
-    return Future.wait<void>([
-      pending,
-      if (owner != null) NativePlayer.stopFloating(owner),
-    ]).then<void>((_) {});
-  }
-
-  // Established episode swaps retain the same service/focus owner.
-  Future<void> _swapFloatingPlayer(NativePlayer player) async {
-    final owner = _floatingOwner;
-    final playerId = player.playerId;
-    if (owner == null || playerId == null) return;
-    try {
-      await NativePlayer.swapFloatingPlayer(owner: owner, playerId: playerId);
-    } catch (_) {
-      if (_floatingOwner == owner) await _stopFloating();
-      return;
-    }
-    if (!mounted || _floatingOwner != owner || !identical(_player, player)) {
-      return;
-    }
-    await NativePlayer.updateFloating(
-      owner: owner,
-      episode: _episodeTitle(),
-      playing: _playing,
-      hasPrev: _index > 0,
-      hasNext: _index + 1 < widget.eps.length,
-      positionMs: player.position.inMilliseconds,
-      durationMs: player.duration.inMilliseconds,
-    );
-  }
-
-  void _handleFloatingRemoteAction(int owner, String action) {
-    if (!mounted || _floatingOwner != owner) return;
-    final player = _player;
-    switch (action) {
-      case 'playPause':
-        if (player == null) return;
-        if (_playing) {
-          unawaited(player.pause());
-        } else {
-          unawaited(player.play());
-        }
-      case 'prev':
-        if (_index > 0) unawaited(_selectEpisode(_index - 1));
-      case 'next':
-        if (_index + 1 < widget.eps.length) {
-          unawaited(_selectEpisode(_index + 1));
-        }
-      case 'stop':
-        if (player != null) unawaited(player.pause());
-        unawaited(_stopFloating());
-      case 'fullscreen':
-        unawaited(_stopFloating());
-    }
   }
 
   void _onPagingChanged(bool paging) {
@@ -1221,14 +1012,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     if (player == null ||
         !_current(generation, player) ||
-        (!_appActive && !_floating) ||
+        !_appActive ||
         _paging) {
       return;
     }
     _pendingAutoplay = null;
     _loadTrace?.playRequested();
     await player.play();
-    if (_current(generation, player) && !_appActive && !_floating) {
+    if (_current(generation, player) && !_appActive) {
       // The lifecycle can change while the platform acknowledges play.
       _pendingAutoplay = player;
       await player.pause();
@@ -1318,7 +1109,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _decoderRecoveryTimer?.cancel();
       _decoderRecovery = null;
     }
-    unawaited(_retirePendingFloating());
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
     _autoCacheTimer = null;
@@ -1605,7 +1395,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (recovery != null) _watchDecoderRecovery(player, generation);
       _onFirstFrame(player, generation);
       _pendingAutoplay = autoplay ? player : null;
-      if (_floating) await _swapFloatingPlayer(player);
       if (!_current(generation, player)) return;
       await _tryAutoplay(generation);
       if (!_current(generation, player)) return;
@@ -1688,10 +1477,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _watchTime.stop();
     unawaited(_persistProgress());
     unawaited(_teardownPlayer());
-    // 悬浮窗里播失败：通知状态改成暂停，用户可用悬浮窗 / 通知的关闭收起。
-    if (_floatingOwner case final int owner) {
-      unawaited(NativePlayer.updateFloating(owner: owner, playing: false));
-    }
     setState(() {
       _error = issue;
       _failureReport = failureReport;
@@ -1789,7 +1574,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _onDanmakuSeek(resume);
         }
       }
-      if (_floating) await _swapFloatingPlayer(fresh);
       if (!_current(generation, fresh)) return;
       if (wasPlaying) _pendingAutoplay = fresh;
       await _tryAutoplay(generation);
@@ -1847,17 +1631,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (_playing != playing) setState(() => _playing = playing);
         _syncWatchClock();
         _updatePrefetch();
-        // 悬浮窗通知里的播放状态跟着变（系统按最后同步的位置 + 倍速外推）。
-        if (_floatingOwner case final int owner) {
-          unawaited(
-            NativePlayer.updateFloating(
-              owner: owner,
-              playing: playing,
-              positionMs: player.position.inMilliseconds,
-              durationMs: player.duration.inMilliseconds,
-            ),
-          );
-        }
       }),
       player.completedStream.listen((completed) {
         if (!_current(generation, player) || _activeIndex != _index) {
@@ -2098,14 +1871,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (mounted) PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
         return;
       }
-
-      await _stopFloating();
-      if (!mounted) return;
-      player = _player;
-      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
-        PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
-        return;
-      }
       final dimensions = pipDisplayDimensions(
         player.videoWidth,
         player.videoHeight,
@@ -2275,12 +2040,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _openListenMode() => _withPlayerOverlay(_pushListenMode);
 
   Future<void> _pushListenMode() async {
-    final stopped = _stopFloating();
     final player = _player;
     final wasPlaying = _playing;
     if (player != null) await player.pause();
-    // 听视频接手播放：先收起悬浮窗，避免两个播放面同时占着播放器。
-    await stopped;
     if (!mounted) return;
     final result = await Navigator.of(context).push<(int, Duration)>(
       MaterialPageRoute<(int, Duration)>(
@@ -2379,13 +2141,4 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ],
     );
   }
-}
-
-class _FloatingAttempt {
-  _FloatingAttempt(this.player, this.playerId);
-  final NativePlayer player;
-  final int playerId;
-  final Completer<void> settled = Completer<void>();
-  int? owner;
-  bool retired = false;
 }
