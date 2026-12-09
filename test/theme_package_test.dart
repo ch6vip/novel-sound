@@ -13,6 +13,9 @@ import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/theme_package.dart';
+import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
+import 'package:fqapp/widgets/wenku/wenku_ui.dart';
+import 'package:fqapp/widgets/reader/settings/reader_panel_style.dart';
 
 void main() {
   setUp(() {
@@ -168,6 +171,46 @@ void main() {
     expect(store.themes.single.name, package.name);
     expect(await store.deletePackage(package.id), isTrue);
     expect(store.themes, isEmpty);
+  });
+
+  testWidgets('reader overlay preserves custom panel radius', (tester) async {
+    final package = sample().copyWith(radius: 32);
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.savePackage(package, select: true);
+    final theme = AppTheme.createTheme(Brightness.light, package: package);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        builder: (_, child) => AppUiScope(store: store, child: child!),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              child: const Text('打开面板'),
+              onPressed: () => showJellySheet<void>(
+                context: context,
+                builder: (context) {
+                  final style = ReaderPanelStyle.of(
+                    context,
+                    ReaderThemePreset.light,
+                  );
+                  return SizedBox(
+                    height: 100,
+                    child: Text('圆角 ${style.tokens.panelRadius}'),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开面板'));
+    await tester.pumpAndSettle();
+    expect(find.text('圆角 32.0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
   });
 
   testWidgets(
