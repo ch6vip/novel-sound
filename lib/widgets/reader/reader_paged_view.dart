@@ -221,6 +221,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   double _swipeStartDx = 0;
   double _swipeLastDx = 0;
   Drag? _pageDrag;
+  bool _pageDragSettling = false;
   int _pageDragFrom = 0;
   int? _pageDragDirection;
   static const _maxQueuedTurns = 3;
@@ -267,6 +268,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   /// retreated (Legado's isCancel): no distance threshold, no fling.
   late final AnimationController _curlAnimation;
   _CurlTurn? _curlTurn;
+  bool _curlGestureActive = false;
+  int? _curlSwipePointer;
   bool _curlDragging = false;
   double _curlDragStartDx = 0;
   double _curlDragLastDx = 0;
@@ -352,6 +355,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _queuedTurns.clear();
       _queuedDrainScheduled = false;
       _cancelQueuedSwipe();
+      _curlGestureActive = false;
+      _curlSwipePointer = null;
       _curlTurn = null;
       _curlDragging = false;
       _turning = false;
@@ -456,6 +461,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _queuedTurns.clear();
       _queuedDrainScheduled = false;
       _cancelQueuedSwipe();
+      _curlGestureActive = false;
+      _curlSwipePointer = null;
       // A chapter rebuild invalidates the curl overlay's pages.
       _curlTurn = null;
       _curlDragging = false;
@@ -559,6 +566,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         _boundaryPending ||
         _pageDrag != null ||
         _curlDragging ||
+        _queuedSwipeCapture ||
         _queuedDrainScheduled ||
         _queuedTurns.isEmpty) {
       return;
@@ -574,8 +582,14 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         return;
       }
       _queuedDrainScheduled = false;
-      if (_turning || _boundaryPending || _pageDrag != null || _curlDragging) {
-        _drainQueuedTurns();
+      if (_turning ||
+          _boundaryPending ||
+          _pageDrag != null ||
+          _curlDragging ||
+          _queuedSwipeCapture ||
+          (_attachedPosition?.isScrollingNotifier.value ?? false)) {
+        // The active gesture or ScrollEnd will resume the queue. Do not
+        // request frames repeatedly while a finger or ballistic scroll waits.
         return;
       }
       if (_queuedTurns.isEmpty || !identical(_queuedTurns.first, turn)) {
@@ -585,6 +599,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _queuedTurns.removeAt(0);
       unawaited(turnPage(turn.direction, animate: turn.animate));
     });
+    // A held swipe can finish after the previous animation stopped producing
+    // frames. A post-frame callback alone would then wait for unrelated UI work.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _beginQueuedSwipe(Offset position) {
@@ -654,8 +671,16 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _onQueuedSwipePointerDown(PointerDownEvent event) {
+    if (_effectiveTurnStyle == ReaderPageTurnStyle.curl) {
+      _curlSwipePointer ??= event.pointer;
+      return;
+    }
     if (!_followsFinger ||
-        !_turning ||
+        !(_turning ||
+            _pageDragSettling ||
+            _queuedTurns.isNotEmpty ||
+            _queuedDrainScheduled) ||
+        _pageDrag != null ||
         _boundaryPending ||
         widget.selection != null ||
         _queuedSwipePointer != null) {
@@ -669,6 +694,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (_queuedSwipePointer == event.pointer) {
       if (widget.selection != null) {
         _cancelQueuedSwipe();
+        _drainQueuedTurns();
         return;
       }
       _updateQueuedSwipe(event.position);
@@ -676,6 +702,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _onQueuedSwipePointerUp(PointerUpEvent event) {
+    if (_curlSwipePointer == event.pointer) _curlSwipePointer = null;
     if (_queuedSwipePointer != event.pointer) return;
     _queuedSwipePointer = null;
     _finishQueuedSwipe(threshold: _viewportWidth * 0.2);
@@ -683,7 +710,16 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _onQueuedSwipePointerCancel(PointerCancelEvent event) {
-    if (_queuedSwipePointer == event.pointer) _cancelQueuedSwipe();
+    if (_curlSwipePointer == event.pointer) {
+      _curlSwipePointer = null;
+      // An accepted Flutter drag reports PointerCancel through DragEnd, so
+      // clear it on the raw event before that callback could commit a turn.
+      _cancelCurlGesture();
+    }
+    if (_queuedSwipePointer == event.pointer) {
+      _cancelQueuedSwipe();
+      _drainQueuedTurns();
+    }
   }
 
   /// 听书跟随翻页: lands on the page holding the estimated narration
@@ -795,12 +831,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         unawaited(_requestBoundary(_overscroll < 0 ? -1 : 1));
       }
     }
+    if (notification is ScrollEndNotification) {
+      _pageDragSettling = false;
+      // ScrollEnd is dispatched before isScrollingNotifier becomes false;
+      // the queued turn checks the settled position in the next frame.
+      _drainQueuedTurns();
+    }
     return false;
   }
 
   void _cancelPageDrag() {
     _pageDrag?.cancel();
     _pageDrag = null;
+    _pageDragSettling = false;
   }
 
   Widget _wrapPageDrag(Widget child) {
@@ -811,7 +854,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       onHorizontalDragStart: !followsFinger
           ? null
           : (details) {
-              if (_boundaryPending) return;
+              if (_boundaryPending || _queuedSwipeCapture) return;
               if (_turning) return;
               final position = _attachedPosition;
               if (position == null ||
@@ -881,6 +924,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       onHorizontalDragEnd: !followsFinger
           ? null
           : (details) {
+              final drag = _pageDrag;
+              if (drag == null) return;
               final page = _attachedPage;
               final direction = _pageDragDirection;
               final velocity = details.primaryVelocity ?? 0;
@@ -894,11 +939,17 @@ class ReaderPagedViewState extends State<ReaderPagedView>
                   details = DragEndDetails(primaryVelocity: 0);
                 }
               }
-              _pageDrag?.end(details);
+              _pageDragSettling = true;
+              drag.end(details);
               _pageDrag = null;
               _drainQueuedTurns();
             },
-      onHorizontalDragCancel: followsFinger ? _cancelPageDrag : null,
+      onHorizontalDragCancel: !followsFinger
+          ? null
+          : () {
+              _cancelPageDrag();
+              _drainQueuedTurns();
+            },
       child: child,
     );
   }
@@ -929,8 +980,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     );
   }
 
-  /// 拖拽卷页：把页面内容包一层水平拖拽识别，与 [_wrapSwipe] 同理位于
-  /// PageView 子节点之上。方向锁定后把手指位置写进 [_curlAnimation]，
+  /// 拖拽卷页：识别器挂在整个 PageView 外，跳页卸载旧页时仍能收到
+  /// 下一次手势的松手与取消。方向锁定后把手指位置写进 [_curlAnimation]，
   /// 覆盖层 1:1 跟手卷；松手时按最后一次移动方向决定：往回退了就卷
   /// 回，否则翻完（Legado 的 isCancel，无距离阈值、无甩动速度判定）。
   Widget _wrapCurl(Widget child) {
@@ -938,13 +989,23 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onHorizontalDragStart: (details) {
-        if (_boundaryPending) return;
+        _curlGestureActive = false;
+        // A layout replacement invalidates even a touch that has not yet
+        // crossed the drag threshold on this persistent recognizer.
+        if (_boundaryPending || _curlSwipePointer == null) return;
         if (_turning) {
           if (_curlTurn != null && !_curlDragging) {
             _beginQueuedSwipe(details.globalPosition);
           }
           return;
         }
+        // The optional book-end panel has its own interactions; it previously
+        // lived outside the per-text-page curl recognizer.
+        if ((_attachedPage ?? widget.pageIndex.toDouble()).round() >=
+            widget.layout.pages.length) {
+          return;
+        }
+        _curlGestureActive = true;
         _curlDragStartDx = details.globalPosition.dx;
         _curlDragLastDx = details.globalPosition.dx;
         _curlDragLocked = false;
@@ -956,6 +1017,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           _updateQueuedSwipe(details.globalPosition);
           return;
         }
+        if (!_curlGestureActive) return;
         if (_boundaryPending) return;
         // 动画中的点按卷页不接受拖拽转向。
         if (_curlTurn != null && !_curlDragging) return;
@@ -1013,6 +1075,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           _drainQueuedTurns();
           return;
         }
+        if (!_curlGestureActive) return;
+        _curlGestureActive = false;
         final edge = _curlDragEdge;
         _curlDragEdge = null;
         if (edge != null) {
@@ -1041,15 +1105,36 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           ),
         );
       },
-      onHorizontalDragCancel: _cancelQueuedSwipe,
+      onHorizontalDragCancel: _cancelCurlGesture,
       child: child,
     );
+  }
+
+  void _cancelCurlGesture() {
+    _curlGestureActive = false;
+    _cancelQueuedSwipe();
+    _curlDragEdge = null;
+    if (_curlDragging) {
+      _curlDragging = false;
+      unawaited(
+        _curlAnimation.animateTo(
+          0,
+          duration: Duration(
+            milliseconds: (_curlAnimation.value * 300).round().clamp(60, 300),
+          ),
+          curve: Curves.linear,
+        ),
+      );
+    }
+    _drainQueuedTurns();
   }
 
   @override
   Widget build(BuildContext context) {
     final turn = widget.chapterTurn;
-    final pager = _buildAutoReadPreview(_wrapPageDrag(_buildPager()));
+    final pager = _wrapCurl(
+      _buildAutoReadPreview(_wrapPageDrag(_buildPager())),
+    );
     // Keep the pager mounted when overlays appear or disappear, preserving its page.
     // 章节内卷页覆盖层：IgnorePointer，不拦截跟手拖拽；覆盖层内的
     // AnimatedBuilder 只重建卷页子树，不重建整个 PageView。
@@ -1071,6 +1156,14 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       onPointerMove: _onQueuedSwipePointerMove,
       onPointerUp: _onQueuedSwipePointerUp,
       onPointerCancel: _onQueuedSwipePointerCancel,
+      onPointerPanZoomStart: (event) {
+        if (_effectiveTurnStyle == ReaderPageTurnStyle.curl) {
+          _curlSwipePointer ??= event.pointer;
+        }
+      },
+      onPointerPanZoomEnd: (event) {
+        if (_curlSwipePointer == event.pointer) _curlSwipePointer = null;
+      },
       child: ClipRect(child: content),
     );
   }
@@ -1310,7 +1403,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
               child: RepaintBoundary(child: _buildPageSurface(content)),
             );
           }
-          return _wrapCurl(_wrapSwipe(content));
+          return _wrapSwipe(content);
         },
       ),
     ),
