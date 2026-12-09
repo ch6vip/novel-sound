@@ -548,7 +548,7 @@ class _MinimalHeatmapCardState extends State<_MinimalHeatmapCard> {
     final date = dates[index];
     final future = date.isAfter(today);
     final level = future ? 0 : readingHeatLevel(widget.stats.minutesOn(date));
-    final heat = palette.eink ? Colors.black : HomePalette.accent;
+    final heat = palette.eink ? Colors.black : HomePalette.accentOf(context);
     final color = switch (level) {
       1 => heat.withValues(alpha: 0.20),
       2 => heat.withValues(alpha: 0.42),

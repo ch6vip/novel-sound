@@ -201,7 +201,7 @@ class ReaderControls extends StatelessWidget {
                           key: const ValueKey('reader-liquid-dock'),
                           radius: 24,
                           thickness: 16,
-                          tintColor: preset.panelColor,
+                          tintColor: preset.paletteOf(context).panelColor,
                           padding: const EdgeInsets.symmetric(
                             horizontal: DockLayout.horizontalInset,
                           ),
@@ -364,7 +364,7 @@ class ReaderCacheButton extends StatelessWidget {
     key: const ValueKey('reader-cache'),
     icon: CupertinoIcons.tray_arrow_down,
     label: '缓存',
-    color: preset.textColor,
+    color: preset.paletteOf(context).textColor,
     onPressed: onTap,
   );
 }

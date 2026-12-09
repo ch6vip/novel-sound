@@ -80,13 +80,13 @@ extension _ReaderPageBuild on _ReaderPageState {
       return (
         isDark: true,
         isEink: false,
-        barBackground: preset.panelColor,
-        surface: preset.fieldColor,
+        barBackground: preset.paletteOf(context).panelColor,
+        surface: preset.paletteOf(context).fieldColor,
         hoverBackground: const Color(0xFF1F1F23),
-        border: preset.borderColor,
-        ink: preset.textColor,
-        muted: preset.mutedTextColor,
-        accent: preset.accentColor,
+        border: preset.paletteOf(context).borderColor,
+        ink: preset.paletteOf(context).textColor,
+        muted: preset.paletteOf(context).mutedTextColor,
+        accent: preset.paletteOf(context).accentColor,
       );
     }
     final customBg = _displayPreferences.customBackgroundColor != null;
@@ -94,7 +94,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     if (isDarkSurface) {
       final ink = customBg && !preset.isDark
           ? const Color(0xFFD6D6D6)
-          : preset.textColor;
+          : preset.paletteOf(context).textColor;
       return (
         isDark: true,
         isEink: false,
@@ -106,10 +106,12 @@ extension _ReaderPageBuild on _ReaderPageState {
         muted: ink.withValues(alpha: 0.65),
         accent: customBg && !preset.isDark
             ? ReaderThemePreset.dark.accentColor
-            : preset.accentColor,
+            : preset.paletteOf(context).accentColor,
       );
     }
-    final ink = customBg ? const Color(0xFF292724) : preset.textColor;
+    final ink = customBg
+        ? const Color(0xFF292724)
+        : preset.paletteOf(context).textColor;
     return (
       isDark: false,
       isEink: false,
@@ -119,7 +121,7 @@ extension _ReaderPageBuild on _ReaderPageState {
       border: ink.withValues(alpha: 0.11),
       ink: ink,
       muted: ink.withValues(alpha: 0.62),
-      accent: preset.accentColor,
+      accent: preset.paletteOf(context).accentColor,
     );
   }
 
@@ -619,7 +621,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          color: preset.mutedTextColor,
+                                          color: preset
+                                              .paletteOf(context)
+                                              .mutedTextColor,
                                           fontSize: 11,
                                         ),
                                       ),
@@ -632,7 +636,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                                         overflow: TextOverflow.ellipsis,
                                         textAlign: TextAlign.end,
                                         style: TextStyle(
-                                          color: preset.mutedTextColor,
+                                          color: preset
+                                              .paletteOf(context)
+                                              .mutedTextColor,
                                           fontSize: 11,
                                         ),
                                       ),
@@ -888,7 +894,7 @@ extension _ReaderPageBuild on _ReaderPageState {
       : Material(
           key: const ValueKey('reader-toolbar'),
           color: preset.isEink || MediaQuery.highContrastOf(context)
-              ? preset.panelColor
+              ? preset.paletteOf(context).panelColor
               : Colors.transparent,
           child: SafeArea(
             bottom: false,
@@ -916,7 +922,7 @@ extension _ReaderPageBuild on _ReaderPageState {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: preset.textColor,
+                        color: preset.paletteOf(context).textColor,
                         fontSize: 16,
                         height: 1.25,
                         fontWeight: FontWeight.w700,

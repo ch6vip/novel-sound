@@ -202,7 +202,7 @@ class _HotRow extends StatelessWidget {
               child: Text(
                 '$rank',
                 style: TextStyle(
-                  color: top ? HomePalette.accent : palette.muted,
+                  color: top ? HomePalette.accentOf(context) : palette.muted,
                   fontSize: top ? 14 : 12.5,
                   height: 1.1,
                   fontWeight: top ? FontWeight.w800 : FontWeight.w500,

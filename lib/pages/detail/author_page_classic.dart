@@ -40,7 +40,7 @@ extension _AuthorPageClassic on _AuthorPageState {
           constraints: const BoxConstraints(maxWidth: 840),
           child: RefreshIndicator(
             onRefresh: _load,
-            color: palette.eink ? palette.ink : HomePalette.accent,
+            color: palette.eink ? palette.ink : HomePalette.accentOf(context),
             backgroundColor: palette.surface,
             child: _classicBody(palette),
           ),
@@ -56,7 +56,7 @@ extension _AuthorPageClassic on _AuthorPageState {
           const SizedBox(height: 80),
           Center(
             child: CircularProgressIndicator(
-              color: palette.eink ? palette.ink : HomePalette.accent,
+              color: palette.eink ? palette.ink : HomePalette.accentOf(context),
             ),
           ),
         ],

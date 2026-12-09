@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
+import '../services/theme_package.dart';
+import 'theme_editor_page.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 
@@ -38,13 +40,79 @@ class _ThemePageState extends State<ThemePage> {
     ).showSnackBar(const SnackBar(content: Text('主题已切换，但未能保存。请重试。')));
   }
 
+  Future<void> _edit([ThemePackage? package]) async {
+    if (einkModeNotifier.value) return;
+    final base =
+        package?.baseStyle ??
+        await showDialog<AppThemeStyle>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: const Text('选择继承的内置主题'),
+            children: [
+              for (final style in AppThemeStyle.values)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, style),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(style.label),
+                  ),
+                ),
+            ],
+          ),
+        );
+    if (base == null || !mounted) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            ThemeEditorPage(store: _store, baseStyle: base, package: package),
+      ),
+    );
+  }
+
+  Future<void> _delete(ThemePackage package) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('删除「${package.name}」？'),
+        content: Text(
+          _store.selectedId == package.id
+              ? '删除后将切回${package.baseStyle.label}。'
+              : '删除后无法恢复。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) {
+      return;
+    }
+    final saved = await _store.deletePackage(package.id);
+    if (!saved && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('删除未能保存，请重试。')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final classic = AppStyleTokens.of(context).isClassic;
-    final body = ValueListenableBuilder<AppThemeStyle>(
-      valueListenable: _store,
-      builder: (context, selected, _) => _ThemeBody(
-        selected: selected,
+    final body = ListenableBuilder(
+      listenable: Listenable.merge([_store, einkModeNotifier]),
+      builder: (context, _) => _ThemeBody(
+        selected: _store.value,
+        store: _store,
+        onEdit: (package) => unawaited(_edit(package)),
+        onDelete: (package) => unawaited(_delete(package)),
         onSelect: (style) => unawaited(_select(style)),
       ),
     );
@@ -61,10 +129,19 @@ class _ThemePageState extends State<ThemePage> {
 /// Two miniature screens side by side, so both styles can be compared without
 /// scrolling. Narrow or large-text layouts fall back to one column.
 class _ThemeBody extends StatelessWidget {
-  const _ThemeBody({required this.selected, required this.onSelect});
+  const _ThemeBody({
+    required this.selected,
+    required this.onSelect,
+    required this.store,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   final AppThemeStyle selected;
   final ValueChanged<AppThemeStyle> onSelect;
+  final AppThemeStyleStore store;
+  final void Function(ThemePackage?) onEdit;
+  final ValueChanged<ThemePackage> onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -85,7 +162,7 @@ class _ThemeBody extends StatelessWidget {
           for (final style in AppThemeStyle.values)
             _ThemeChoice(
               style: style,
-              selected: selected == style,
+              selected: store.selectedId == null && selected == style,
               onTap: () => onSelect(style),
             ),
         ];
@@ -148,10 +225,172 @@ class _ThemeBody extends StatelessWidget {
             const SizedBox(height: 16),
             ...rows,
             const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '自定义主题',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('theme-create'),
+                  onPressed: einkModeNotifier.value ? null : () => onEdit(null),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建主题'),
+                ),
+              ],
+            ),
+            if (einkModeNotifier.value) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('墨水屏模式不使用自定义主题。退出墨水屏后可新建、编辑和选择。'),
+              ),
+            ],
+            if (store.themes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  '把喜欢的颜色存成主题，随时换上。',
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+              ),
+            for (final package in store.themes)
+              _PackageChoice(
+                package: package,
+                selected: store.selectedId == package.id,
+                enabled: !einkModeNotifier.value,
+                onTap: () async {
+                  final saved = await store.selectPackage(package.id);
+                  if (!saved && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('主题已切换，但未能保存。请重试。')),
+                    );
+                  }
+                },
+                onEdit: () => onEdit(package),
+                onDelete: () => onDelete(package),
+              ),
+            const SizedBox(height: 16),
             _Footnote(tokens: tokens),
           ],
         );
       },
+    );
+  }
+}
+
+class _PackageChoice extends StatelessWidget {
+  const _PackageChoice({
+    required this.package,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+    required this.onEdit,
+    required this.onDelete,
+  });
+  final ThemePackage package;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = package.colors(Theme.of(context).brightness);
+    final outer = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Semantics(
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        button: true,
+        child: Material(
+          color: enabled ? colors.background : outer.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: selected ? outer.primary : outer.outlineVariant,
+              width: selected ? 2 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: ValueKey('theme-package-${package.id}'),
+            onTap: enabled ? onTap : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: enabled ? colors.card : outer.surface,
+                      borderRadius: BorderRadius.circular(
+                        package.radius.clamp(0, 12),
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.palette_outlined,
+                      color: enabled ? colors.accent : outer.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          package.name,
+                          style: TextStyle(
+                            color: enabled ? colors.text : outer.onSurface,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          package.baseStyle.label,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: enabled
+                                ? colors.muted
+                                : outer.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (selected)
+                    Icon(
+                      Icons.check_circle,
+                      color: enabled ? colors.accent : outer.onSurface,
+                    ),
+                  PopupMenuButton<String>(
+                    tooltip: '管理${package.name}',
+                    iconColor: enabled ? colors.text : outer.onSurface,
+                    onSelected: (value) =>
+                        value == 'edit' ? onEdit() : onDelete(),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'edit',
+                        enabled: enabled,
+                        child: const Text('编辑'),
+                      ),
+                      const PopupMenuItem(value: 'delete', child: Text('删除')),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

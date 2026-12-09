@@ -606,7 +606,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     return ColoredBox(
       color: palette.canvas,
       child: RefreshIndicator(
-        color: HomePalette.accent,
+        color: HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         onRefresh: _refresh,
         child: CustomScrollView(

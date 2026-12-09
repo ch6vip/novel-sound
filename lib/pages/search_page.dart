@@ -1846,10 +1846,10 @@ class _SearchPageState extends State<SearchPage> {
                 ),
               IconButton(
                 tooltip: '搜索',
-                icon: const Icon(
+                icon: Icon(
                   LucideIcons.search,
                   size: 17,
-                  color: HomePalette.accent,
+                  color: HomePalette.accentOf(context),
                 ),
                 onPressed: () => _search(_ctrl.text),
               ),

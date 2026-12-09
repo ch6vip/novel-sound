@@ -143,12 +143,12 @@ class _NarratorRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: selected
-              ? HomePalette.accent.withValues(alpha: 0.10)
+              ? HomePalette.accentOf(context).withValues(alpha: 0.10)
               : palette.soft,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
-                ? HomePalette.accent.withValues(alpha: 0.55)
+                ? HomePalette.accentOf(context).withValues(alpha: 0.55)
                 : Colors.transparent,
           ),
         ),
@@ -237,12 +237,12 @@ class _VoiceCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: selected
-              ? HomePalette.accent.withValues(alpha: 0.10)
+              ? HomePalette.accentOf(context).withValues(alpha: 0.10)
               : palette.soft,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
-                ? HomePalette.accent.withValues(alpha: 0.55)
+                ? HomePalette.accentOf(context).withValues(alpha: 0.55)
                 : Colors.transparent,
           ),
         ),
@@ -314,7 +314,9 @@ class _VoiceCard extends StatelessWidget {
                     vertical: 1,
                   ),
                   decoration: BoxDecoration(
-                    color: HomePalette.accent.withValues(alpha: 0.12),
+                    color: HomePalette.accentOf(
+                      context,
+                    ).withValues(alpha: 0.12),
                     borderRadius: const BorderRadius.only(
                       topRight: Radius.circular(8),
                       bottomLeft: Radius.circular(6),

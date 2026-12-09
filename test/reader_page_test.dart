@@ -15,6 +15,9 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_background_store.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_custom_background.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
@@ -34,6 +37,37 @@ void main() {
       AppLifecycleState.resumed,
     );
   });
+
+  testWidgets(
+    'global package colors override reader paper without changing preferences',
+    (tester) async {
+      const colors = ThemeColors(
+        accent: Color(0xff365f99),
+        background: Color(0xffedf2f8),
+        card: Color(0xfffafdff),
+        text: Color(0xff20324b),
+        muted: Color(0xff526782),
+      );
+      const package = ThemePackage(
+        id: 'reader.test',
+        name: '雾蓝',
+        baseStyle: AppThemeStyle.classic,
+        light: colors,
+        dark: colors,
+        radius: 12,
+      );
+      final theme = AppTheme.createTheme(Brightness.light, package: package);
+      await pumpReaderWidget(tester, _readerApp(theme: theme));
+      await pumpReaderAndSettle(tester);
+      final dynamic state = tester.state(find.byType(ReaderPage));
+      final ReaderPreferences saved = state.debugPreferences;
+      final ReaderPreferences display = state.debugDisplayPreferences;
+      expect(state.debugEffectiveBackgroundColor, colors.background);
+      expect(display.effectiveTextColor, colors.text);
+      expect(saved.effectiveBackgroundColor, isNot(colors.background));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('a long chapter error can be scrolled to retry', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 560));
@@ -1132,6 +1166,7 @@ Future<void> _pumpReaderWithBackground(
 }
 
 Widget _readerApp({
+  ThemeData? theme,
   ChapterTextLoader? chapterLoader,
   ReaderStore? readerStore,
   ChapterCache? chapterCache,
@@ -1140,6 +1175,7 @@ Widget _readerApp({
   TextScaler textScaler = TextScaler.noScaling,
 }) {
   return MaterialApp(
+    theme: theme,
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: textScaler),
       child: child!,

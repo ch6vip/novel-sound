@@ -838,7 +838,7 @@ class _AudioPageState extends State<AudioPage> {
                             unselectedLabelColor: palette.muted,
                             indicatorColor: palette.eink
                                 ? palette.ink
-                                : HomePalette.accent,
+                                : HomePalette.accentOf(context),
                             dividerColor: palette.line,
                             tabs: const [
                               Tab(text: '章节目录'),
@@ -1222,7 +1222,9 @@ class _AudioPageState extends State<AudioPage> {
               toneId: c._toneId,
               refreshSource: true,
             ),
-            style: FilledButton.styleFrom(backgroundColor: HomePalette.accent),
+            style: FilledButton.styleFrom(
+              backgroundColor: HomePalette.accentOf(context),
+            ),
             icon: const Icon(LucideIcons.refresh_cw, size: 16),
             label: const Text('重试'),
           ),
@@ -1233,11 +1235,11 @@ class _AudioPageState extends State<AudioPage> {
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const SizedBox.square(
+          SizedBox.square(
             dimension: 13,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: HomePalette.accent,
+              color: HomePalette.accentOf(context),
             ),
           ),
           const SizedBox(width: 8),
@@ -1874,8 +1876,8 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
       );
     }
     if (page == null) {
-      return const Center(
-        child: CircularProgressIndicator(color: HomePalette.accent),
+      return Center(
+        child: CircularProgressIndicator(color: HomePalette.accentOf(context)),
       );
     }
     if (_comments.isEmpty) {
@@ -1897,11 +1899,11 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
     padding: const EdgeInsets.symmetric(vertical: 12),
     child: Center(
       child: _loadingMore
-          ? const SizedBox.square(
+          ? SizedBox.square(
               dimension: 16,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: HomePalette.accent,
+                color: HomePalette.accentOf(context),
               ),
             )
           : TextButton(

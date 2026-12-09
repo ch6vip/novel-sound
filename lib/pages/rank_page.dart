@@ -355,8 +355,8 @@ class _RankPageState extends State<RankPage> {
 
   Widget _body() {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: HomePalette.accent),
+      return Center(
+        child: CircularProgressIndicator(color: HomePalette.accentOf(context)),
       );
     }
     if (_error != null) {

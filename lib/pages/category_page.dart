@@ -287,7 +287,9 @@ class _CategoryPageState extends State<CategoryPage> {
             if (_loading)
               Padding(
                 padding: const EdgeInsets.only(top: 120),
-                child: CircularProgressIndicator(color: HomePalette.accent),
+                child: CircularProgressIndicator(
+                  color: HomePalette.accentOf(context),
+                ),
               )
             else if (_error != null)
               Expanded(

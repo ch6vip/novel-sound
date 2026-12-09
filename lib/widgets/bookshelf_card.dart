@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
+import '../services/app_style_tokens.dart';
 import 'home/home_design.dart';
 import 'shelf/shelf_cover_image.dart';
 import 'shelf/shelf_design.dart';
@@ -57,9 +58,12 @@ class _ShelfCover extends StatelessWidget {
           if (selected)
             DecoratedBox(
               decoration: BoxDecoration(
-                color: HomePalette.accent.withValues(alpha: 0.18),
+                color: HomePalette.accentOf(context).withValues(alpha: 0.18),
                 borderRadius: BorderRadius.circular(radius),
-                border: Border.all(color: HomePalette.accent, width: 2),
+                border: Border.all(
+                  color: HomePalette.accentOf(context),
+                  width: 2,
+                ),
               ),
             ),
           if (badgeText != null && !selected)
@@ -89,8 +93,8 @@ class _ProgressBadge extends StatelessWidget {
       constraints: const BoxConstraints(minWidth: 26),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [HomePalette.accent, Color(0xFFE4432E)],
+          gradient: LinearGradient(
+            colors: [HomePalette.accentOf(context), Color(0xFFE4432E)],
           ),
           borderRadius: BorderRadius.circular(4),
         ),
@@ -129,10 +133,10 @@ class _SelectionBox extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: selected
-              ? HomePalette.accent
+              ? HomePalette.accentOf(context)
               : Colors.black.withValues(alpha: 0.18),
           border: Border.all(
-            color: selected ? HomePalette.accent : border,
+            color: selected ? HomePalette.accentOf(context) : border,
             width: 1.5,
           ),
         ),
@@ -679,7 +683,11 @@ class BookshelfDoubleCard extends StatelessWidget {
         child: HomePressable(
           onTap: onTap,
           semanticLabel: item.title,
-          borderRadius: BorderRadius.circular(ShelfTokens.radiusCard),
+          borderRadius: BorderRadius.circular(
+            palette.custom == null
+                ? ShelfTokens.radiusCard
+                : AppStyleTokens.of(context).panelRadius,
+          ),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final cellWidth = constraints.maxWidth.isFinite
@@ -695,7 +703,11 @@ class BookshelfDoubleCard extends StatelessWidget {
                 key: const Key('shelf-double-card'),
                 decoration: BoxDecoration(
                   color: palette.surface,
-                  borderRadius: BorderRadius.circular(ShelfTokens.radiusCard),
+                  borderRadius: BorderRadius.circular(
+                    palette.custom == null
+                        ? ShelfTokens.radiusCard
+                        : AppStyleTokens.of(context).panelRadius,
+                  ),
                   border: Border.all(color: palette.line, width: 0.5),
                 ),
                 child: Padding(
@@ -928,7 +940,7 @@ class BookshelfListCard extends StatelessWidget {
                     FractionallySizedBox(
                       widthFactor: progress!.clamp(0, 1),
                       alignment: Alignment.centerLeft,
-                      child: const ColoredBox(color: HomePalette.accent),
+                      child: ColoredBox(color: HomePalette.accentOf(context)),
                     ),
                   ],
                 ),

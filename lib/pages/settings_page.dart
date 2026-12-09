@@ -118,9 +118,15 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsItem(
             icon: CupertinoIcons.paintbrush,
             title: '主题风格',
-            subtitle: AppThemeStyle.values.map((s) => s.label).join('、'),
-            trailingBuilder: (_) =>
-                Text(AppThemeStyleStore.instance.value.label),
+            subtitle: '内置主题、自定义配色与主题库',
+            trailingBuilder: (_) => ListenableBuilder(
+              listenable: AppThemeStyleStore.instance,
+              builder: (_, _) => Text(
+                AppThemeStyleStore.instance.selectedLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const ThemePage()),

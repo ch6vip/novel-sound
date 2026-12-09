@@ -950,12 +950,14 @@ class _AudioSubtitleListState extends State<AudioSubtitleList> {
               key: _rowKeys.putIfAbsent(index, GlobalKey.new),
               decoration: BoxDecoration(
                 color: active
-                    ? HomePalette.accent.withValues(alpha: 0.10)
+                    ? HomePalette.accentOf(context).withValues(alpha: 0.10)
                     : Colors.transparent,
                 border: Border(
                   left: BorderSide(
                     width: 3,
-                    color: active ? HomePalette.accent : Colors.transparent,
+                    color: active
+                        ? HomePalette.accentOf(context)
+                        : Colors.transparent,
                   ),
                 ),
               ),

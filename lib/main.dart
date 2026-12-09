@@ -578,6 +578,7 @@ class _FqAppState extends State<FqApp> {
     einkMode: eink,
     oledMode: oled,
     style: style,
+    package: _styleStore.selectedPackage,
   );
 }
 

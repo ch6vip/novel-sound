@@ -42,7 +42,7 @@ class ReaderClassicToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     key: const ValueKey('reader-classic-toolbar'),
-    color: preset.panelColor,
+    color: preset.paletteOf(context).panelColor,
     surfaceTintColor: Colors.transparent,
     child: SafeArea(
       bottom: false,
@@ -56,6 +56,7 @@ class ReaderClassicToolbar extends StatelessWidget {
               child: Row(
                 children: [
                   _action(
+                    context,
                     'reader-back-entry',
                     LucideIcons.arrow_left,
                     '返回书籍',
@@ -66,7 +67,7 @@ class ReaderClassicToolbar extends StatelessWidget {
                       key: const ValueKey('reader-shelf-button'),
                       onPressed: onShelf,
                       style: TextButton.styleFrom(
-                        foregroundColor: preset.textColor,
+                        foregroundColor: preset.paletteOf(context).textColor,
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         minimumSize: const Size(48, 48),
                       ),
@@ -80,6 +81,7 @@ class ReaderClassicToolbar extends StatelessWidget {
                   ),
                   if (showCache)
                     _action(
+                      context,
                       'reader-cache',
                       LucideIcons.download,
                       '缓存',
@@ -87,6 +89,7 @@ class ReaderClassicToolbar extends StatelessWidget {
                     ),
                   if (showComments)
                     _action(
+                      context,
                       'reader-toolbar-chapter-comments',
                       LucideIcons.message_circle,
                       '本章评论',
@@ -94,12 +97,14 @@ class ReaderClassicToolbar extends StatelessWidget {
                     ),
                   if (onShare != null)
                     _action(
+                      context,
                       'reader-share',
                       LucideIcons.share,
                       '分享书籍链接',
                       onShare,
                     ),
                   _action(
+                    context,
                     'reader-classic-more',
                     LucideIcons.ellipsis_vertical,
                     '更多阅读操作',
@@ -115,6 +120,7 @@ class ReaderClassicToolbar extends StatelessWidget {
   );
 
   Widget _action(
+    BuildContext context,
     String key,
     IconData icon,
     String label,
@@ -127,7 +133,9 @@ class ReaderClassicToolbar extends StatelessWidget {
     icon: Icon(
       icon,
       size: 24,
-      color: onTap == null ? preset.mutedTextColor : preset.textColor,
+      color: onTap == null
+          ? preset.paletteOf(context).mutedTextColor
+          : preset.paletteOf(context).textColor,
     ),
   );
 }
@@ -238,7 +246,10 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
             child: IgnorePointer(
               child: Material(
                 key: const ValueKey('reader-classic-seek-preview'),
-                color: preset.textColor.withValues(alpha: .86),
+                color: preset
+                    .paletteOf(context)
+                    .textColor
+                    .withValues(alpha: .86),
                 borderRadius: BorderRadius.circular(40),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -251,7 +262,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: preset.backgroundColor,
+                      color: preset.paletteOf(context).backgroundColor,
                       fontSize: 14,
                       height: 1.5,
                     ),
@@ -278,7 +289,10 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Material(
                   key: const ValueKey('reader-classic-controls-panel'),
-                  color: preset.panelColor.withValues(alpha: .86),
+                  color: preset
+                      .paletteOf(context)
+                      .panelColor
+                      .withValues(alpha: .86),
                   surfaceTintColor: Colors.transparent,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
@@ -326,8 +340,8 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
           tooltip: '上一章',
           onPressed: widget.onPrevious,
           style: IconButton.styleFrom(
-            foregroundColor: preset.textColor,
-            disabledForegroundColor: preset.mutedTextColor,
+            foregroundColor: preset.paletteOf(context).textColor,
+            disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
             minimumSize: const Size(48, 48),
           ),
           icon: const Icon(LucideIcons.chevron_first, size: 24),
@@ -355,13 +369,15 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
               child: SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 20,
-                  activeTrackColor: preset.mutedTextColor.withValues(
-                    alpha: .25,
-                  ),
-                  inactiveTrackColor: preset.mutedTextColor.withValues(
-                    alpha: .08,
-                  ),
-                  thumbColor: preset.panelColor,
+                  activeTrackColor: preset
+                      .paletteOf(context)
+                      .mutedTextColor
+                      .withValues(alpha: .25),
+                  inactiveTrackColor: preset
+                      .paletteOf(context)
+                      .mutedTextColor
+                      .withValues(alpha: .08),
+                  thumbColor: preset.paletteOf(context).panelColor,
                   thumbShape: const RoundSliderThumbShape(
                     enabledThumbRadius: 12,
                     elevation: 3,
@@ -397,8 +413,8 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
           tooltip: '下一章',
           onPressed: widget.onNext,
           style: IconButton.styleFrom(
-            foregroundColor: preset.textColor,
-            disabledForegroundColor: preset.mutedTextColor,
+            foregroundColor: preset.paletteOf(context).textColor,
+            disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
             minimumSize: const Size(48, 48),
           ),
           icon: const Icon(LucideIcons.chevron_last, size: 24),

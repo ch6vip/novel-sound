@@ -1,4 +1,5 @@
 import '../tablet_layout.dart';
+import '../../services/app_style_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -146,11 +147,14 @@ class SurfacePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final body = Padding(padding: padding, child: child);
+    final effectiveRadius = palette.custom == null
+        ? radius
+        : AppStyleTokens.of(context).panelRadius;
     if (!ink) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: palette.surface,
-          borderRadius: BorderRadius.circular(radius),
+          borderRadius: BorderRadius.circular(effectiveRadius),
           border: Border.all(color: palette.line, width: 0.6),
         ),
         child: body,
@@ -160,7 +164,7 @@ class SurfacePanel extends StatelessWidget {
       color: palette.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(effectiveRadius),
         side: BorderSide(color: palette.line, width: 0.6),
       ),
       child: body,

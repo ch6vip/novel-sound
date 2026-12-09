@@ -70,7 +70,10 @@ class ReaderListenButton extends StatelessWidget {
                     SizedBox.square(
                       dimension: 18,
                       child: reducedMotion
-                          ? Icon(Icons.hourglass_empty, color: preset.textColor)
+                          ? Icon(
+                              Icons.hourglass_empty,
+                              color: preset.paletteOf(context).textColor,
+                            )
                           : const CircularProgressIndicator(
                               strokeWidth: 2,
                               color: Colors.white,

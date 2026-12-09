@@ -51,7 +51,10 @@ class ReaderClassicMoreSheet extends StatelessWidget {
             width: 36,
             height: 4,
             decoration: BoxDecoration(
-              color: preset.mutedTextColor.withValues(alpha: .2),
+              color: preset
+                  .paletteOf(context)
+                  .mutedTextColor
+                  .withValues(alpha: .2),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -74,12 +77,12 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                           width: 48,
                           height: 68,
                           child: cover.isEmpty
-                              ? _coverPlaceholder()
+                              ? _coverPlaceholder(context)
                               : Image.network(
                                   cover,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) =>
-                                      _coverPlaceholder(),
+                                      _coverPlaceholder(context),
                                 ),
                         ),
                       ),
@@ -104,7 +107,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: preset.textColor,
+                                color: preset.paletteOf(context).textColor,
                                 fontSize: 18,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -132,7 +135,9 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          color: preset.mutedTextColor,
+                                          color: preset
+                                              .paletteOf(context)
+                                              .mutedTextColor,
                                           fontSize: 14,
                                         ),
                                       ),
@@ -142,7 +147,9 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                                       Icon(
                                         LucideIcons.chevron_right,
                                         size: 14,
-                                        color: preset.mutedTextColor,
+                                        color: preset
+                                            .paletteOf(context)
+                                            .mutedTextColor,
                                       ),
                                     ],
                                   ],
@@ -175,6 +182,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                     SizedBox(
                       width: width,
                       child: _action(
+                        context,
                         'classic-reader-details',
                         LucideIcons.book_open,
                         '书籍详情',
@@ -184,6 +192,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                   SizedBox(
                     width: width,
                     child: _action(
+                      context,
                       'classic-reader-add-bookmark',
                       LucideIcons.bookmark_plus,
                       '添加书签',
@@ -195,6 +204,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                   SizedBox(
                     width: width,
                     child: _action(
+                      context,
                       'classic-reader-bookmarks',
                       LucideIcons.bookmark,
                       '书签管理',
@@ -204,6 +214,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                   SizedBox(
                     width: width,
                     child: _action(
+                      context,
                       'classic-reader-full-search',
                       LucideIcons.search,
                       '全文搜索',
@@ -228,12 +239,16 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     }
   }
 
-  Widget _coverPlaceholder() => ColoredBox(
-    color: preset.mutedTextColor.withValues(alpha: .08),
-    child: Icon(LucideIcons.book_open, color: preset.mutedTextColor),
+  Widget _coverPlaceholder(BuildContext context) => ColoredBox(
+    color: preset.paletteOf(context).mutedTextColor.withValues(alpha: .08),
+    child: Icon(
+      LucideIcons.book_open,
+      color: preset.paletteOf(context).mutedTextColor,
+    ),
   );
 
   Widget _action(
+    BuildContext context,
     String key,
     IconData icon,
     String label,
@@ -242,7 +257,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     key: ValueKey(key),
     onPressed: onPressed,
     style: TextButton.styleFrom(
-      foregroundColor: preset.textColor,
+      foregroundColor: preset.paletteOf(context).textColor,
       minimumSize: const Size(48, 48),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
     ),
@@ -254,7 +269,10 @@ class ReaderClassicMoreSheet extends StatelessWidget {
           height: 64,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: preset.mutedTextColor.withValues(alpha: .05),
+            color: preset
+                .paletteOf(context)
+                .mutedTextColor
+                .withValues(alpha: .05),
           ),
           child: Icon(icon, size: 28),
         ),
