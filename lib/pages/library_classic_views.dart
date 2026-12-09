@@ -107,32 +107,34 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
     final palette = HomePalette.of(context);
     return Scaffold(
       backgroundColor: palette.canvas,
-      body: SafeArea(
-        bottom: false,
-        child: NotificationListener<UserScrollNotification>(
-          onNotification: _handleClassicUserScroll,
-          child: Column(
-            children: [
-              if (_editing)
-                _classicEditBar(palette)
-              else
-                _classicTabRowSlot(palette),
-              Expanded(
-                child: TabSwipeArea.pages(
-                  index: _tab,
-                  count: _tabTitles.length,
-                  onSelect: _selectTab,
-                  onProgress: (value) {
-                    if (_tabProgress.value != value) {
-                      _tabProgress.value = value;
-                    }
-                  },
-                  enabled: !_editing,
-                  pageBuilder: (context, target) =>
-                      _classicTabBody(context, target),
+      body: ThemeBackdrop(
+        child: SafeArea(
+          bottom: false,
+          child: NotificationListener<UserScrollNotification>(
+            onNotification: _handleClassicUserScroll,
+            child: Column(
+              children: [
+                if (_editing)
+                  _classicEditBar(palette)
+                else
+                  _classicTabRowSlot(palette),
+                Expanded(
+                  child: TabSwipeArea.pages(
+                    index: _tab,
+                    count: _tabTitles.length,
+                    onSelect: _selectTab,
+                    onProgress: (value) {
+                      if (_tabProgress.value != value) {
+                        _tabProgress.value = value;
+                      }
+                    },
+                    enabled: !_editing,
+                    pageBuilder: (context, target) =>
+                        _classicTabBody(context, target),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -291,7 +293,9 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
         MediaQuery.viewPaddingOf(context).bottom +
-        _classicRootDockBreathingRoom;
+        _classicRootDockBreathingRoom +
+        (Theme.of(context).extension<ThemePresentation>()?.dock.bottomInset ??
+            0);
   }
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) => LayoutBuilder(
@@ -310,7 +314,11 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           ShelfTokens.screenPadding,
           isWindowsDesktop || TabletLayout.activeOf(context)
               ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset,
+              : ShelfTokens.contentBottomInset +
+                    (Theme.of(
+                          context,
+                        ).extension<ThemePresentation>()?.dock.bottomInset ??
+                        0),
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
@@ -357,7 +365,12 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
               ShelfTokens.screenPadding,
               isWindowsDesktop || TabletLayout.activeOf(context)
                   ? MediaQuery.paddingOf(context).bottom + 24
-                  : ShelfTokens.contentBottomInset,
+                  : ShelfTokens.contentBottomInset +
+                        (Theme.of(context)
+                                .extension<ThemePresentation>()
+                                ?.dock
+                                .bottomInset ??
+                            0),
             ),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
@@ -397,7 +410,11 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
         top: ShelfTokens.spaceXS,
         bottom: isWindowsDesktop || TabletLayout.activeOf(context)
             ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset,
+            : ShelfTokens.contentBottomInset +
+                  (Theme.of(
+                        context,
+                      ).extension<ThemePresentation>()?.dock.bottomInset ??
+                      0),
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => Divider(

@@ -1,4 +1,5 @@
 import '../tablet_layout.dart';
+import '../theme_backdrop.dart';
 import '../../services/app_style_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -106,7 +107,9 @@ class SettingsScaffold extends StatelessWidget {
       ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
-      body: TabletLayout.centered(context, maxWidth: 780, child: body),
+      body: ThemeBackdrop(
+        child: TabletLayout.centered(context, maxWidth: 780, child: body),
+      ),
     );
   }
 }

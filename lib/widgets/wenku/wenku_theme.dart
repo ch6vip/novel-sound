@@ -483,6 +483,8 @@ class _WenkuScopeState extends State<WenkuScope>
     final theme = themed.copyWith(
       extensions: [
         ...themed.extensions.values,
+        if (!eink && outer.extension<ThemePresentation>() != null)
+          outer.extension<ThemePresentation>()!,
         if (colors != null)
           WenkuTonalColors(
             pageStart: colors.background,

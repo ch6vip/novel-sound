@@ -10,6 +10,8 @@ extension _ReaderPageBuild on _ReaderPageState {
             ? _effectivePreset.backgroundColor
             : _effectiveBackgroundColor,
       ),
+      if (!einkModeNotifier.value)
+        const ThemeBackdrop(child: SizedBox.expand()),
       if ((_displayPreferences.activeBackgroundType > 0 ||
               _displayPreferences.useCustomImage) &&
           _displayPreferences.activeBackgroundPath.isNotEmpty)

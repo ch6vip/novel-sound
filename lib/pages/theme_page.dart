@@ -6,6 +6,7 @@ import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
 import '../services/theme_package.dart';
+import '../services/theme_package_files.dart';
 import 'theme_editor_page.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
@@ -24,6 +25,61 @@ class ThemePage extends StatefulWidget {
 class _ThemePageState extends State<ThemePage> {
   AppThemeStyleStore get _store => widget.store ?? AppThemeStyleStore.instance;
   int _selection = 0;
+  bool _transferring = false;
+  final _files = ThemePackageFiles();
+
+  Future<void> _transfer({ThemePackage? package}) async {
+    if (_transferring || einkModeNotifier.value) return;
+    setState(() => _transferring = true);
+    try {
+      if (package != null) {
+        if (await _files.exportPackage(package) && mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('主题包已导出，包含日夜背景图片。')));
+        }
+      } else {
+        final imported = await _files.importPackage();
+        if (imported == null) return;
+        if (!mounted) {
+          await _discardImages(imported);
+          return;
+        }
+        final saved = await _store.savePackage(imported, select: true);
+        if (!saved) {
+          await _discardImages(imported);
+          throw const FormatException('未能保存导入的主题，请重试。');
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('主题包已作为副本导入并使用。')));
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is FormatException
+                  ? error.message.toString()
+                  : '主题文件处理失败，请重试。',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _transferring = false);
+    }
+  }
+
+  Future<void> _discardImages(ThemePackage package) async {
+    final presentation = package.presentation(Brightness.light);
+    await _files.discardDraftBackgrounds([
+      presentation.dayBackground.path,
+      presentation.nightBackground.path,
+    ], retainedPackages: _store.themes);
+  }
 
   @override
   void initState() {
@@ -96,6 +152,17 @@ class _ThemePageState extends State<ThemePage> {
       return;
     }
     final saved = await _store.deletePackage(package.id);
+    if (saved) {
+      try {
+        await _discardImages(package);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('主题已删除，图片清理暂未完成。')));
+        }
+      }
+    }
     if (!saved && mounted) {
       ScaffoldMessenger.of(
         context,
@@ -114,6 +181,9 @@ class _ThemePageState extends State<ThemePage> {
         onEdit: (package) => unawaited(_edit(package)),
         onDelete: (package) => unawaited(_delete(package)),
         onSelect: (style) => unawaited(_select(style)),
+        transferring: _transferring,
+        onImport: () => unawaited(_transfer()),
+        onExport: (package) => unawaited(_transfer(package: package)),
       ),
     );
     return classic
@@ -135,6 +205,9 @@ class _ThemeBody extends StatelessWidget {
     required this.store,
     required this.onEdit,
     required this.onDelete,
+    required this.transferring,
+    required this.onImport,
+    required this.onExport,
   });
 
   final AppThemeStyle selected;
@@ -142,6 +215,9 @@ class _ThemeBody extends StatelessWidget {
   final AppThemeStyleStore store;
   final void Function(ThemePackage?) onEdit;
   final ValueChanged<ThemePackage> onDelete;
+  final bool transferring;
+  final VoidCallback onImport;
+  final ValueChanged<ThemePackage> onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -251,6 +327,16 @@ class _ThemeBody extends StatelessWidget {
                 child: Text('墨水屏模式不使用自定义主题。退出墨水屏后可新建、编辑和选择。'),
               ),
             ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: einkModeNotifier.value || transferring
+                    ? null
+                    : onImport,
+                icon: const Icon(Icons.file_open_outlined),
+                label: Text(transferring ? '正在处理主题文件…' : '导入主题包'),
+              ),
+            ),
             if (store.themes.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
@@ -274,6 +360,7 @@ class _ThemeBody extends StatelessWidget {
                 },
                 onEdit: () => onEdit(package),
                 onDelete: () => onDelete(package),
+                onExport: transferring ? null : () => onExport(package),
               ),
             const SizedBox(height: 16),
             _Footnote(tokens: tokens),
@@ -292,6 +379,7 @@ class _PackageChoice extends StatelessWidget {
     required this.onTap,
     required this.onEdit,
     required this.onDelete,
+    this.onExport,
   });
   final ThemePackage package;
   final bool selected;
@@ -299,6 +387,7 @@ class _PackageChoice extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -374,8 +463,11 @@ class _PackageChoice extends StatelessWidget {
                   PopupMenuButton<String>(
                     tooltip: '管理${package.name}',
                     iconColor: enabled ? colors.text : outer.onSurface,
-                    onSelected: (value) =>
-                        value == 'edit' ? onEdit() : onDelete(),
+                    onSelected: (value) {
+                      if (value == 'edit') onEdit();
+                      if (value == 'delete') onDelete();
+                      if (value == 'export') onExport?.call();
+                    },
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         value: 'edit',
@@ -383,6 +475,11 @@ class _PackageChoice extends StatelessWidget {
                         child: const Text('编辑'),
                       ),
                       const PopupMenuItem(value: 'delete', child: Text('删除')),
+                      PopupMenuItem(
+                        value: 'export',
+                        enabled: enabled && onExport != null,
+                        child: const Text('导出主题包'),
+                      ),
                     ],
                   ),
                 ],

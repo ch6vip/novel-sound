@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -13,6 +16,8 @@ import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/theme_package.dart';
+import 'package:fqapp/services/theme_package_files.dart';
+import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'package:fqapp/widgets/reader/settings/reader_panel_style.dart';
@@ -60,6 +65,337 @@ void main() {
       containsAll(['background', 'navigation', 'typography']),
     );
     expect(package.contrastWarnings, isEmpty);
+  });
+
+  group('portable theme files', () {
+    late Directory support;
+    late ThemePackageFiles files;
+    late Future<dynamic> Function(String, String, dynamic)? previousChannel;
+
+    Uint8List imageBytes({int width = 4, int height = 3}) {
+      final image = img.Image(width: width, height: height);
+      image.setPixelRgba(0, 0, 40, 120, 80, 255);
+      image.textData = {'source': 'private-source-image.png'};
+      return img.encodePng(image);
+    }
+
+    Uint8List document(ThemePackage package) => Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'format': 'fqapp-theme',
+          'version': 1,
+          'package': package.toJson(),
+        }),
+      ),
+    );
+
+    Map<String, dynamic> embedded(Uint8List bytes) => {
+      'encoding': 'base64',
+      'mediaType': 'image/png',
+      'data': base64Encode(bytes),
+    };
+
+    setUp(() async {
+      support = await Directory.systemTemp.createTemp(
+        'fqapp-theme-files-test-',
+      );
+      files = ThemePackageFiles(supportDirectory: () async => support);
+      previousChannel = PlatformChannels.invoke;
+    });
+
+    tearDown(() async {
+      PlatformChannels.invoke = previousChannel;
+      await support.delete(recursive: true);
+    });
+
+    test(
+      'picker, export and import bundle images through shared channels',
+      () async {
+        final original = imageBytes();
+        final source = await File(
+          '${support.path}/original.png',
+        ).writeAsBytes(original);
+        Uint8List? exported;
+        String? filename;
+        final calls = <String>[];
+        PlatformChannels.invoke = (channel, method, arguments) async {
+          calls.add('$channel/$method');
+          if (channel == 'fqapp/reader' && method == 'pickImage') {
+            return {'path': source.path, 'name': '原始.png'};
+          }
+          if (channel == 'fqapp/library_backup' && method == 'saveBackup') {
+            final map = arguments as Map;
+            exported = map['bytes'] as Uint8List;
+            filename = map['name'] as String;
+            return true;
+          }
+          if (channel == 'fqapp/library_backup' && method == 'openBackup') {
+            return exported;
+          }
+          fail('Unexpected channel: $channel/$method');
+        };
+        final background = await files.pickBackground(
+          const ThemeBackgroundSpec(blur: 8, dim: .3),
+        );
+        expect(background?.path, isNot(source.path));
+        expect(background?.blur, 8);
+        expect(background?.dim, .3);
+        final normalized = await File(background!.path!).readAsBytes();
+        expect(img.decodePng(normalized)?.textData, isNull);
+        final package = sample().copyWith(
+          extensions: {
+            'future': {
+              'nested': [true, 42, 'preserved'],
+            },
+            'presentation': {
+              'futureEffect': {'enabled': true},
+              'dayBackground': {...background.toJson(), 'futureTint': 'moss'},
+              'nightBackground': background.toJson(),
+              'dock': const ThemeDockSpec(
+                position: 'right',
+                opacity: .7,
+              ).toJson(),
+              'typography': {'fontFamily': 'future-font', 'custom': true},
+            },
+          },
+        );
+        expect(await files.exportPackage(package), isTrue);
+        expect(filename, matches(r'^fqapp-theme-[0-9]+\.json$'));
+        final text = utf8.decode(exported!);
+        expect(text, isNot(contains(background.path!)));
+        expect(text, isNot(contains('private-source-image.png')));
+        expect(text, isNot(contains('"path"')));
+        final restored = (await files.importPackage())!;
+        expect(restored.id, isNot(package.id));
+        expect(restored.id, startsWith('custom.'));
+        expect(restored.name, '松间 副本');
+        expect(restored.light.accent, package.light.accent);
+        expect(restored.extensions['future'], package.extensions['future']);
+        final presentation = restored.extensions['presentation'] as Map;
+        expect(presentation['futureEffect'], {'enabled': true});
+        expect(presentation['typography'], {
+          'fontFamily': 'future-font',
+          'custom': true,
+        });
+        final day = presentation['dayBackground'] as Map;
+        final night = presentation['nightBackground'] as Map;
+        expect(day['futureTint'], 'moss');
+        expect(day['image'], isNull);
+        expect(day['path'], isNot(background.path));
+        expect(day['path'], isNot(night['path']));
+        expect(await File(day['path'] as String).readAsBytes(), normalized);
+        expect(await source.readAsBytes(), original);
+        final again = await files.decodePackage(exported!);
+        expect(again.id, isNot(restored.id));
+        expect(
+          again.presentation(Brightness.light).dayBackground.path,
+          isNot(day['path']),
+        );
+        expect(calls, [
+          'fqapp/reader/pickImage',
+          'fqapp/library_backup/saveBackup',
+          'fqapp/library_backup/openBackup',
+        ]);
+        final store = AppThemeStyleStore();
+        addTearDown(store.dispose);
+        await store.load();
+        expect(store.themes, isEmpty);
+      },
+    );
+
+    test(
+      'picker accepts byte payloads and cancellation does not create files',
+      () async {
+        PlatformChannels.invoke = (_, _, _) async => null;
+        expect(await files.pickBackground(const ThemeBackgroundSpec()), isNull);
+        expect(await files.importPackage(), isNull);
+        expect(await files.exportPackage(sample()), isFalse);
+        expect(await support.list().isEmpty, isTrue);
+        PlatformChannels.invoke = (_, _, _) async => {
+          'bytes': imageBytes().toList(),
+          'name': 'a.png',
+        };
+        final picked = await files.pickBackground(const ThemeBackgroundSpec());
+        expect(await File(picked!.path!).exists(), isTrue);
+      },
+    );
+
+    test(
+      'import ignores local paths and retains unknown JSON without opening it',
+      () async {
+        final source = await File(
+          '${support.path}/not-an-image.txt',
+        ).writeAsString('untouched');
+        final imported = await files.decodePackage(
+          document(
+            sample().copyWith(
+              name: List.filled(40, '松').join(),
+              extensions: {
+                'unknown': {'path': source.path, 'script': 'do not execute'},
+                'presentation': {
+                  'dayBackground': {'path': source.path, 'blur': 2, 'dim': .2},
+                  'nightBackground': {'path': 123},
+                },
+              },
+            ),
+          ),
+        );
+        expect(imported.name.length, lessThanOrEqualTo(40));
+        expect(imported.name, endsWith(' 副本'));
+        expect(
+          imported.presentation(Brightness.light).dayBackground.path,
+          isNull,
+        );
+        expect(
+          imported.presentation(Brightness.dark).nightBackground.path,
+          isNull,
+        );
+        expect(imported.extensions['unknown'], {
+          'path': source.path,
+          'script': 'do not execute',
+        });
+        expect(await source.readAsString(), 'untouched');
+        expect(await support.list().length, 1);
+      },
+    );
+
+    test(
+      'invalid second image or extension leaves no imported background files',
+      () async {
+        final valid = embedded(imageBytes());
+        for (final presentation in [
+          {
+            'dayBackground': {'image': valid},
+            'nightBackground': {
+              'image': {...valid, 'data': 'not base64!'},
+            },
+          },
+          {
+            'dayBackground': {'blur': 25},
+          },
+          {
+            'dayBackground': {'dim': '0.5'},
+          },
+          {
+            'dock': {'opacity': .1},
+          },
+          {
+            'dock': {'floating': 'yes'},
+          },
+          {
+            'dock': {'position': 'outside'},
+          },
+          {
+            'dock': {'bottomInset': 41},
+          },
+          {'dock': []},
+        ]) {
+          await expectLater(
+            files.decodePackage(
+              document(
+                sample().copyWith(extensions: {'presentation': presentation}),
+              ),
+            ),
+            throwsFormatException,
+          );
+        }
+        expect(
+          await support
+              .list(recursive: true)
+              .where((entry) => entry is File)
+              .isEmpty,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'rejects unsupported versions, malformed JSON and oversized resources',
+      () async {
+        await expectLater(
+          files.decodePackage(Uint8List.fromList(utf8.encode('{broken'))),
+          throwsFormatException,
+        );
+        final wrongVersion = jsonDecode(utf8.decode(document(sample()))) as Map;
+        wrongVersion['version'] = 2;
+        await expectLater(
+          files.decodePackage(
+            Uint8List.fromList(utf8.encode(jsonEncode(wrongVersion))),
+          ),
+          throwsFormatException,
+        );
+        await expectLater(
+          files.decodePackage(Uint8List(ThemePackageFiles.maxPackageBytes + 1)),
+          throwsFormatException,
+        );
+        await expectLater(
+          ThemePackageFiles.normalizeImage(
+            Uint8List(ThemePackageFiles.maxImageBytes + 1),
+          ),
+          throwsFormatException,
+        );
+        await expectLater(
+          ThemePackageFiles.normalizeImage(Uint8List.fromList([1, 2, 3])),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'normalization resizes the longest edge and preserves aspect ratio',
+      () async {
+        final normalized = await ThemePackageFiles.normalizeImage(
+          imageBytes(width: 1600, height: 800),
+        );
+        final image = img.decodePng(normalized)!;
+        expect((image.width, image.height), (1440, 720));
+        expect(image.textData, isNull);
+      },
+    );
+
+    test(
+      'cleanup protects retained images and files outside the owned directory',
+      () async {
+        PlatformChannels.invoke = (_, _, _) async => {'bytes': imageBytes()};
+        final first = (await files.pickBackground(
+          const ThemeBackgroundSpec(),
+        ))!;
+        final second = (await files.pickBackground(
+          const ThemeBackgroundSpec(),
+        ))!;
+        final external = await File(
+          '${support.path}/unrelated.png',
+        ).writeAsBytes(imageBytes());
+        final retained = sample().copyWith(
+          extensions: {
+            'presentation': {'nightBackground': first.toJson()},
+          },
+        );
+        await files.discardDraftBackgrounds(
+          [first.path, second.path, external.path],
+          retainedPackages: [retained],
+        );
+        expect(await File(first.path!).exists(), isTrue);
+        expect(await File(second.path!).exists(), isFalse);
+        expect(await external.exists(), isTrue);
+        await files.discardDraftBackgrounds([
+          first.path,
+        ], retainedPackages: const []);
+        expect(await File(first.path!).exists(), isFalse);
+        await expectLater(
+          files.encodePackage(
+            sample().copyWith(
+              extensions: {
+                'presentation': {
+                  'dayBackground': {'path': external.path},
+                },
+              },
+            ),
+          ),
+          throwsFormatException,
+        );
+      },
+    );
   });
 
   test('custom theme add, select, delete and restart persistence', () async {

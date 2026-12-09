@@ -1,9 +1,14 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_style_tokens.dart';
 import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/theme_package.dart';
+import '../services/theme_package_files.dart';
+import '../widgets/theme_backdrop.dart';
+import '../widgets/theme_package_dock.dart';
 
 class ThemeEditorPage extends StatefulWidget {
   const ThemeEditorPage({
@@ -23,12 +28,21 @@ class ThemeEditorPage extends StatefulWidget {
 
 class _ThemeEditorPageState extends State<ThemeEditorPage> {
   late ThemePackage _draft;
+  late ThemePresentation _presentation;
   late final TextEditingController _name;
   final _form = GlobalKey<FormState>();
   Brightness _brightness = Brightness.light;
   bool _dirty = false;
   bool _saving = false;
   bool _saved = false;
+  bool _picking = false;
+  final _files = ThemePackageFiles();
+  final _imagePaths = <String>{};
+
+  Iterable<String?> _paths(ThemePackage theme) {
+    final presentation = theme.presentation(Brightness.light);
+    return [presentation.dayBackground.path, presentation.nightBackground.path];
+  }
 
   @override
   void initState() {
@@ -47,19 +61,75 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
           ),
           radius: AppStyleTokens.forStyle(widget.baseStyle).panelRadius,
         );
+    _presentation = _draft.presentation(Brightness.light);
+    _imagePaths.addAll(_paths(_draft).whereType<String>());
     _name = TextEditingController(text: _draft.name);
   }
 
   @override
   void dispose() {
+    unawaited(_cleanupImages());
     _name.dispose();
     super.dispose();
+  }
+
+  Future<void> _cleanupImages() async {
+    try {
+      await _files.discardDraftBackgrounds(
+        _imagePaths,
+        retainedPackages: widget.store.themes,
+      );
+    } catch (_) {
+      // A storage cleanup failure cannot discard or invalidate a saved theme.
+    }
   }
 
   void _change(ThemePackage draft) => setState(() {
     _draft = draft;
     _dirty = true;
   });
+
+  void _changePresentation(ThemePresentation presentation) => setState(() {
+    _presentation = presentation;
+    _draft = _draft.copyWith(
+      extensions: presentation.mergeExtensions(_draft.extensions),
+    );
+    _dirty = true;
+  });
+
+  Future<void> _pickBackground() async {
+    if (_picking || _saving) return;
+    setState(() => _picking = true);
+    final mode = _brightness;
+    try {
+      final next = await _files.pickBackground(_presentation.background(mode));
+      if (next == null) return;
+      if (next.path != null) _imagePaths.add(next.path!);
+      if (!mounted) {
+        await _cleanupImages();
+        return;
+      }
+      _changePresentation(
+        mode == Brightness.light
+            ? _presentation.copyWith(dayBackground: next)
+            : _presentation.copyWith(nightBackground: next),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is FormatException
+                  ? error.message.toString()
+                  : '未能选择背景图片，请重试。',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
 
   Future<bool> _discard() async {
     if (!_dirty || _saved) return true;
@@ -84,7 +154,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
   }
 
   Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
+    if (_saving || _picking || !_form.currentState!.validate()) return;
     final draft = _draft.copyWith(name: _name.text.trim());
     final warnings = draft.contrastWarnings;
     if (warnings.isNotEmpty) {
@@ -174,7 +244,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
             actions: [
               TextButton(
                 key: const ValueKey('theme-save'),
-                onPressed: _saving ? null : _save,
+                onPressed: _saving || _picking ? null : _save,
                 child: Text(_saving ? '保存中…' : '保存并使用'),
               ),
             ],
@@ -224,7 +294,21 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                       setState(() => _brightness = values.first),
                 ),
                 const SizedBox(height: 16),
-                _ThemePreview(colors: colors, radius: _draft.radius),
+                Theme(
+                  data: AppTheme.createTheme(_brightness, package: _draft),
+                  child: ThemeBackdrop(
+                    presentation: _presentation,
+                    colors: colors,
+                    brightness: _brightness,
+                    child: _ThemePreview(
+                      colors: colors,
+                      radius: _draft.radius,
+                      dock: _presentation.dock,
+                      hasImage:
+                          _presentation.background(_brightness).path != null,
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 16),
                 Text('预设配色', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
@@ -304,6 +388,161 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                   label: '${_draft.radius.round()} dp',
                   onChanged: (value) => _change(_draft.copyWith(radius: value)),
                 ),
+                const SizedBox(height: 12),
+                Text('主题背景图', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  _presentation.background(_brightness).path == null
+                      ? '当前${_brightness == Brightness.light ? '白天' : '夜间'}未设置图片'
+                      : '已设置${_brightness == Brightness.light ? '白天' : '夜间'}背景图片',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.image_outlined),
+                  title: Text(_picking ? '正在处理图片…' : '选择图片'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _picking || _saving ? null : _pickBackground,
+                ),
+                if (_presentation.background(_brightness).path != null)
+                  TextButton.icon(
+                    onPressed: _picking
+                        ? null
+                        : () {
+                            final old = _presentation.background(_brightness);
+                            final next = ThemeBackgroundSpec(
+                              blur: old.blur,
+                              dim: old.dim,
+                            );
+                            _changePresentation(
+                              _brightness == Brightness.light
+                                  ? _presentation.copyWith(dayBackground: next)
+                                  : _presentation.copyWith(
+                                      nightBackground: next,
+                                    ),
+                            );
+                          },
+                    icon: const Icon(Icons.image_not_supported_outlined),
+                    label: const Text('移除当前图片'),
+                  ),
+                Text(
+                  '模糊 · ${_presentation.background(_brightness).blur.round()} dp',
+                ),
+                Slider(
+                  value: _presentation.background(_brightness).blur,
+                  max: 24,
+                  divisions: 24,
+                  label:
+                      '${_presentation.background(_brightness).blur.round()} dp',
+                  onChanged: (value) {
+                    final old = _presentation.background(_brightness);
+                    final next = ThemeBackgroundSpec(
+                      path: old.path,
+                      blur: value,
+                      dim: old.dim,
+                    );
+                    _changePresentation(
+                      _brightness == Brightness.light
+                          ? _presentation.copyWith(dayBackground: next)
+                          : _presentation.copyWith(nightBackground: next),
+                    );
+                  },
+                ),
+                Text(
+                  '压暗 · ${(_presentation.background(_brightness).dim * 100).round()}%',
+                ),
+                Slider(
+                  value: _presentation.background(_brightness).dim,
+                  max: .85,
+                  divisions: 17,
+                  label:
+                      '${(_presentation.background(_brightness).dim * 100).round()}%',
+                  onChanged: (value) {
+                    final old = _presentation.background(_brightness);
+                    final next = ThemeBackgroundSpec(
+                      path: old.path,
+                      blur: old.blur,
+                      dim: value,
+                    );
+                    _changePresentation(
+                      _brightness == Brightness.light
+                          ? _presentation.copyWith(dayBackground: next)
+                          : _presentation.copyWith(nightBackground: next),
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text('底边栏', style: Theme.of(context).textTheme.titleSmall),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('悬浮底边栏'),
+                  value: _presentation.dock.floating,
+                  onChanged: (value) => _changePresentation(
+                    _presentation.copyWith(
+                      dock: ThemeDockSpec(
+                        floating: value,
+                        opacity: _presentation.dock.opacity,
+                        position: _presentation.dock.position,
+                        bottomInset: _presentation.dock.bottomInset,
+                      ),
+                    ),
+                  ),
+                ),
+                Text('透明度 · ${(_presentation.dock.opacity * 100).round()}%'),
+                Slider(
+                  value: _presentation.dock.opacity,
+                  min: .25,
+                  max: 1,
+                  divisions: 15,
+                  onChanged: (value) => _changePresentation(
+                    _presentation.copyWith(
+                      dock: ThemeDockSpec(
+                        floating: _presentation.dock.floating,
+                        opacity: value,
+                        position: _presentation.dock.position,
+                        bottomInset: _presentation.dock.bottomInset,
+                      ),
+                    ),
+                  ),
+                ),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'left', label: Text('左')),
+                    ButtonSegment(value: 'center', label: Text('中')),
+                    ButtonSegment(value: 'right', label: Text('右')),
+                  ],
+                  selected: {_presentation.dock.position},
+                  onSelectionChanged: (values) => _changePresentation(
+                    _presentation.copyWith(
+                      dock: ThemeDockSpec(
+                        floating: _presentation.dock.floating,
+                        opacity: _presentation.dock.opacity,
+                        position: values.first,
+                        bottomInset: _presentation.dock.bottomInset,
+                      ),
+                    ),
+                  ),
+                ),
+                Text('底部间距 · ${_presentation.dock.bottomInset.round()} dp'),
+                Slider(
+                  value: _presentation.dock.bottomInset,
+                  max: 40,
+                  divisions: 8,
+                  onChanged: (value) => _changePresentation(
+                    _presentation.copyWith(
+                      dock: ThemeDockSpec(
+                        floating: _presentation.dock.floating,
+                        opacity: _presentation.dock.opacity,
+                        position: _presentation.dock.position,
+                        bottomInset: value,
+                      ),
+                    ),
+                  ),
+                ),
                 Text(
                   '修改会实时显示在预览中；保存并使用后应用到全局。墨水屏模式始终使用黑白配色。',
                   style: TextStyle(
@@ -325,16 +564,23 @@ String _hex(Color color) =>
     '#${(color.toARGB32() & 0xffffff).toRadixString(16).padLeft(6, '0').toUpperCase()}';
 
 class _ThemePreview extends StatelessWidget {
-  const _ThemePreview({required this.colors, required this.radius});
+  const _ThemePreview({
+    required this.colors,
+    required this.radius,
+    required this.dock,
+    this.hasImage = false,
+  });
   final ThemeColors colors;
   final double radius;
+  final ThemeDockSpec dock;
+  final bool hasImage;
 
   @override
   Widget build(BuildContext context) => Container(
     key: const ValueKey('theme-live-preview'),
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: colors.background,
+      color: hasImage ? Colors.transparent : colors.background,
       border: Border.all(color: colors.line),
       borderRadius: BorderRadius.circular(radius),
     ),
@@ -384,13 +630,12 @@ class _ThemePreview extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 14),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            Icon(Icons.home_outlined, color: colors.muted),
-            Icon(Icons.book_outlined, color: colors.accent),
-            Icon(Icons.settings_outlined, color: colors.muted),
-          ],
+        ThemePackageDock(
+          spec: dock,
+          selectedIndex: 2,
+          onSelected: (_) {},
+          showDrama: false,
+          overVideo: false,
         ),
       ],
     ),

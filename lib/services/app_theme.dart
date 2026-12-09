@@ -276,7 +276,16 @@ class AppTheme {
       style: package?.baseStyle ?? style,
     );
     if (einkMode || package == null) return base;
-    return package.colors(brightness).apply(base, radius: package.radius);
+    final themed = package
+        .colors(brightness)
+        .apply(base, radius: package.radius);
+    final presentation = package.presentation(brightness);
+    return themed.copyWith(
+      extensions: [
+        ...themed.extensions.values.where((e) => e is! ThemePresentation),
+        presentation,
+      ],
+    );
   }
 
   static ThemeData _createBaseTheme(

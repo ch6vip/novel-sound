@@ -10,6 +10,7 @@ import '../../pages/reading_statistics_page.dart';
 import '../../pages/settings_page.dart';
 import '../../services/drama_feature_preferences.dart';
 import '../home/home_design.dart';
+import '../theme_backdrop.dart';
 import '../home/home_shelf.dart';
 import '../home/home_sheet.dart';
 import '../settings/settings_widgets.dart';
@@ -60,177 +61,181 @@ class MinimalMinePage extends StatelessWidget {
                 const SizedBox(width: 4),
               ],
             ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 920;
-          final desktopHeader = inDesktopFrame
-              ? Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    children: [
-                      Text(
-                        '我的',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                          color: palette.ink,
+      body: ThemeBackdrop(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 920;
+            final desktopHeader = inDesktopFrame
+                ? Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(
+                      children: [
+                        Text(
+                          '我的',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: palette.ink,
+                          ),
                         ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        key: const ValueKey('classic-mine-settings'),
-                        tooltip: '应用设置',
-                        icon: Icon(
-                          LucideIcons.settings,
-                          size: 20,
-                          color: palette.ink,
+                        const Spacer(),
+                        IconButton(
+                          key: const ValueKey('classic-mine-settings'),
+                          tooltip: '应用设置',
+                          icon: Icon(
+                            LucideIcons.settings,
+                            size: 20,
+                            color: palette.ink,
+                          ),
+                          onPressed: () => _push(context, const SettingsPage()),
                         ),
-                        onPressed: () => _push(context, const SettingsPage()),
+                      ],
+                    ),
+                  )
+                : const SizedBox.shrink();
+
+            final overviewCard = _MinimalReadingOverviewCard(
+              stats: stats,
+              today: today,
+            );
+            final heatmapCard = _MinimalHeatmapCard(stats: stats, today: today);
+            final topBooksCard = rank.isEmpty
+                ? null
+                : _MinimalTopBooksCard(
+                    rank: rank,
+                    onOpen: onOpenEntry,
+                    previewCount: wide ? 5 : 3,
+                  );
+            final toolsCard = SettingsGroupCard(
+              indent: 48,
+              children: [
+                _MinimalMineRow(
+                  icon: LucideIcons.chart_bar,
+                  title: '阅读统计',
+                  onTap: () => _push(context, const ReadingStatisticsPage()),
+                ),
+                _MinimalMineRow(
+                  icon: LucideIcons.hard_drive_download,
+                  title: '离线缓存',
+                  onTap: () => _showCacheChoices(context),
+                ),
+                _MinimalMineRow(
+                  icon: LucideIcons.archive_restore,
+                  title: '备份与导入',
+                  onTap: () => _push(context, const LibraryBackupPage()),
+                ),
+              ],
+            );
+            final systemCard = SettingsGroupCard(
+              indent: 48,
+              children: [
+                _MinimalMineRow(
+                  icon: LucideIcons.settings,
+                  title: '应用设置',
+                  onTap: () => _push(context, const SettingsPage()),
+                ),
+                _MinimalMineRow(
+                  icon: LucideIcons.info,
+                  title: '关于',
+                  onTap: () => _push(context, const AboutPage()),
+                ),
+              ],
+            );
+
+            if (wide) {
+              return ListView(
+                key: const PageStorageKey('my-page-minimal'),
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  inDesktopFrame ? 16 : 8,
+                  24,
+                  homeBottomClearance(context),
+                ),
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1120),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          desktopHeader,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 6,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    overviewCard,
+                                    const SizedBox(height: 12),
+                                    heatmapCard,
+                                    if (topBooksCard != null) ...[
+                                      const SizedBox(height: 12),
+                                      topBooksCard,
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                flex: 4,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    toolsCard,
+                                    const SizedBox(height: 12),
+                                    systemCard,
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                )
-              : const SizedBox.shrink();
+                ],
+              );
+            }
 
-          final overviewCard = _MinimalReadingOverviewCard(
-            stats: stats,
-            today: today,
-          );
-          final heatmapCard = _MinimalHeatmapCard(stats: stats, today: today);
-          final topBooksCard = rank.isEmpty
-              ? null
-              : _MinimalTopBooksCard(
-                  rank: rank,
-                  onOpen: onOpenEntry,
-                  previewCount: wide ? 5 : 3,
-                );
-          final toolsCard = SettingsGroupCard(
-            indent: 48,
-            children: [
-              _MinimalMineRow(
-                icon: LucideIcons.chart_bar,
-                title: '阅读统计',
-                onTap: () => _push(context, const ReadingStatisticsPage()),
-              ),
-              _MinimalMineRow(
-                icon: LucideIcons.hard_drive_download,
-                title: '离线缓存',
-                onTap: () => _showCacheChoices(context),
-              ),
-              _MinimalMineRow(
-                icon: LucideIcons.archive_restore,
-                title: '备份与导入',
-                onTap: () => _push(context, const LibraryBackupPage()),
-              ),
-            ],
-          );
-          final systemCard = SettingsGroupCard(
-            indent: 48,
-            children: [
-              _MinimalMineRow(
-                icon: LucideIcons.settings,
-                title: '应用设置',
-                onTap: () => _push(context, const SettingsPage()),
-              ),
-              _MinimalMineRow(
-                icon: LucideIcons.info,
-                title: '关于',
-                onTap: () => _push(context, const AboutPage()),
-              ),
-            ],
-          );
-
-          if (wide) {
             return ListView(
               key: const PageStorageKey('my-page-minimal'),
               padding: EdgeInsets.fromLTRB(
-                24,
+                16,
                 inDesktopFrame ? 16 : 8,
-                24,
+                16,
                 homeBottomClearance(context),
               ),
               children: [
                 Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1120),
+                    constraints: const BoxConstraints(maxWidth: 760),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         desktopHeader,
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  overviewCard,
-                                  const SizedBox(height: 12),
-                                  heatmapCard,
-                                  if (topBooksCard != null) ...[
-                                    const SizedBox(height: 12),
-                                    topBooksCard,
-                                  ],
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              flex: 4,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  toolsCard,
-                                  const SizedBox(height: 12),
-                                  systemCard,
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                        overviewCard,
+                        const SizedBox(height: 12),
+                        heatmapCard,
+                        if (topBooksCard != null) ...[
+                          const SizedBox(height: 12),
+                          topBooksCard,
+                        ],
+                        const SizedBox(height: 12),
+                        toolsCard,
+                        const SizedBox(height: 12),
+                        systemCard,
                       ],
                     ),
                   ),
                 ),
               ],
             );
-          }
-
-          return ListView(
-            key: const PageStorageKey('my-page-minimal'),
-            padding: EdgeInsets.fromLTRB(
-              16,
-              inDesktopFrame ? 16 : 8,
-              16,
-              homeBottomClearance(context),
-            ),
-            children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      desktopHeader,
-                      overviewCard,
-                      const SizedBox(height: 12),
-                      heatmapCard,
-                      if (topBooksCard != null) ...[
-                        const SizedBox(height: 12),
-                        topBooksCard,
-                      ],
-                      const SizedBox(height: 12),
-                      toolsCard,
-                      const SizedBox(height: 12),
-                      systemCard,
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+          },
+        ),
       ),
     );
   }

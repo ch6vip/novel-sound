@@ -38,6 +38,7 @@ class ThemePackage {
     ThemeColors? light,
     ThemeColors? dark,
     double? radius,
+    Map<String, dynamic>? extensions,
   }) => ThemePackage(
     id: id,
     name: name ?? this.name,
@@ -45,7 +46,7 @@ class ThemePackage {
     light: light ?? this.light,
     dark: dark ?? this.dark,
     radius: radius ?? this.radius,
-    extensions: extensions,
+    extensions: extensions ?? this.extensions,
   );
 
   Map<String, dynamic> toJson() => {
@@ -111,6 +112,224 @@ class ThemePackage {
             '${entry.$1} · ${surface.$1}与${text.$1} '
                 '${ThemeColors.contrast(surface.$2, text.$2).toStringAsFixed(2)}:1',
   ];
+
+  /// Phase two and three presentation options.  They intentionally remain
+  /// namespaced in the versioned package so older builds can preserve them.
+  ThemePresentation presentation(Brightness brightness) =>
+      ThemePresentation.fromJson(extensions, brightness: brightness);
+}
+
+/// Optional theme capabilities.  Keeping these as small value objects makes
+/// the package forward compatible: unknown extension keys are retained by the
+/// store and can be consumed by a later editor without migration code.
+@immutable
+class ThemeBackgroundSpec {
+  const ThemeBackgroundSpec({this.path, this.blur = 0, this.dim = .16});
+  final String? path;
+  final double blur;
+  final double dim;
+
+  Map<String, dynamic> toJson() => {
+    'path': path,
+    'blur': blur.clamp(0, 24),
+    'dim': dim.clamp(0, .85),
+  };
+
+  factory ThemeBackgroundSpec.fromJson(Object? raw) {
+    if (raw is! Map) return const ThemeBackgroundSpec();
+    final path = raw['path'];
+    final blur = raw['blur'];
+    final dim = raw['dim'];
+    return ThemeBackgroundSpec(
+      path: path is String && path.isNotEmpty ? path : null,
+      blur: blur is num && blur.isFinite ? blur.toDouble().clamp(0, 24) : 0,
+      dim: dim is num && dim.isFinite ? dim.toDouble().clamp(0, .85) : .16,
+    );
+  }
+}
+
+@immutable
+class ThemeDockSpec {
+  const ThemeDockSpec({
+    this.floating = true,
+    this.opacity = 1,
+    this.position = 'center',
+    this.bottomInset = 0,
+  });
+  final bool floating;
+  final double opacity;
+  final String position;
+  final double bottomInset;
+
+  Map<String, dynamic> toJson() => {
+    'floating': floating,
+    'opacity': opacity.clamp(.25, 1),
+    'position': position,
+    'bottomInset': bottomInset.clamp(0, 40),
+  };
+
+  factory ThemeDockSpec.fromJson(Object? raw) {
+    if (raw is! Map) return const ThemeDockSpec();
+    final position = raw['position'];
+    return ThemeDockSpec(
+      floating: raw['floating'] is bool ? raw['floating'] as bool : true,
+      opacity: raw['opacity'] is num && (raw['opacity'] as num).isFinite
+          ? (raw['opacity'] as num).toDouble().clamp(.25, 1)
+          : 1,
+      position: position == 'left' || position == 'right'
+          ? position as String
+          : 'center',
+      bottomInset:
+          raw['bottomInset'] is num && (raw['bottomInset'] as num).isFinite
+          ? (raw['bottomInset'] as num).toDouble().clamp(0, 40)
+          : 0,
+    );
+  }
+}
+
+@immutable
+class ThemeNavigationSpec {
+  const ThemeNavigationSpec({this.iconSet = 'outline'});
+  final String iconSet;
+  Map<String, dynamic> toJson() => {'iconSet': iconSet};
+  factory ThemeNavigationSpec.fromJson(Object? raw) => ThemeNavigationSpec(
+    iconSet: raw is Map && raw['iconSet'] is String
+        ? raw['iconSet'] as String
+        : 'outline',
+  );
+}
+
+@immutable
+class ThemeTypographySpec {
+  const ThemeTypographySpec({this.fontFamily = 'system'});
+  final String fontFamily;
+  Map<String, dynamic> toJson() => {'fontFamily': fontFamily};
+  factory ThemeTypographySpec.fromJson(Object? raw) => ThemeTypographySpec(
+    fontFamily: raw is Map && raw['fontFamily'] is String
+        ? raw['fontFamily'] as String
+        : 'system',
+  );
+}
+
+@immutable
+class ThemeCoverSpec {
+  const ThemeCoverSpec({this.shape = 'rounded', this.overlay = false});
+  final String shape;
+  final bool overlay;
+  Map<String, dynamic> toJson() => {'shape': shape, 'overlay': overlay};
+  factory ThemeCoverSpec.fromJson(Object? raw) => ThemeCoverSpec(
+    shape: raw is Map && raw['shape'] is String
+        ? raw['shape'] as String
+        : 'rounded',
+    overlay: raw is Map && raw['overlay'] is bool
+        ? raw['overlay'] as bool
+        : false,
+  );
+}
+
+@immutable
+class ThemeEffectsSpec {
+  const ThemeEffectsSpec({this.mode = 'none', this.gradient = false});
+  final String mode;
+  final bool gradient;
+  Map<String, dynamic> toJson() => {'mode': mode, 'gradient': gradient};
+  factory ThemeEffectsSpec.fromJson(Object? raw) => ThemeEffectsSpec(
+    mode: raw is Map && raw['mode'] is String ? raw['mode'] as String : 'none',
+    gradient: raw is Map && raw['gradient'] is bool
+        ? raw['gradient'] as bool
+        : false,
+  );
+}
+
+@immutable
+class ThemePresentation extends ThemeExtension<ThemePresentation> {
+  const ThemePresentation({
+    this.dayBackground = const ThemeBackgroundSpec(),
+    this.nightBackground = const ThemeBackgroundSpec(),
+    this.dock = const ThemeDockSpec(),
+    this.navigation = const ThemeNavigationSpec(),
+    this.typography = const ThemeTypographySpec(),
+    this.covers = const ThemeCoverSpec(),
+    this.effects = const ThemeEffectsSpec(),
+  });
+  final ThemeBackgroundSpec dayBackground;
+  final ThemeBackgroundSpec nightBackground;
+  final ThemeDockSpec dock;
+  final ThemeNavigationSpec navigation;
+  final ThemeTypographySpec typography;
+  final ThemeCoverSpec covers;
+  final ThemeEffectsSpec effects;
+
+  ThemeBackgroundSpec background(Brightness brightness) =>
+      brightness == Brightness.dark ? nightBackground : dayBackground;
+
+  static ThemePresentation fromJson(
+    Map<String, dynamic> raw, {
+    Brightness brightness = Brightness.light,
+  }) {
+    final value = raw['presentation'];
+    final map = value is Map
+        ? Map<String, dynamic>.from(value)
+        : const <String, dynamic>{};
+    return ThemePresentation(
+      dayBackground: ThemeBackgroundSpec.fromJson(map['dayBackground']),
+      nightBackground: ThemeBackgroundSpec.fromJson(map['nightBackground']),
+      dock: ThemeDockSpec.fromJson(map['dock']),
+      navigation: ThemeNavigationSpec.fromJson(map['navigation']),
+      typography: ThemeTypographySpec.fromJson(map['typography']),
+      covers: ThemeCoverSpec.fromJson(map['covers']),
+      effects: ThemeEffectsSpec.fromJson(map['effects']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'dayBackground': dayBackground.toJson(),
+    'nightBackground': nightBackground.toJson(),
+    'dock': dock.toJson(),
+    'navigation': navigation.toJson(),
+    'typography': typography.toJson(),
+    'covers': covers.toJson(),
+    'effects': effects.toJson(),
+  };
+
+  /// Edits known fields without erasing future keys in nested namespaces.
+  Map<String, dynamic> mergeExtensions(Map<String, dynamic> existing) {
+    Map<String, dynamic> merge(Map old, Map<String, dynamic> next) => {
+      for (final entry in old.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+      for (final entry in next.entries)
+        entry.key: entry.value is Map && old[entry.key] is Map
+            ? merge(
+                old[entry.key] as Map,
+                Map<String, dynamic>.from(entry.value as Map),
+              )
+            : entry.value,
+    };
+    return merge(existing, {'presentation': toJson()});
+  }
+
+  @override
+  ThemePresentation copyWith({
+    ThemeBackgroundSpec? dayBackground,
+    ThemeBackgroundSpec? nightBackground,
+    ThemeDockSpec? dock,
+    ThemeNavigationSpec? navigation,
+    ThemeTypographySpec? typography,
+    ThemeCoverSpec? covers,
+    ThemeEffectsSpec? effects,
+  }) => ThemePresentation(
+    dayBackground: dayBackground ?? this.dayBackground,
+    nightBackground: nightBackground ?? this.nightBackground,
+    dock: dock ?? this.dock,
+    navigation: navigation ?? this.navigation,
+    typography: typography ?? this.typography,
+    covers: covers ?? this.covers,
+    effects: effects ?? this.effects,
+  );
+
+  @override
+  ThemePresentation lerp(ThemePresentation? other, double t) =>
+      other == null ? this : (t < .5 ? this : other);
 }
 
 @immutable

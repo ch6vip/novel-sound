@@ -23,6 +23,7 @@ import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../widgets/desktop_settings_body.dart';
+import '../widgets/theme_backdrop.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/liquid_theme_reveal.dart';
 import '../widgets/home/home_design.dart';
@@ -369,10 +370,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (isWindowsDesktop) {
       body = Scaffold(
         backgroundColor: HomePalette.of(context).canvas,
-        body: DesktopSettingsBody(
-          categories: categories,
-          search: _search,
-          onSearchChanged: _searchChanged,
+        body: ThemeBackdrop(
+          child: DesktopSettingsBody(
+            categories: categories,
+            search: _search,
+            onSearchChanged: _searchChanged,
+          ),
         ),
       );
     } else {
