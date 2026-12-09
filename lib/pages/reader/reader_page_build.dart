@@ -27,7 +27,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     ],
   );
 
-  Widget _buildAutoReadBackground(BuildContext context) => Flow(
+  Widget _buildPageBackground(BuildContext context) => Flow(
     delegate: _ReaderBackgroundCrop(
       backgroundSize: _readingBackgroundSize,
       backgroundKey: _readingBackgroundKey,

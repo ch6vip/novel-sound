@@ -13,6 +13,7 @@ import 'reader_chapter_layout.dart';
 import 'reader_page_curl.dart';
 import 'reader_illustration.dart';
 import 'reader_text_selection.dart';
+import 'reader_theme.dart';
 
 /// One chapter boundary, animated instead of swapped.
 ///
@@ -87,12 +88,12 @@ class ReaderPagedView extends StatefulWidget {
   /// Seam color for the top-down auto-read preview. Null follows the theme.
   final Color? autoReadAccentColor;
 
-  /// Paints the complete text-free page background under auto-read previews.
+  /// Paints the complete text-free background of an animated page surface.
   ///
   /// The returned widget must fill its constraints and include the normal base
-  /// color, custom image/overlay, and any texture. Preview text is painted
-  /// transparently above it, so an opaque result also masks the outgoing page.
-  final WidgetBuilder? autoReadBackgroundBuilder;
+  /// color, custom image/overlay, and any texture. Both manual turns and
+  /// auto-read previews need an opaque sheet to mask text underneath it.
+  final WidgetBuilder? pageBackgroundBuilder;
 
   /// 滑动直翻：开启后 PageView 不跟随手指（无翻页过渡预览/动画），改为检测
   /// 水平滑动越过阈值时直接翻页（见 [_wrapSwipe]）。仅分页模式有意义。
@@ -130,7 +131,7 @@ class ReaderPagedView extends StatefulWidget {
     this.autoReadNextPage,
     this.autoReadNextSpec,
     this.autoReadAccentColor,
-    this.autoReadBackgroundBuilder,
+    this.pageBackgroundBuilder,
     this.instantSwipe = false,
     required this.backgroundColor,
     this.bookmarkedPages = const {},
@@ -1070,7 +1071,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       onPointerMove: _onQueuedSwipePointerMove,
       onPointerUp: _onQueuedSwipePointerUp,
       onPointerCancel: _onQueuedSwipePointerCancel,
-      child: content,
+      child: ClipRect(child: content),
     );
   }
 
@@ -1094,7 +1095,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     final current = widget.pageIndex;
     if (current >= 0 && current + 1 < pages.length) {
       final nextIndex = current + 1;
-      return _buildAutoReadPageSurface(
+      return _buildPageSurface(
         _buildPageForeground(
           pages[nextIndex],
           widget.layout.spec,
@@ -1103,24 +1104,33 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       );
     }
     if (!widget.hasNextChapter && widget.endPage != null) {
-      return _buildAutoReadPageSurface(widget.endPage!);
+      return _buildPageSurface(widget.endPage!);
     }
     final nextPage = widget.autoReadNextPage;
     final nextSpec = widget.autoReadNextSpec;
     if (nextPage != null && nextSpec != null) {
-      return _buildAutoReadPageSurface(
+      return _buildPageSurface(
         _buildPageForeground(nextPage, nextSpec, bookmarked: false),
       );
     }
     return null;
   }
 
-  Widget _buildAutoReadBackground() {
-    final backgroundBuilder = widget.autoReadBackgroundBuilder;
+  Widget _buildPageBackground() {
+    final backgroundBuilder = widget.pageBackgroundBuilder;
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned.fill(child: ColoredBox(color: widget.backgroundColor)),
+        Positioned.fill(
+          child: ColoredBox(
+            // Image backgrounds make backgroundColor transparent. Keep the
+            // sheet opaque even before its cropped image is ready to paint.
+            color: Color.alphaBlend(
+              widget.backgroundColor,
+              widget.layout.spec.preferences.themePreset.backgroundColor,
+            ),
+          ),
+        ),
         if (backgroundBuilder != null)
           Positioned.fill(
             child: IgnorePointer(child: backgroundBuilder(context)),
@@ -1129,10 +1139,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     );
   }
 
-  Widget _buildAutoReadPageSurface(Widget content) => Stack(
+  Widget _buildPageSurface(Widget content) => Stack(
     fit: StackFit.expand,
     children: [
-      Positioned.fill(child: _buildAutoReadBackground()),
+      Positioned.fill(child: _buildPageBackground()),
       Positioned.fill(child: content),
     ],
   );
@@ -1174,15 +1184,17 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   Widget _pageWidget(int index) {
     final pages = widget.layout.pages;
     if (index >= pages.length) {
-      return widget.endPage ?? const SizedBox.shrink();
+      return _buildPageSurface(widget.endPage ?? const SizedBox.shrink());
     }
-    return _withBookmark(
-      ReaderPageContent(
-        page: pages[index],
-        spec: widget.layout.spec,
-        imageProviderFactory: widget.imageProviderFactory,
+    return _buildPageSurface(
+      _withBookmark(
+        ReaderPageContent(
+          page: pages[index],
+          spec: widget.layout.spec,
+          imageProviderFactory: widget.imageProviderFactory,
+        ),
+        bookmarked: widget.bookmarkedPages.contains(index),
       ),
-      bookmarked: widget.bookmarkedPages.contains(index),
     );
   }
 
@@ -1295,12 +1307,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
                   child: child,
                 );
               },
-              child: RepaintBoundary(
-                child: ColoredBox(
-                  color: widget.backgroundColor,
-                  child: content,
-                ),
-              ),
+              child: RepaintBoundary(child: _buildPageSurface(content)),
             );
           }
           return _wrapCurl(_wrapSwipe(content));
@@ -1357,20 +1364,29 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         final width = (_attachedPosition?.hasContentDimensions ?? false)
             ? _viewportWidth
             : MediaQuery.sizeOf(context).width;
-        final outgoingShift = cover ? 0.0 : (forward ? -width * t : width * t);
-        final incomingShift = (forward ? 1 - t : t - 1) * width;
+        final outgoingShift = cover && forward
+            ? 0.0
+            : (forward ? -width * t : width * t);
+        final incomingShift = cover && !forward
+            ? 0.0
+            : (forward ? 1 - t : t - 1) * width;
+        final outgoingSurface = Transform.translate(
+          offset: Offset(outgoingShift, 0),
+          child: outgoingPage,
+        );
+        final incomingSurface = Transform.translate(
+          offset: Offset(incomingShift, 0),
+          child: incomingPage,
+        );
         return Stack(
           fit: StackFit.expand,
           children: [
-            ColoredBox(color: widget.backgroundColor),
-            Transform.translate(
-              offset: Offset(outgoingShift, 0),
-              child: outgoingPage,
-            ),
-            Transform.translate(
-              offset: Offset(incomingShift, 0),
-              child: incomingPage,
-            ),
+            _buildPageBackground(),
+            // Like the in-chapter cover, backward turns slide the current
+            // sheet right to reveal the pinned previous sheet underneath.
+            if (cover && !forward) incomingSurface,
+            outgoingSurface,
+            if (!cover || forward) incomingSurface,
           ],
         );
       },
@@ -1382,15 +1398,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     ReaderLayoutSpec spec, {
     required bool bookmarked,
     Color? bookmarkColor,
-  }) => ColoredBox(
-    color: widget.backgroundColor,
-    child: _buildPageForeground(
+  }) {
+    final foreground = _buildPageForeground(
       page,
       spec,
       bookmarked: bookmarked,
       bookmarkColor: bookmarkColor,
-    ),
-  );
+    );
+    // Slide moves adjacent text over one fixed background, like PageView.
+    // Cover/curl overlap their sheets, so each needs its own opaque background.
+    return _effectiveTurnStyle == ReaderPageTurnStyle.slide
+        ? foreground
+        : _buildPageSurface(foreground);
+  }
 }
 
 class _AutoReadPreview extends StatelessWidget {

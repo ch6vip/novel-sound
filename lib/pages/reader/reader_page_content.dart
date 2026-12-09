@@ -187,8 +187,7 @@ extension _ReaderPageContent on _ReaderPageState {
                                 autoReadAccentColor: preset
                                     .paletteOf(context)
                                     .accentColor,
-                                autoReadBackgroundBuilder:
-                                    _buildAutoReadBackground,
+                                pageBackgroundBuilder: _buildPageBackground,
                                 // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
                                 // turnStyle == none 时章节边界动画也随之跳过。
                                 instantSwipe: einkEffectiveInstantSwipe(

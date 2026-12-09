@@ -857,19 +857,35 @@ void main() {
       () => backgrounds.importBytes(bytes!, 'reader_custom_background.png'),
     ))!;
 
-    Future<List<int>> centerPixel() async {
-      final center = tester.getCenter(find.byType(ReaderPage));
+    Future<List<int>> centerPixel({
+      Offset? position,
+      String? captureName,
+    }) async {
       final boundary = tester.renderObject<RenderRepaintBoundary>(
         find.byKey(const ValueKey('reader-custom-background-capture')),
+      );
+      final point = boundary.globalToLocal(
+        position ?? tester.getCenter(find.byType(ReaderPage)),
       );
       return (await tester.runAsync(() async {
         final image = await boundary.toImage();
         try {
+          if (const bool.fromEnvironment('READER_CAPTURE_VALIDATION') &&
+              captureName != null) {
+            final png = (await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            ))!;
+            final directory = Directory('build/validation');
+            await directory.create(recursive: true);
+            await File('${directory.path}/$captureName.png').writeAsBytes(
+              png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            );
+          }
           final data = (await image.toByteData(
             format: ui.ImageByteFormat.rawRgba,
           ))!;
-          final x = center.dx.round().clamp(0, image.width - 1);
-          final y = center.dy.round().clamp(0, image.height - 1);
+          final x = point.dx.round().clamp(0, image.width - 1);
+          final y = point.dy.round().clamp(0, image.height - 1);
           final offset = (y * image.width + x) * 4;
           return [
             data.getUint8(offset),
@@ -985,6 +1001,13 @@ void main() {
       expect(pixel, [0, 220, 255, 255]);
     }
 
+    PageView pageView() => tester.widget<PageView>(
+      find.descendant(
+        of: find.byType(ReaderPagedView),
+        matching: find.byType(PageView),
+      ),
+    );
+
     for (final turnStyle in [
       ReaderPageTurnStyle.slide,
       ReaderPageTurnStyle.cover,
@@ -1002,15 +1025,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       final progress = turnStyle == ReaderPageTurnStyle.curl
           ? tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress
-          : tester
-                .widget<PageView>(
-                  find.descendant(
-                    of: find.byType(ReaderPagedView),
-                    matching: find.byType(PageView),
-                  ),
-                )
-                .controller!
-                .page!;
+          : pageView().controller!.page!;
       expect(progress, allOf(greaterThan(0), lessThan(1)));
       final midTurnPixel = await centerPixel();
       expect(
@@ -1022,6 +1037,104 @@ void main() {
       await pumpReaderAndSettle(tester);
       await turn;
       expect(await centerPixel(), [0, 220, 255, 255]);
+
+      pageView().controller!.jumpToPage(pager.layout.pages.length - 1);
+      await pumpReaderAndSettle(tester);
+      expect(
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
+        pager.layout.pages.length - 1,
+      );
+      for (final direction in [1, -1]) {
+        final boundaryTurn = tester
+            .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+            .turnPage(direction);
+        // Follow the real ReaderPage load/rebuild without advancing its new
+        // chapter animation until the host has supplied both chapter pages.
+        await tester.runAsync(() async {
+          final clock = Stopwatch()..start();
+          while (find.byType(ReaderPagedView).evaluate().isEmpty ||
+              tester
+                      .widget<ReaderPagedView>(find.byType(ReaderPagedView))
+                      .chapterTurn ==
+                  null) {
+            if (clock.elapsed > const Duration(seconds: 10)) {
+              throw TimeoutException('No $turnStyle chapter turn: $direction');
+            }
+            await Future<void>.delayed(Duration.zero);
+            await tester.pump();
+          }
+        });
+        await tester.pump(const Duration(milliseconds: 100));
+        final transitioning = tester.widget<ReaderPagedView>(
+          find.byType(ReaderPagedView),
+        );
+        expect(transitioning.chapterTurn?.direction, direction);
+        expect(
+          tester
+              .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+              .isTurning,
+          isTrue,
+        );
+        // The bottom padding is inside the chapter surface and clear of text
+        // on both pages. Cyan channels prove the PNG still paints through the
+        // host's chapter transition, including curl shading.
+        final surface = tester.getRect(find.byType(ReaderPagedView));
+        final pixel = await centerPixel(
+          position: Offset(surface.center.dx, surface.bottom - 2),
+          captureName: 'reader-chapter-${turnStyle.name}-$direction-mid',
+        );
+        expect(pixel[1] - pixel[0], greaterThan(100));
+        expect(pixel[2] - pixel[0], greaterThan(100));
+        await pumpReaderAndSettle(tester);
+        await boundaryTurn;
+        final arrived = tester.widget<ReaderPagedView>(
+          find.byType(ReaderPagedView),
+        );
+        expect(arrived.chapterTurn, isNull);
+        expect(arrived.layout.blocks.first.text, direction > 0 ? '第二章' : '第一章');
+        expect(
+          arrived.pageIndex,
+          direction > 0 ? 0 : arrived.layout.pages.length - 1,
+        );
+        expect(arrived.endPage, isNull);
+        expect(
+          pageView().childrenDelegate.estimatedChildCount,
+          arrived.layout.pages.length,
+        );
+        expect(
+          arrived.layout.pages.every((page) => page.fragments.isNotEmpty),
+          isTrue,
+        );
+        final lastPage = arrived.layout.pages.last;
+        final lastFragment = lastPage.fragments.last;
+        expect(lastPage.end, arrived.layout.textLength);
+        expect(lastPage.height, lastFragment.top + lastFragment.height);
+        if (direction < 0) {
+          final textPage = find.byKey(
+            ValueKey('reader-text-page-${arrived.pageIndex}'),
+          );
+          final lastParagraph = find.descendant(
+            of: textPage,
+            matching: find.byKey(
+              ValueKey(
+                'reader-paragraph-press-${lastFragment.block.index - 1}',
+              ),
+            ),
+          );
+          expect(
+            tester.getBottomLeft(lastParagraph).dy -
+                tester.getTopLeft(textPage).dy,
+            closeTo(arrived.layout.spec.pagePadding + lastPage.height, .01),
+          );
+        }
+        expect(
+          await centerPixel(
+            position: Offset(surface.center.dx, surface.bottom - 2),
+            captureName: 'reader-chapter-${turnStyle.name}-$direction-settled',
+          ),
+          [0, 220, 255, 255],
+        );
+      }
     }
 
     await pumpMode(ReaderPageMode.scroll);
