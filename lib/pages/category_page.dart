@@ -640,7 +640,8 @@ class _CategoryChip extends StatelessWidget {
         : palette.isArchive
         ? 4.0
         : 6.0;
-    final useCardChip = palette.isMinimal || palette.isArchive;
+    final useCardChip =
+        palette.custom != null || palette.isMinimal || palette.isArchive;
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 4),
       child: HomePressable(
