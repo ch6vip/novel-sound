@@ -142,7 +142,7 @@ void main() {
           await tester.pump();
         }
         await precacheImage(
-          ResizeImage(FileImage(File(path)), width: 1440),
+          FileImage(File(path)),
           tester.element(find.byType(ReaderPage)),
         );
       });
@@ -228,7 +228,7 @@ void main() {
           await tester.pump();
         }
         await precacheImage(
-          ResizeImage(FileImage(File(path)), width: 1440),
+          FileImage(File(path)),
           tester.element(find.byType(ReaderPage)),
         );
       });
