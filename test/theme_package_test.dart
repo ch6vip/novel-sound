@@ -173,6 +173,42 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'animated theme backdrop leaves foreground controls interactive',
+    (tester) async {
+      var taps = 0;
+      final package = sample().copyWith(
+        extensions: {
+          'presentation': {
+            'effects': {'mode': 'aurora', 'gradient': true},
+          },
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          theme: AppTheme.createTheme(Brightness.dark, package: package),
+          home: Scaffold(
+            body: ThemeBackdrop(
+              child: Center(
+                child: TextButton(
+                  onPressed: () => taps++,
+                  child: const Text('Open foreground control'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Open foreground control'));
+
+      expect(taps, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   group('portable theme files', () {
     late Directory support;
     late ThemePackageFiles files;

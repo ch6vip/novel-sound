@@ -35,13 +35,19 @@ class ThemeBackdrop extends StatelessWidget {
     final effectMode = options?.effects.resolvedMode ?? 'none';
     final hasEffect = palette != null && effectMode != 'none';
     if (palette == null || (!hasImage && !hasEffect)) return child;
+    final cacheWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .ceil()
+            .clamp(1, 1440)
+            .toInt();
     final image = hasImage
         ? Image.file(
             File(imagePath),
             fit: BoxFit.cover,
             width: double.infinity,
             height: double.infinity,
-            cacheWidth: 1440,
+            cacheWidth: cacheWidth,
             excludeFromSemantics: true,
             errorBuilder: (_, _, _) => ColoredBox(color: palette.background),
           )
@@ -49,24 +55,30 @@ class ThemeBackdrop extends StatelessWidget {
     final layers = <Widget>[];
     if (hasImage) {
       final background = spec!;
-      layers.add(ColoredBox(color: palette.background));
       layers.add(
-        background.blur > 0
-            ? ImageFiltered(
-                imageFilter: ImageFilter.blur(
-                  sigmaX: background.blur,
-                  sigmaY: background.blur,
-                ),
-                child: image!,
-              )
-            : image!,
+        RepaintBoundary(
+          key: const ValueKey('theme-static-backdrop'),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: palette.background),
+              background.blur > 0
+                  ? ImageFiltered(
+                      imageFilter: ImageFilter.blur(
+                        sigmaX: background.blur,
+                        sigmaY: background.blur,
+                      ),
+                      child: image!,
+                    )
+                  : image!,
+              ColoredBox(color: Colors.black.withValues(alpha: background.dim)),
+              // Keep text readable while leaving enough of the selected
+              // photograph to identify it on both day and night surfaces.
+              ColoredBox(color: palette.background.withValues(alpha: .58)),
+            ],
+          ),
+        ),
       );
-      layers.add(
-        ColoredBox(color: Colors.black.withValues(alpha: background.dim)),
-      );
-      // Keep text readable while leaving enough of the selected photograph to
-      // identify the image on both day and night surfaces.
-      layers.add(ColoredBox(color: palette.background.withValues(alpha: .58)));
     }
     if (hasEffect) {
       layers.add(
