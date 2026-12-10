@@ -5,7 +5,13 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _buildReadingBackground(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
-      ColoredBox(color: _contentBackgroundColor),
+      ColoredBox(
+        // Preserve the opaque reader paper beneath partially transparent
+        // reader-owned images. Package backdrops paint their own opaque veil.
+        color: _displayPreferences.useCustomImage
+            ? _effectivePreset.backgroundColor
+            : _contentBackgroundColor,
+      ),
       if (!_effectivePreset.isEink)
         const ThemeBackdrop(child: SizedBox.expand()),
       if ((_displayPreferences.activeBackgroundType > 0 ||
