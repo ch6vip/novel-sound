@@ -474,8 +474,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _updatePrefetch();
   }
 
-  String _episodeTitle() => widget.eps.isEmpty ? '' : widget.eps[_index].title;
-
   void _onPagingChanged(bool paging) {
     if (_paging == paging) return;
     _paging = paging;
