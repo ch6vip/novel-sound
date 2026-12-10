@@ -94,14 +94,14 @@ class MinimalMinePage extends StatelessWidget {
                   )
                 : const SizedBox.shrink();
 
-            final overviewCard = _MinimalReadingOverviewCard(
+            final overviewCard = MinimalReadingOverviewCard(
               stats: stats,
               today: today,
             );
-            final heatmapCard = _MinimalHeatmapCard(stats: stats, today: today);
+            final heatmapCard = MinimalHeatmapCard(stats: stats, today: today);
             final topBooksCard = rank.isEmpty
                 ? null
-                : _MinimalTopBooksCard(
+                : MinimalTopBooksCard(
                     rank: rank,
                     onOpen: onOpenEntry,
                     previewCount: wide ? 5 : 3,
@@ -241,11 +241,17 @@ class MinimalMinePage extends StatelessWidget {
   }
 }
 
-class _MinimalReadingOverviewCard extends StatelessWidget {
-  const _MinimalReadingOverviewCard({required this.stats, required this.today});
+class MinimalReadingOverviewCard extends StatelessWidget {
+  const MinimalReadingOverviewCard({
+    super.key,
+    required this.stats,
+    required this.today,
+    this.showStatsLink = true,
+  });
 
   final ReadingStats stats;
   final DateTime today;
+  final bool showStatsLink;
 
   @override
   Widget build(BuildContext context) {
@@ -264,26 +270,28 @@ class _MinimalReadingOverviewCard extends StatelessWidget {
                 '今日阅读',
                 style: TextStyle(fontSize: 12.5, color: palette.muted),
               ),
-              const Spacer(),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _push(context, const ReadingStatisticsPage()),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '统计详情',
-                      style: TextStyle(fontSize: 12.5, color: palette.muted),
-                    ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      LucideIcons.chevron_right,
-                      size: 15,
-                      color: palette.muted,
-                    ),
-                  ],
+              if (showStatsLink) ...[
+                const Spacer(),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _push(context, const ReadingStatisticsPage()),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '统计详情',
+                        style: TextStyle(fontSize: 12.5, color: palette.muted),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        LucideIcons.chevron_right,
+                        size: 15,
+                        color: palette.muted,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
           const SizedBox(height: 6),
@@ -362,23 +370,27 @@ class _MetricCell extends StatelessWidget {
   }
 }
 
-class _MinimalHeatmapCard extends StatefulWidget {
-  const _MinimalHeatmapCard({required this.stats, required this.today});
+class MinimalHeatmapCard extends StatefulWidget {
+  const MinimalHeatmapCard({
+    super.key,
+    required this.stats,
+    required this.today,
+  });
 
   final ReadingStats stats;
   final DateTime today;
 
   @override
-  State<_MinimalHeatmapCard> createState() => _MinimalHeatmapCardState();
+  State<MinimalHeatmapCard> createState() => _MinimalHeatmapCardState();
 }
 
-class _MinimalHeatmapCardState extends State<_MinimalHeatmapCard> {
+class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
   DateTime? _picked;
   static const _gap = 3.0;
   static const _weekdayLabels = ['一', '', '三', '', '五', '', ''];
 
   @override
-  void didUpdateWidget(_MinimalHeatmapCard oldWidget) {
+  void didUpdateWidget(MinimalHeatmapCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final today = DateUtils.dateOnly(widget.today);
     final picked = _picked;
@@ -590,8 +602,9 @@ String _minimalDayLabel(DateTime day, DateTime today) {
   return '${day.month}月${day.day}日';
 }
 
-class _MinimalTopBooksCard extends StatelessWidget {
-  const _MinimalTopBooksCard({
+class MinimalTopBooksCard extends StatelessWidget {
+  const MinimalTopBooksCard({
+    super.key,
     required this.rank,
     required this.onOpen,
     required this.previewCount,
