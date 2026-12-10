@@ -7,6 +7,7 @@ import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/theme_package.dart';
 import '../services/theme_package_files.dart';
+import '../widgets/shelf/shelf_cover_image.dart' show applyThemeCoverStyle;
 import '../widgets/theme_backdrop.dart';
 import '../widgets/theme_package_dock.dart';
 
@@ -303,7 +304,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                     child: _ThemePreview(
                       colors: colors,
                       radius: _draft.radius,
-                      dock: _presentation.dock,
+                      presentation: _presentation,
                       hasImage:
                           _presentation.background(_brightness).path != null,
                     ),
@@ -543,6 +544,96 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 8),
+                Text('导航图标', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  key: const ValueKey('theme-navigation-icons'),
+                  segments: const [
+                    ButtonSegment(value: 'outline', label: Text('线框')),
+                    ButtonSegment(value: 'filled', label: Text('实心')),
+                    ButtonSegment(value: 'rounded', label: Text('圆润')),
+                  ],
+                  selected: {_presentation.navigation.iconSet},
+                  onSelectionChanged: (values) => _changePresentation(
+                    _presentation.copyWith(
+                      navigation: ThemeNavigationSpec(iconSet: values.first),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('theme-interface-font'),
+                  initialValue: _presentation.typography.fontFamily,
+                  decoration: const InputDecoration(labelText: '界面字体'),
+                  items: const [
+                    DropdownMenuItem(value: 'system', child: Text('系统默认')),
+                    DropdownMenuItem(value: 'serif', child: Text('系统衬线')),
+                    DropdownMenuItem(value: 'Home Serif', child: Text('内置宋体')),
+                    DropdownMenuItem(value: 'monospace', child: Text('等宽字体')),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    _changePresentation(
+                      _presentation.copyWith(
+                        typography: ThemeTypographySpec(fontFamily: value),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text('封面样式', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  key: const ValueKey('theme-cover-shape'),
+                  segments: const [
+                    ButtonSegment(value: 'rounded', label: Text('圆角')),
+                    ButtonSegment(value: 'square', label: Text('方形')),
+                    ButtonSegment(value: 'oval', label: Text('椭圆')),
+                  ],
+                  selected: {_presentation.covers.shape},
+                  onSelectionChanged: (values) => _changePresentation(
+                    _presentation.copyWith(
+                      covers: ThemeCoverSpec(
+                        shape: values.first,
+                        overlay: _presentation.covers.overlay,
+                      ),
+                    ),
+                  ),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('封面标题渐变遮罩'),
+                  value: _presentation.covers.overlay,
+                  onChanged: (value) => _changePresentation(
+                    _presentation.copyWith(
+                      covers: ThemeCoverSpec(
+                        shape: _presentation.covers.shape,
+                        overlay: value,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text('背景效果', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  key: const ValueKey('theme-background-effect'),
+                  segments: const [
+                    ButtonSegment(value: 'none', label: Text('无')),
+                    ButtonSegment(value: 'gradient', label: Text('渐变')),
+                    ButtonSegment(value: 'aurora', label: Text('动态光景')),
+                  ],
+                  selected: {_presentation.effects.resolvedMode},
+                  onSelectionChanged: (values) => _changePresentation(
+                    _presentation.copyWith(
+                      effects: ThemeEffectsSpec(
+                        mode: values.first,
+                        gradient: values.first != 'none',
+                      ),
+                    ),
+                  ),
+                ),
                 Text(
                   '修改会实时显示在预览中；保存并使用后应用到全局。墨水屏模式始终使用黑白配色。',
                   style: TextStyle(
@@ -567,12 +658,12 @@ class _ThemePreview extends StatelessWidget {
   const _ThemePreview({
     required this.colors,
     required this.radius,
-    required this.dock,
+    required this.presentation,
     this.hasImage = false,
   });
   final ThemeColors colors;
   final double radius;
-  final ThemeDockSpec dock;
+  final ThemePresentation presentation;
   final bool hasImage;
 
   @override
@@ -580,7 +671,9 @@ class _ThemePreview extends StatelessWidget {
     key: const ValueKey('theme-live-preview'),
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: hasImage ? Colors.transparent : colors.background,
+      color: hasImage || presentation.effects.resolvedMode != 'none'
+          ? Colors.transparent
+          : colors.background,
       border: Border.all(color: colors.line),
       borderRadius: BorderRadius.circular(radius),
     ),
@@ -630,8 +723,31 @@ class _ThemePreview extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 14),
+        Row(
+          children: [
+            applyThemeCoverStyle(
+              context,
+              Container(
+                width: 42,
+                height: 58,
+                decoration: BoxDecoration(
+                  color: colors.accent.withValues(alpha: .2),
+                ),
+                child: Icon(Icons.menu_book_outlined, color: colors.accent),
+              ),
+              radius: 8,
+            ),
+            const SizedBox(width: 10),
+            Text(
+              '封面预览 · ${presentation.covers.shape}',
+              style: TextStyle(color: colors.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
         ThemePackageDock(
-          spec: dock,
+          spec: presentation.dock,
+          navigation: presentation.navigation,
           selectedIndex: 2,
           onSelected: (_) {},
           showDrama: false,

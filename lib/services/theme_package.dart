@@ -190,10 +190,11 @@ class ThemeDockSpec {
 @immutable
 class ThemeNavigationSpec {
   const ThemeNavigationSpec({this.iconSet = 'outline'});
+  static const iconSets = ['outline', 'filled', 'rounded'];
   final String iconSet;
   Map<String, dynamic> toJson() => {'iconSet': iconSet};
   factory ThemeNavigationSpec.fromJson(Object? raw) => ThemeNavigationSpec(
-    iconSet: raw is Map && raw['iconSet'] is String
+    iconSet: raw is Map && iconSets.contains(raw['iconSet'])
         ? raw['iconSet'] as String
         : 'outline',
   );
@@ -202,10 +203,36 @@ class ThemeNavigationSpec {
 @immutable
 class ThemeTypographySpec {
   const ThemeTypographySpec({this.fontFamily = 'system'});
+  static const fontFamilies = ['system', 'serif', 'Home Serif', 'monospace'];
   final String fontFamily;
+  String? get resolvedFontFamily => fontFamily == 'system' ? null : fontFamily;
+
+  ThemeData apply(ThemeData base) {
+    final family = resolvedFontFamily;
+    if (family == null) return base;
+    TextStyle? withFont(TextStyle? style) =>
+        style?.copyWith(fontFamily: family);
+    return base.copyWith(
+      textTheme: base.textTheme.apply(fontFamily: family),
+      primaryTextTheme: base.primaryTextTheme.apply(fontFamily: family),
+      appBarTheme: base.appBarTheme.copyWith(
+        titleTextStyle: withFont(base.appBarTheme.titleTextStyle),
+        toolbarTextStyle: withFont(base.appBarTheme.toolbarTextStyle),
+      ),
+      dialogTheme: base.dialogTheme.copyWith(
+        titleTextStyle: withFont(base.dialogTheme.titleTextStyle),
+        contentTextStyle: withFont(base.dialogTheme.contentTextStyle),
+      ),
+      listTileTheme: base.listTileTheme.copyWith(
+        titleTextStyle: withFont(base.listTileTheme.titleTextStyle),
+        subtitleTextStyle: withFont(base.listTileTheme.subtitleTextStyle),
+      ),
+    );
+  }
+
   Map<String, dynamic> toJson() => {'fontFamily': fontFamily};
   factory ThemeTypographySpec.fromJson(Object? raw) => ThemeTypographySpec(
-    fontFamily: raw is Map && raw['fontFamily'] is String
+    fontFamily: raw is Map && fontFamilies.contains(raw['fontFamily'])
         ? raw['fontFamily'] as String
         : 'system',
   );
@@ -214,11 +241,12 @@ class ThemeTypographySpec {
 @immutable
 class ThemeCoverSpec {
   const ThemeCoverSpec({this.shape = 'rounded', this.overlay = false});
+  static const shapes = ['rounded', 'square', 'oval'];
   final String shape;
   final bool overlay;
   Map<String, dynamic> toJson() => {'shape': shape, 'overlay': overlay};
   factory ThemeCoverSpec.fromJson(Object? raw) => ThemeCoverSpec(
-    shape: raw is Map && raw['shape'] is String
+    shape: raw is Map && shapes.contains(raw['shape'])
         ? raw['shape'] as String
         : 'rounded',
     overlay: raw is Map && raw['overlay'] is bool
@@ -230,15 +258,32 @@ class ThemeCoverSpec {
 @immutable
 class ThemeEffectsSpec {
   const ThemeEffectsSpec({this.mode = 'none', this.gradient = false});
+  static const modes = ['none', 'gradient', 'aurora'];
   final String mode;
   final bool gradient;
-  Map<String, dynamic> toJson() => {'mode': mode, 'gradient': gradient};
-  factory ThemeEffectsSpec.fromJson(Object? raw) => ThemeEffectsSpec(
-    mode: raw is Map && raw['mode'] is String ? raw['mode'] as String : 'none',
-    gradient: raw is Map && raw['gradient'] is bool
-        ? raw['gradient'] as bool
-        : false,
-  );
+  String get resolvedMode => modes.contains(mode)
+      ? mode
+      : gradient
+      ? 'gradient'
+      : 'none';
+  Map<String, dynamic> toJson() => {
+    'mode': resolvedMode,
+    'gradient': resolvedMode != 'none',
+  };
+  factory ThemeEffectsSpec.fromJson(Object? raw) {
+    final map = raw is Map ? raw : const <String, dynamic>{};
+    final mode = map['mode'];
+    final legacyGradient = map['gradient'] == true;
+    final resolved = modes.contains(mode)
+        ? mode as String
+        : legacyGradient
+        ? 'gradient'
+        : 'none';
+    return ThemeEffectsSpec(
+      mode: resolved,
+      gradient: legacyGradient || resolved != 'none',
+    );
+  }
 }
 
 @immutable

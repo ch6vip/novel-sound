@@ -7,12 +7,14 @@ class ThemePackageDock extends StatelessWidget {
   const ThemePackageDock({
     super.key,
     required this.spec,
+    this.navigation = const ThemeNavigationSpec(),
     required this.selectedIndex,
     required this.onSelected,
     required this.showDrama,
     required this.overVideo,
   });
   final ThemeDockSpec spec;
+  final ThemeNavigationSpec navigation;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
   final bool showDrama;
@@ -21,11 +23,26 @@ class ThemePackageDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final icons = switch (navigation.iconSet) {
+      'filled' => (Icons.home, Icons.movie, Icons.library_books, Icons.person),
+      'rounded' => (
+        Icons.home_rounded,
+        Icons.movie_rounded,
+        Icons.video_library_rounded,
+        Icons.person_rounded,
+      ),
+      _ => (
+        Icons.home_outlined,
+        Icons.movie_outlined,
+        Icons.library_books_outlined,
+        Icons.person_outline,
+      ),
+    };
     final items = [
-      (Icons.home_outlined, '首页'),
-      if (showDrama) (Icons.movie_outlined, '短剧'),
-      (Icons.library_books_outlined, '书架'),
-      (Icons.person_outline, '我的'),
+      (icons.$1, '首页'),
+      if (showDrama) (icons.$2, '短剧'),
+      (icons.$3, '书架'),
+      (icons.$4, '我的'),
     ];
     final selected = !showDrama && selectedIndex > 0
         ? selectedIndex - 1

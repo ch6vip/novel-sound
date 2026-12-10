@@ -38,12 +38,12 @@ class _ShelfCover extends StatelessWidget {
       key: const Key('bookshelf-cover'),
       width: width,
       height: height,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(radius),
-            child: ColoredBox(
+      child: applyThemeCoverStyle(
+        context,
+        Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(
               color: palette.soft,
               child: ShelfCoverImage(
                 item: item,
@@ -53,26 +53,28 @@ class _ShelfCover extends StatelessWidget {
                 decodeWidth: math.max(1, (width * 3).round()),
               ),
             ),
-          ),
-          // 选中态：accent 18% 蒙层 + 2dp accent 描边（沿用既有视觉）。
-          if (selected)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: HomePalette.accentOf(context).withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(radius),
-                border: Border.all(
-                  color: HomePalette.accentOf(context),
-                  width: 2,
+            // 选中态：accent 18% 蒙层 + 2dp accent 描边（沿用既有视觉）。
+            if (selected)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: HomePalette.accentOf(context).withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(
+                    color: HomePalette.accentOf(context),
+                    width: 2,
+                  ),
                 ),
               ),
-            ),
-          if (badgeText != null && !selected)
-            Positioned(
-              top: ShelfTokens.spaceXS,
-              right: ShelfTokens.spaceXS,
-              child: _ProgressBadge(text: badgeText!),
-            ),
-        ],
+            if (badgeText != null && !selected)
+              Positioned(
+                top: ShelfTokens.spaceXS,
+                right: ShelfTokens.spaceXS,
+                child: _ProgressBadge(text: badgeText!),
+              ),
+          ],
+        ),
+        radius: radius,
+        includeOverlay: false,
       ),
     );
   }

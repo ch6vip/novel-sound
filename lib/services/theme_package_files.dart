@@ -345,17 +345,51 @@ void _validatePackage(Map<String, dynamic> json) {
       throw const FormatException('主题背景模糊或遮罩设置无效');
     }
   }
-  if (!presentation.containsKey('dock')) return;
-  final dock = presentation['dock'];
-  if (dock is! Map<String, dynamic> ||
-      (dock.containsKey('floating') && dock['floating'] is! bool) ||
-      !_range(dock, 'opacity', .25, 1) ||
-      !_range(dock, 'bottomInset', 0, 40) ||
-      (dock.containsKey('position') &&
-          !const ['left', 'center', 'right'].contains(dock['position']))) {
-    throw const FormatException('主题底栏位置或透明度设置无效');
+  if (presentation.containsKey('dock')) {
+    final dock = presentation['dock'];
+    if (dock is! Map<String, dynamic> ||
+        (dock.containsKey('floating') && dock['floating'] is! bool) ||
+        !_range(dock, 'opacity', .25, 1) ||
+        !_range(dock, 'bottomInset', 0, 40) ||
+        (dock.containsKey('position') &&
+            !const ['left', 'center', 'right'].contains(dock['position']))) {
+      throw const FormatException('主题底栏位置或透明度设置无效');
+    }
+  }
+  if (presentation.containsKey('navigation')) {
+    final navigation = presentation['navigation'];
+    if (navigation is! Map<String, dynamic> ||
+        !_stringValue(navigation, 'iconSet')) {
+      throw const FormatException('主题导航图标设置无效');
+    }
+  }
+  if (presentation.containsKey('typography')) {
+    final typography = presentation['typography'];
+    if (typography is! Map<String, dynamic> ||
+        !_stringValue(typography, 'fontFamily')) {
+      throw const FormatException('主题字体设置无效');
+    }
+  }
+  if (presentation.containsKey('covers')) {
+    final covers = presentation['covers'];
+    if (covers is! Map<String, dynamic> ||
+        !_stringValue(covers, 'shape') ||
+        (covers.containsKey('overlay') && covers['overlay'] is! bool)) {
+      throw const FormatException('主题封面样式设置无效');
+    }
+  }
+  if (presentation.containsKey('effects')) {
+    final effects = presentation['effects'];
+    if (effects is! Map<String, dynamic> ||
+        !_stringValue(effects, 'mode') ||
+        (effects.containsKey('gradient') && effects['gradient'] is! bool)) {
+      throw const FormatException('主题背景效果设置无效');
+    }
   }
 }
+
+bool _stringValue(Map<String, dynamic> map, String key) =>
+    !map.containsKey(key) || map[key] is String;
 
 bool _range(Map<String, dynamic> map, String key, num min, num max) {
   if (!map.containsKey(key)) return true;

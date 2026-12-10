@@ -78,6 +78,7 @@ class ShellDock extends StatelessWidget {
     if (presentation != null && !einkModeNotifier.value) {
       return ThemePackageDock(
         spec: presentation.dock,
+        navigation: presentation.navigation,
         selectedIndex: selectedIndex,
         onSelected: onSelected,
         showDrama: showDrama,

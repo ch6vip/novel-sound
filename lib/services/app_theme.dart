@@ -280,9 +280,10 @@ class AppTheme {
         .colors(brightness)
         .apply(base, radius: package.radius);
     final presentation = package.presentation(brightness);
-    return themed.copyWith(
+    final typography = presentation.typography.apply(themed);
+    return typography.copyWith(
       extensions: [
-        ...themed.extensions.values.where((e) => e is! ThemePresentation),
+        ...typography.extensions.values.where((e) => e is! ThemePresentation),
         presentation,
       ],
     );

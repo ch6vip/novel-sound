@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -29,42 +30,63 @@ class ThemeBackdrop extends StatelessWidget {
         presentation ?? Theme.of(context).extension<ThemePresentation>();
     final mode = brightness ?? Theme.of(context).brightness;
     final spec = options?.background(mode);
-    if (palette == null || spec?.path == null) return child;
-    final image = Image.file(
-      File(spec!.path!),
-      fit: BoxFit.cover,
-      width: double.infinity,
-      height: double.infinity,
-      cacheWidth: 1440,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) => ColoredBox(color: palette.background),
-    );
+    final imagePath = spec?.path;
+    final hasImage = palette != null && imagePath != null;
+    final effectMode = options?.effects.resolvedMode ?? 'none';
+    final hasEffect = palette != null && effectMode != 'none';
+    if (palette == null || (!hasImage && !hasEffect)) return child;
+    final image = hasImage
+        ? Image.file(
+            File(imagePath),
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: 1440,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => ColoredBox(color: palette.background),
+          )
+        : null;
+    final layers = <Widget>[];
+    if (hasImage) {
+      final background = spec!;
+      layers.add(ColoredBox(color: palette.background));
+      layers.add(
+        background.blur > 0
+            ? ImageFiltered(
+                imageFilter: ImageFilter.blur(
+                  sigmaX: background.blur,
+                  sigmaY: background.blur,
+                ),
+                child: image!,
+              )
+            : image!,
+      );
+      layers.add(
+        ColoredBox(color: Colors.black.withValues(alpha: background.dim)),
+      );
+      // Keep text readable while leaving enough of the selected photograph to
+      // identify the image on both day and night surfaces.
+      layers.add(ColoredBox(color: palette.background.withValues(alpha: .58)));
+    }
+    if (hasEffect) {
+      layers.add(
+        _ThemeEffectLayer(
+          key: const ValueKey('theme-effects-layer'),
+          colors: palette,
+          mode: effectMode,
+          animate:
+              effectMode == 'aurora' &&
+              !MediaQuery.disableAnimationsOf(context),
+        ),
+      );
+    }
     return Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
           child: IgnorePointer(
             child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ColoredBox(color: palette.background),
-                  if (spec.blur > 0)
-                    ImageFiltered(
-                      imageFilter: ImageFilter.blur(
-                        sigmaX: spec.blur,
-                        sigmaY: spec.blur,
-                      ),
-                      child: image,
-                    )
-                  else
-                    image,
-                  ColoredBox(color: Colors.black.withValues(alpha: spec.dim)),
-                  // This veil keeps both light and dark text close to the
-                  // checked solid palette, even on a high-contrast photograph.
-                  ColoredBox(color: palette.background.withValues(alpha: .78)),
-                ],
-              ),
+              child: Stack(fit: StackFit.expand, children: layers),
             ),
           ),
         ),
@@ -72,4 +94,88 @@ class ThemeBackdrop extends StatelessWidget {
       ],
     );
   }
+}
+
+class _ThemeEffectLayer extends StatefulWidget {
+  const _ThemeEffectLayer({
+    super.key,
+    required this.colors,
+    required this.mode,
+    required this.animate,
+  });
+
+  final ThemeColors colors;
+  final String mode;
+  final bool animate;
+
+  @override
+  State<_ThemeEffectLayer> createState() => _ThemeEffectLayerState();
+}
+
+class _ThemeEffectLayerState extends State<_ThemeEffectLayer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _motion = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 22),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _motion.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThemeEffectLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animate && !_motion.isAnimating) {
+      _motion.repeat();
+    } else if (!widget.animate && _motion.isAnimating) {
+      _motion.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _motion,
+    builder: (context, _) {
+      final phase = widget.animate ? _motion.value * math.pi * 2 : math.pi / 4;
+      final alignment = Alignment(
+        math.sin(phase) * .52,
+        math.cos(phase * .72) * .42,
+      );
+      final gradient = widget.mode == 'gradient'
+          ? LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                widget.colors.accent.withValues(alpha: .18),
+                widget.colors.card.withValues(alpha: .10),
+                Colors.transparent,
+              ],
+            )
+          : RadialGradient(
+              center: alignment,
+              radius: .95,
+              colors: [
+                widget.colors.accent.withValues(alpha: .24),
+                widget.colors.card.withValues(alpha: .12),
+                Colors.transparent,
+              ],
+              stops: const [0, .58, 1],
+            );
+      return IgnorePointer(
+        child: DecoratedBox(
+          key: const ValueKey('theme-effects-gradient'),
+          decoration: BoxDecoration(gradient: gradient),
+        ),
+      );
+    },
+  );
 }

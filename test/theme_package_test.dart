@@ -19,6 +19,7 @@ import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/services/theme_package_files.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
+import 'package:fqapp/widgets/theme_backdrop.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'package:fqapp/widgets/reader/settings/reader_panel_style.dart';
 
@@ -65,6 +66,111 @@ void main() {
       containsAll(['background', 'navigation', 'typography']),
     );
     expect(package.contrastWarnings, isEmpty);
+  });
+
+  test(
+    'phase three presentation settings round-trip and drive the app theme',
+    () {
+      const presentation = ThemePresentation(
+        navigation: ThemeNavigationSpec(iconSet: 'rounded'),
+        typography: ThemeTypographySpec(fontFamily: 'Home Serif'),
+        covers: ThemeCoverSpec(shape: 'oval', overlay: true),
+        effects: ThemeEffectsSpec(mode: 'aurora', gradient: true),
+      );
+      final package = sample().copyWith(
+        extensions: presentation.mergeExtensions({
+          'futureNamespace': {'keep': true},
+        }),
+      );
+      final restored = ThemePackage.fromJson(
+        jsonDecode(jsonEncode(package.toJson())),
+      )!;
+      final resolved = restored.presentation(Brightness.light);
+
+      expect(resolved.navigation.iconSet, 'rounded');
+      expect(resolved.typography.resolvedFontFamily, 'Home Serif');
+      expect(resolved.covers.shape, 'oval');
+      expect(resolved.covers.overlay, isTrue);
+      expect(resolved.effects.resolvedMode, 'aurora');
+      expect(restored.extensions['futureNamespace'], {'keep': true});
+
+      final theme = AppTheme.createTheme(Brightness.light, package: restored);
+      expect(theme.textTheme.bodyMedium?.fontFamily, 'Home Serif');
+      expect(theme.primaryTextTheme.titleMedium?.fontFamily, 'Home Serif');
+      final eink = AppTheme.createTheme(
+        Brightness.light,
+        package: restored,
+        einkMode: true,
+      );
+      expect(eink.extension<ThemePresentation>(), isNull);
+      expect(eink.textTheme.bodyMedium?.fontFamily, isNot('Home Serif'));
+    },
+  );
+
+  testWidgets('theme backdrop renders gradients and respects reduced motion', (
+    tester,
+  ) async {
+    Future<void> pumpEffect(String mode, {required bool reduceMotion}) async {
+      final package = sample().copyWith(
+        extensions: {
+          'presentation': {
+            'effects': {'mode': mode, 'gradient': mode != 'none'},
+          },
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          theme: AppTheme.createTheme(Brightness.light, package: package),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(400, 800),
+              devicePixelRatio: 1,
+              disableAnimations: reduceMotion,
+            ),
+            child: const Scaffold(
+              body: ThemeBackdrop(child: SizedBox.expand()),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await pumpEffect('gradient', reduceMotion: false);
+    var layer = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('theme-effects-gradient')),
+    );
+    expect((layer.decoration as BoxDecoration).gradient, isA<LinearGradient>());
+
+    await pumpEffect('aurora', reduceMotion: false);
+    layer = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('theme-effects-gradient')),
+    );
+    final first =
+        (layer.decoration as BoxDecoration).gradient! as RadialGradient;
+    await tester.pump(const Duration(seconds: 4));
+    layer = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('theme-effects-gradient')),
+    );
+    final moving =
+        (layer.decoration as BoxDecoration).gradient! as RadialGradient;
+    expect(moving.center, isNot(first.center));
+
+    await pumpEffect('aurora', reduceMotion: true);
+    layer = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('theme-effects-gradient')),
+    );
+    final still =
+        (layer.decoration as BoxDecoration).gradient! as RadialGradient;
+    await tester.pump(const Duration(seconds: 4));
+    layer = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('theme-effects-gradient')),
+    );
+    final reduced =
+        (layer.decoration as BoxDecoration).gradient! as RadialGradient;
+    expect(reduced.center, still.center);
+    expect(tester.takeException(), isNull);
   });
 
   group('portable theme files', () {
@@ -163,7 +269,13 @@ void main() {
                 position: 'right',
                 opacity: .7,
               ).toJson(),
-              'typography': {'fontFamily': 'future-font', 'custom': true},
+              'navigation': {'iconSet': 'rounded'},
+              'typography': {
+                'fontFamily': 'Home Serif',
+                'futureFontOptions': ['a', 'b'],
+              },
+              'covers': {'shape': 'oval', 'overlay': true},
+              'effects': {'mode': 'aurora', 'gradient': true},
             },
           },
         );
@@ -181,10 +293,22 @@ void main() {
         expect(restored.extensions['future'], package.extensions['future']);
         final presentation = restored.extensions['presentation'] as Map;
         expect(presentation['futureEffect'], {'enabled': true});
+        expect(presentation['navigation'], {'iconSet': 'rounded'});
         expect(presentation['typography'], {
-          'fontFamily': 'future-font',
-          'custom': true,
+          'fontFamily': 'Home Serif',
+          'futureFontOptions': ['a', 'b'],
         });
+        expect(presentation['covers'], {'shape': 'oval', 'overlay': true});
+        expect(presentation['effects'], {'mode': 'aurora', 'gradient': true});
+        expect(
+          restored.presentation(Brightness.light).navigation.iconSet,
+          'rounded',
+        );
+        expect(restored.presentation(Brightness.light).covers.shape, 'oval');
+        expect(
+          restored.presentation(Brightness.light).effects.resolvedMode,
+          'aurora',
+        );
         final day = presentation['dayBackground'] as Map;
         final night = presentation['nightBackground'] as Map;
         expect(day['futureTint'], 'moss');
@@ -623,6 +747,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ThemeEditorPage), findsNothing);
     expect(store.selectedPackage!.name, '低对比度');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('editor saves navigation, font, cover and effect choices', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.load();
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(body: Text('主题库')),
+      ),
+    );
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ThemeEditorPage(store: store, baseStyle: AppThemeStyle.classic),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-navigation-icons')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('实心'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-interface-font')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const ValueKey('theme-interface-font')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('等宽字体').last);
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-cover-shape')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('方形'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('封面标题渐变遮罩'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('封面标题渐变遮罩'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-background-effect')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('渐变'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('theme-save')));
+    await tester.pumpAndSettle();
+    if (find.text('文字对比度偏低').evaluate().isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey('theme-contrast-continue')));
+      await tester.pumpAndSettle();
+    }
+
+    final saved = store.selectedPackage!;
+    final presentation = saved.presentation(Brightness.light);
+    expect(presentation.navigation.iconSet, 'filled');
+    expect(presentation.typography.fontFamily, 'monospace');
+    expect(presentation.covers.shape, 'square');
+    expect(presentation.covers.overlay, isTrue);
+    expect(presentation.effects.resolvedMode, 'gradient');
     expect(tester.takeException(), isNull);
   });
 }

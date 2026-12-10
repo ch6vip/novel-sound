@@ -115,6 +115,39 @@ void main() {
     },
   );
 
+  testWidgets('package navigation icon family reaches the real shell dock', (
+    tester,
+  ) async {
+    final package = _presentationPackage(
+      const ThemePresentation(
+        navigation: ThemeNavigationSpec(iconSet: 'rounded'),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light, package: package),
+        home: Scaffold(
+          body: const SizedBox.expand(),
+          bottomNavigationBar: ShellDock(
+            selectedIndex: 0,
+            onSelected: (_) {},
+            showDrama: true,
+            overVideo: false,
+            staticMaterial: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.home_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.movie_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.video_library_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.home_outlined), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'floating dock position and plate opacity change while rendered labels stay opaque',
     (tester) async {
@@ -189,6 +222,7 @@ void main() {
         const ThemePresentation(
           dayBackground: ThemeBackgroundSpec(blur: 6, dim: .4),
           dock: ThemeDockSpec(position: 'right', opacity: .6),
+          typography: ThemeTypographySpec(fontFamily: 'Home Serif'),
         ),
       );
       for (final eink in [false, true]) {
@@ -243,6 +277,7 @@ void main() {
             nested!.extension<ThemePresentation>()!.dock.position,
             'right',
           );
+          expect(nested!.textTheme.bodyMedium?.fontFamily, 'Home Serif');
           expect(nested!.extension<ThemeColors>()?.accent, package.dark.accent);
           final cardMaterial = tester.widget<Material>(
             find
