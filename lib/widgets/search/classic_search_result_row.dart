@@ -30,7 +30,9 @@ class ClassicSearchResultRow extends StatelessWidget {
           color: palette.surface,
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(
+              palette.custom != null ? HomePalette.panelRadiusOf(context) : 16,
+            ),
             side: BorderSide(
               color: palette.line,
               width: palette.eink ? 1 : 0.6,

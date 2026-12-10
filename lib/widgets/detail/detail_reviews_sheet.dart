@@ -21,7 +21,9 @@ Future<void> showDetailReviewsSheet(
   Future<BookCommentPage> Function(int offset)? loader,
 }) {
   final palette = HomePalette.of(context);
-  final topRadius = palette.isArchive && AppUiScope.isAvailable(context)
+  final topRadius = palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
       ? 8.0
       : palette.isMinimal
       ? 22.0

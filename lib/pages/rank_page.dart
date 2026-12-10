@@ -431,7 +431,9 @@ class _RankPageState extends State<RankPage> {
                         decoration: BoxDecoration(
                           color: palette.surface,
                           borderRadius: BorderRadius.circular(
-                            palette.isArchive
+                            palette.custom != null
+                                ? HomePalette.panelRadiusOf(context)
+                                : palette.isArchive
                                 ? 4
                                 : palette.isMinimal
                                 ? 16
@@ -481,7 +483,11 @@ class _RankPageState extends State<RankPage> {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: palette.surface,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(
+                      palette.custom != null
+                          ? HomePalette.panelRadiusOf(context)
+                          : 16,
+                    ),
                     border: Border.all(
                       color: palette.line,
                       width: palette.eink ? 1 : 0.6,

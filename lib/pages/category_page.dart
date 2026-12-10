@@ -452,11 +452,16 @@ class _SectionList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final sectionRadius = palette.custom != null
+        ? HomePalette.panelRadiusOf(context)
+        : palette.isArchive
+        ? 4.0
+        : 12.0;
     return Container(
       decoration: BoxDecoration(
         color: palette.canvas,
         borderRadius: BorderRadius.horizontal(
-          left: Radius.circular(palette.isArchive ? 4 : 12),
+          left: Radius.circular(sectionRadius),
         ),
       ),
       clipBehavior: Clip.antiAlias,

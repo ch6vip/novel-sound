@@ -50,7 +50,11 @@ class HomeSheetFrame extends StatelessWidget {
   final Key? scrollKey;
 
   static double effectiveRadius(BuildContext context, HomePalette palette) =>
-      palette.isArchive && AppUiScope.isAvailable(context) ? 8.0 : radius;
+      palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
+      ? 8.0
+      : radius;
 
   @override
   Widget build(BuildContext context) {

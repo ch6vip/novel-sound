@@ -12,6 +12,8 @@ class HomePalette {
   static const accentStrong = Color(0xFFC73D29);
   static Color accentOf(BuildContext context) =>
       HomePalette.of(context).accentFill;
+  static double panelRadiusOf(BuildContext context) =>
+      AppStyleTokens.of(context).panelRadius;
   static Color accentStrongOf(BuildContext context) => einkModeNotifier.value
       ? Colors.black
       : ThemeColors.of(context)?.accent ?? accentStrong;
