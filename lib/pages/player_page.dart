@@ -3,6 +3,7 @@ import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -172,16 +173,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _pipUpdateScheduled = false;
   ({int width, int height, bool auto, Rect? sourceRect})? _lastPipUpdate;
 
-  /// 悬浮窗播放中（#24）：应用切后台后画面搬进系统悬浮窗继续播。
-  /// 服务在 inactive（仍属前台过渡态）时启动，hidden 确认切后台后显示；
-  /// 回前台 / 页面销毁 / 打开听视频时停掉并恢复 Flutter 纹理。
-  int? _floatingOwner;
-  _FloatingAttempt? _pendingFloating;
-  bool get _floating => _floatingOwner != null;
-
-  /// 最近一次生命周期状态：悬浮窗启动是异步的，启动完成时要按当前
-  /// 状态收尾（已回前台就立刻停，已切后台就立即显示）。
-  AppLifecycleState _lastLifecycleState = AppLifecycleState.resumed;
   Completer<void>? _pagingSettled;
   int? _pendingCompletion;
   NativePlayer? _pendingAutoplay;
@@ -438,7 +429,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }),
       );
     }
-    unawaited(_stopFloating());
     _serviceRetryTimer?.cancel();
     _progressTimer?.cancel();
     _prefetchTimer?.cancel();
@@ -473,33 +463,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         'nativeTimestampMs': DateTime.now().millisecondsSinceEpoch,
       }),
     );
-    _lastLifecycleState = state;
     _loadTrace?.setAppActive(playbackAppIsActive(state));
     _syncWatchClock();
     if (playbackAppIsActive(state)) {
-      unawaited(_stopFloating());
       _resumePendingAutoplay();
     } else {
       unawaited(_persistProgress());
-      // 真正退到后台（不是悬浮窗）就不再占着第二个解码器。
-      if (!_floating) _dropWarm();
-      if (state == AppLifecycleState.inactive) {
-        // 悬浮窗在仍属前台的过渡态启动服务（后台启动前台服务会被系统拒绝），
-        // 等 hidden 确认切后台后再显示悬浮窗；只是下拉通知栏时 resumed 会
-        // 跟着来，服务随即停掉，悬浮窗全程不出现。
-        if (_canFloat()) unawaited(_startFloating());
-      } else if (state == AppLifecycleState.hidden ||
-          state == AppLifecycleState.paused) {
-        if (_floatingOwner case final int owner) {
-          unawaited(NativePlayer.showFloating(owner));
-        }
-      }
+      _dropWarm();
     }
-    if (state == AppLifecycleState.detached) unawaited(_stopFloating());
     _updatePrefetch();
   }
-
-  String _episodeTitle() => widget.eps.isEmpty ? '' : widget.eps[_index].title;
 
   void _onPagingChanged(bool paging) {
     if (_paging == paging) return;
@@ -565,14 +538,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     if (player == null ||
         !_current(generation, player) ||
-        (!_appActive && !_floating) ||
+        !_appActive ||
         _paging) {
       return;
     }
     _pendingAutoplay = null;
     _loadTrace?.playRequested();
     await player.play();
-    if (_current(generation, player) && !_appActive && !_floating) {
+    if (_current(generation, player) && !_appActive) {
       // The lifecycle can change while the platform acknowledges play.
       _pendingAutoplay = player;
       await player.pause();
@@ -662,7 +635,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _decoderRecoveryTimer?.cancel();
       _decoderRecovery = null;
     }
-    unawaited(_retirePendingFloating());
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
     _autoCacheTimer = null;
@@ -1017,7 +989,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (recovery != null) _watchDecoderRecovery(player, generation);
     _onFirstFrame(player, generation);
     _pendingAutoplay = autoplay ? player : null;
-    if (_floating) await _swapFloatingPlayer(player);
     if (!_current(generation, player)) return;
     await _tryAutoplay(generation);
     if (!_current(generation, player)) return;
@@ -1091,10 +1062,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _watchTime.stop();
     unawaited(_persistProgress());
     unawaited(_teardownPlayer());
-    // 悬浮窗里播失败：通知状态改成暂停，用户可用悬浮窗 / 通知的关闭收起。
-    if (_floatingOwner case final int owner) {
-      unawaited(NativePlayer.updateFloating(owner: owner, playing: false));
-    }
     setState(() {
       _error = issue;
       _failureReport = failureReport;
@@ -1219,17 +1186,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (_playing != playing) setState(() => _playing = playing);
         _syncWatchClock();
         _updatePrefetch();
-        // 悬浮窗通知里的播放状态跟着变（系统按最后同步的位置 + 倍速外推）。
-        if (_floatingOwner case final int owner) {
-          unawaited(
-            NativePlayer.updateFloating(
-              owner: owner,
-              playing: playing,
-              positionMs: player.position.inMilliseconds,
-              durationMs: player.duration.inMilliseconds,
-            ),
-          );
-        }
       }),
       player.completedStream.listen((completed) {
         if (!_current(generation, player) || _activeIndex != _index) {
