@@ -150,7 +150,9 @@ jobs:
           name: fqapp-ios-simulator-app
           path: build/ios/iphonesimulator/Runner.app
       - name: Install and launch the actual App in an existing iOS simulator
-        timeout-minutes: 8
+        # The simulator can spend several minutes in cold boot/install/startup
+        # on a busy macos-15 runner before Flutter emits the health handshake.
+        timeout-minutes: 10
         run: |
           set -o pipefail
           mkdir -p build/validation/ios

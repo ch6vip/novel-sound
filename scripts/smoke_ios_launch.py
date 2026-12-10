@@ -10,6 +10,10 @@ import time
 
 
 started_at = time.monotonic()
+# One attempt hit the 180-second handshake deadline; the same App artifact
+# passed on rerun. Allow more startup headroom while keeping the health checks
+# and a bounded failure, without treating the timeout as proof of its cause.
+startup_timeout = 300
 
 
 def run(label, *args):
@@ -52,7 +56,7 @@ with log.open("w", encoding="utf-8") as output:
         stdout=output, stderr=subprocess.STDOUT,
     )
     try:
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + startup_timeout
         result = None
         while time.monotonic() < deadline:
             if process.poll() is not None:
