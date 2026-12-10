@@ -301,6 +301,9 @@ Future<void> _tapSide(WidgetTester tester, int direction) async {
   await tester.tapAt(
     Offset(rect.left + rect.width * (direction > 0 ? .9 : .1), rect.center.dy),
   );
+  // Listening enables double-tap seeking. Wait for the single-tap deadline
+  // explicitly instead of relying on unrelated player animation frames.
+  await tester.pump(const Duration(milliseconds: 350));
   await pumpReaderAndSettle(tester);
 }
 

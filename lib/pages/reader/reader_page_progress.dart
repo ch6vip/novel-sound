@@ -44,6 +44,27 @@ extension _ReaderPageProgress on _ReaderPageState {
         _layoutBubblesVisible == bubblesVisible &&
         _layoutSceneRevision == _readerSceneRevision &&
         _layoutDisplayRevision == _aiRevision;
+    final previous = _chapterLayout;
+    double? heightChangeRemainder;
+    if (!_paged &&
+        !_needsRestore &&
+        previous != null &&
+        previous.spec != spec &&
+        previous.spec.hasSameLayoutExceptHeight(spec) &&
+        _layoutIdeasRevision == _ideasRevision &&
+        _layoutUnderlineRevision == _underlineRevision &&
+        _layoutBubblesVisible == bubblesVisible &&
+        _layoutSceneRevision == _readerSceneRevision &&
+        _layoutDisplayRevision == _aiRevision) {
+      final joinedPosition = _joinedKey.currentState?.position;
+      final scroll = _joined
+          ? (joinedPosition?.index == _index ? joinedPosition?.scroll : null)
+          : (_scrollController.hasClients ? _scrollController.offset : null);
+      if (scroll != null) {
+        heightChangeRemainder =
+            scroll - previous.scrollForTextOffset(_textOffset);
+      }
+    }
     final layoutChapter = _chapter;
     final layoutIdeas = _ideas;
     var layout = reusable
@@ -103,7 +124,7 @@ extension _ReaderPageProgress on _ReaderPageState {
             textOffset: _textOffset,
             scroll:
                 layout.scrollForTextOffset(_textOffset) +
-                _joinedScrollRemainder(spec),
+                (heightChangeRemainder ?? _joinedScrollRemainder(spec)),
           );
     // 阅读页可能在起播之后才打开：会话的结构性通知早于这份排版到达，若只等
     // 下一次通知，高亮（以及「高亮在屏」这条判据）会晚一拍。排版一就位就
