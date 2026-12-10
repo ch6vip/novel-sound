@@ -187,16 +187,6 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     return taskId(itemId, toneId);
   }
 
-  void clearFinished() {
-    _tasks.removeWhere(
-      (key, task) =>
-          !_runs.containsKey(key) &&
-          (task.snapshot.status == AudioDownloadStatus.completed ||
-              task.snapshot.status == AudioDownloadStatus.failed),
-    );
-    _publish();
-  }
-
   void pause(String itemId, {String toneId = ''}) =>
       _pauseTask(_tasks[_keyOf(itemId, toneId)]);
 

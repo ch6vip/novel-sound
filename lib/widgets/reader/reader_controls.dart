@@ -201,7 +201,7 @@ class ReaderControls extends StatelessWidget {
                           key: const ValueKey('reader-liquid-dock'),
                           radius: 24,
                           thickness: 16,
-                          tintColor: preset.paletteOf(context).panelColor,
+                          tintColor: preset.panelColor,
                           padding: const EdgeInsets.symmetric(
                             horizontal: DockLayout.horizontalInset,
                           ),
@@ -347,24 +347,5 @@ class _DockAction extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
-
-class ReaderCacheButton extends StatelessWidget {
-  const ReaderCacheButton({
-    super.key,
-    required this.preset,
-    required this.onTap,
-  });
-  final ReaderThemePreset preset;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => GlassIconButton(
-    key: const ValueKey('reader-cache'),
-    icon: CupertinoIcons.tray_arrow_down,
-    label: '缓存',
-    color: preset.paletteOf(context).textColor,
-    onPressed: onTap,
   );
 }
