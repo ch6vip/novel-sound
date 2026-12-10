@@ -540,12 +540,9 @@ extension _PlayerPageOverlays on _PlayerPageState {
   Future<void> _openListenMode() => _withPlayerOverlay(_pushListenMode);
 
   Future<void> _pushListenMode() async {
-    final stopped = _stopFloating();
     final player = _player;
     final wasPlaying = _playing;
     if (player != null) await player.pause();
-    // 听视频接手播放：先收起悬浮窗，避免两个播放面同时占着播放器。
-    await stopped;
     if (!mounted) return;
     final result = await Navigator.of(context).push<(int, Duration)>(
       MaterialPageRoute<(int, Duration)>(
