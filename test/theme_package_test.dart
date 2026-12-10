@@ -121,6 +121,10 @@ void main() {
         PlatformChannels.invoke = (channel, method, arguments) async {
           calls.add('$channel/$method');
           if (channel == 'fqapp/reader' && method == 'pickImage') {
+            expect(
+              (arguments as Map)['maxBytes'],
+              ThemePackageFiles.maxImageBytes,
+            );
             return {'path': source.path, 'name': '原始.png'};
           }
           if (channel == 'fqapp/library_backup' && method == 'saveBackup') {
@@ -130,6 +134,10 @@ void main() {
             return true;
           }
           if (channel == 'fqapp/library_backup' && method == 'openBackup') {
+            expect(
+              (arguments as Map)['maxBytes'],
+              ThemePackageFiles.maxPackageBytes,
+            );
             return exported;
           }
           fail('Unexpected channel: $channel/$method');

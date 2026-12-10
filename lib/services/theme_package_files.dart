@@ -33,6 +33,7 @@ class ThemePackageFiles {
   ) async {
     final selected = await _reader.invokeMapMethod<String, dynamic>(
       'pickImage',
+      {'maxBytes': maxImageBytes},
     );
     if (selected == null) return null;
     final raw = selected['bytes'];
@@ -68,7 +69,9 @@ class ThemePackageFiles {
   }
 
   Future<ThemePackage?> importPackage() async {
-    final bytes = await _files.invokeMethod<Uint8List>('openBackup');
+    final bytes = await _files.invokeMethod<Uint8List>('openBackup', {
+      'maxBytes': maxPackageBytes,
+    });
     return bytes == null ? null : decodePackage(bytes);
   }
 

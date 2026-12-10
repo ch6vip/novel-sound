@@ -71,6 +71,21 @@ extension _ReaderPagePreferences on _ReaderPageState {
       : ThemeColors.of(context)?.background ??
             _displayPreferences.effectiveBackgroundColor;
 
+  /// The full reader background owns the image; foreground surfaces must let
+  /// it show through. Keep the opaque palette color for chrome and page backs.
+  Color get _contentBackgroundColor {
+    final theme = Theme.of(context);
+    final image = theme
+        .extension<ThemePresentation>()
+        ?.background(theme.brightness)
+        .path;
+    return !_effectivePreset.isEink &&
+            ThemeColors.of(context) != null &&
+            image != null
+        ? Colors.transparent
+        : _effectiveBackgroundColor;
+  }
+
   /// 排版用的偏好：墨水屏模式下把预设换成 eink，正文/标题才是 #000000。
   ///
   /// 页面背景早就走 [_effectivePreset]，但 [ReaderLayoutSpec] 的正文、标题

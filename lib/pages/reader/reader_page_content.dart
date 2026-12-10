@@ -166,7 +166,7 @@ extension _ReaderPageContent on _ReaderPageState {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        ColoredBox(color: _effectiveBackgroundColor),
+                        ColoredBox(color: _contentBackgroundColor),
                         _paged
                             ? ReaderPagedView(
                                 key: _pagedKey,

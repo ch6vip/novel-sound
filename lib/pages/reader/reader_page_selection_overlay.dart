@@ -257,7 +257,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     final endBucket = _chapterEndParagraph();
     final commentCount = _ideas.total;
     return ColoredBox(
-      color: _effectiveBackgroundColor,
+      color: _contentBackgroundColor,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,

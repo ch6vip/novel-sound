@@ -5,12 +5,8 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _buildReadingBackground(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
-      ColoredBox(
-        color: _displayPreferences.useCustomImage
-            ? _effectivePreset.backgroundColor
-            : _effectiveBackgroundColor,
-      ),
-      if (!einkModeNotifier.value)
+      ColoredBox(color: _contentBackgroundColor),
+      if (!_effectivePreset.isEink)
         const ThemeBackdrop(child: SizedBox.expand()),
       if ((_displayPreferences.activeBackgroundType > 0 ||
               _displayPreferences.useCustomImage) &&
@@ -712,7 +708,7 @@ extension _ReaderPageBuild on _ReaderPageState {
                               child: SizedBox.expand(
                                 key: _viewportKey,
                                 child: ColoredBox(
-                                  color: _effectiveBackgroundColor,
+                                  color: _contentBackgroundColor,
                                   child: AnimatedBuilder(
                                     animation: _scrollController,
                                     child: ReaderIllustrationBookScope(
@@ -734,8 +730,10 @@ extension _ReaderPageBuild on _ReaderPageState {
                                           paged: _paged,
                                           preset: preset,
                                           backgroundColor:
-                                              _displayPreferences.useCustomImage
-                                              ? _effectiveBackgroundColor
+                                              _displayPreferences
+                                                      .useCustomImage ||
+                                                  _contentBackgroundColor.a == 0
+                                              ? _contentBackgroundColor
                                               : null,
                                           showSavedRibbon: !_paged,
                                           ribbonTextInset:

@@ -69,6 +69,86 @@ void main() {
     },
   );
 
+  testWidgets('package image is painted behind scroll and paged text', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 560));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final path = File(
+      'test/fixtures/reader_custom_background.png',
+    ).absolute.path;
+    const colors = ThemeColors(
+      accent: Colors.blue,
+      background: Colors.white,
+      card: Colors.white,
+      text: Colors.black,
+      muted: Color(0xff555555),
+    );
+    final package = ThemePackage(
+      id: 'reader.image',
+      name: '背景图片',
+      baseStyle: AppThemeStyle.classic,
+      light: colors,
+      dark: colors,
+      radius: 12,
+      extensions: {
+        'presentation': {
+          'dayBackground': {'path': path, 'dim': 0},
+        },
+      },
+    );
+    for (final mode in ReaderPageMode.values) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await const ReaderPreferences().copyWith(pageMode: mode).save();
+      await prepareReaderPortTestConfiguration(tester);
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: const ValueKey('package-image-capture'),
+            child: _readerApp(
+              theme: AppTheme.createTheme(Brightness.light, package: package),
+              chapterLoader: _longChapterLoader,
+            ),
+          ),
+        );
+        final clock = Stopwatch()..start();
+        while (find.textContaining('第 1 段').evaluate().isEmpty) {
+          if (clock.elapsed > const Duration(seconds: 10)) {
+            throw TimeoutException('Package image reader did not load: $mode');
+          }
+          await Future<void>.delayed(Duration.zero);
+          await tester.pump();
+        }
+        await precacheImage(
+          ResizeImage(FileImage(File(path)), width: 1440),
+          tester.element(find.byType(ReaderPage)),
+        );
+      });
+      await tester.pump(const Duration(milliseconds: 100));
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const ValueKey('package-image-capture')),
+      );
+      final pixel = (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          final offset = ((image.height ~/ 2) * image.width + 5) * 4;
+          return List.generate(4, (i) => data.getUint8(offset + i));
+        } finally {
+          image.dispose();
+        }
+      }))!;
+      expect(pixel[1] - pixel[0], greaterThan(35), reason: '$mode: $pixel');
+      expect(pixel[2] - pixel[0], greaterThan(45), reason: '$mode: $pixel');
+      expect(pixel[3], 255);
+      final dynamic state = tester.state(find.byType(ReaderPage));
+      expect(state.debugPreferences.useCustomImage, isFalse);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('a long chapter error can be scrolled to retry', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 560));
     addTearDown(() => tester.binding.setSurfaceSize(null));

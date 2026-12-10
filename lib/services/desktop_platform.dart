@@ -1410,10 +1410,21 @@ class DesktopPlatform with WindowListener {
           ],
         );
         if (selected == null) return null;
-        if (await selected.length() > 128 * 1024 * 1024) {
+        final requestedLimit = args['maxBytes'];
+        final limit = requestedLimit is int
+            ? requestedLimit.clamp(1, 128 * 1024 * 1024)
+            : 128 * 1024 * 1024;
+        if (await selected.length() > limit) {
           throw PlatformException(code: 'file_size', message: '备份文件过大');
         }
-        return selected.readAsBytes();
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in selected.openRead()) {
+          if (bytes.length + chunk.length > limit) {
+            throw PlatformException(code: 'file_size', message: '备份文件过大');
+          }
+          bytes.add(chunk);
+        }
+        return bytes.takeBytes();
       case 'storeFanqieCapture':
         final root = await _captureDirectory();
         final temp = File('${root.path}/latest.tmp');
