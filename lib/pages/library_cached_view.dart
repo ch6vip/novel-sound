@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/cached_library.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/library_store.dart';
+import '../services/reader_chapter_order.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/shelf/shelf_empty.dart';
@@ -177,6 +178,18 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         );
         if (!opened) _message('缓存章节无法打开，请从目录选择已缓存章节');
       } else {
+        var audioStartIndex = entry.firstCachedIndex;
+        if (item.kind == 'audio') {
+          await ReaderChapterOrder.instance.load();
+          if (!mounted) return;
+          final orderedIndex = ReaderChapterOrder.instance
+              .firstMatchingSourceIndex(
+                item.id,
+                entry.chapters,
+                (chapter) => entry.cachedIds.contains(chapter.itemId),
+              );
+          if (orderedIndex >= 0) audioStartIndex = orderedIndex;
+        }
         await Navigator.push<void>(
           context,
           MaterialPageRoute(
@@ -186,7 +199,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                     title: item.title,
                     cover: item.cover,
                     chapters: entry.chapters,
-                    startIndex: entry.firstCachedIndex,
+                    startIndex: audioStartIndex,
                     initialToneId: entry.toneId,
                     resumeSession: false,
                     historyStore: widget.readerStore,

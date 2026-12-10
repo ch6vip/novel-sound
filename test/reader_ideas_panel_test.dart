@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/models/chapter_ideas.dart';
+import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_panel.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
@@ -19,7 +20,6 @@ ChapterIdeas _ideas({int count = 12}) => ChapterIdeas(
 
 Future<void> _pumpSheet(
   WidgetTester tester, {
-  String? Function(int paraIndex)? quoteOf,
   Future<BookCommentPage> Function(ParagraphIdeas, String?)? load,
 }) async {
   await tester.pumpWidget(
@@ -28,7 +28,6 @@ Future<void> _pumpSheet(
         body: ReaderIdeasSheet(
           ideas: _ideas(),
           preset: ReaderThemePreset.light,
-          quoteOf: quoteOf,
           loadComments:
               load ??
               (_, _) async => const BookCommentPage(
@@ -49,23 +48,78 @@ double _panelHeight(WidgetTester tester) =>
     tester.getSize(find.byKey(const Key('panel-body'))).height;
 
 void main() {
-  group('段评面板的原文引用', () {
-    testWidgets('prints the paragraph the comments belong to', (tester) async {
-      await _pumpSheet(tester, quoteOf: (paraIndex) => '第 $paraIndex 段的原文');
-
-      expect(find.byKey(const Key('reader-ideas-quote')), findsOneWidget);
-      expect(find.text('第 0 段的原文'), findsOneWidget);
-    });
-
-    testWidgets('hides the block when the caller cannot resolve the text', (
+  testWidgets('作者赞过的评论显示小标', (tester) async {
+    await _pumpSheet(
       tester,
-    ) async {
-      // Plain-text sources carry no paragraph ids, so the reader cannot line
-      // the block up with the comment's para_index and must not guess.
-      await _pumpSheet(tester, quoteOf: (_) => null);
+      load: (_, _) async => const BookCommentPage(
+        comments: [BookComment(id: 'a1', text: '第一段的段评', authorLiked: true)],
+      ),
+    );
+    expect(find.text('作者赞过'), findsOneWidget);
+  });
 
-      expect(find.byKey(const Key('reader-ideas-quote')), findsNothing);
-    });
+  testWidgets('大字号下时间行不裁切、更多按钮保留点按高度、回复正文跟随缩放', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 800),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: Scaffold(
+            body: ReaderIdeasSheet(
+              ideas: _ideas(),
+              preset: ReaderThemePreset.light,
+              loadComments: (_, _) async => BookCommentPage(
+                comments: [
+                  BookComment(
+                    id: 'a1',
+                    userName: '书友甲',
+                    text: '第一段的段评',
+                    createdAt: DateTime(2026, 12, 8),
+                    replyCount: 1,
+                    authorLiked: true,
+                  ),
+                ],
+              ),
+              replyLoader: (_) async => CommentReplyPage(
+                replies: [
+                  CommentReply(
+                    id: 'r1',
+                    userName: '书友乙',
+                    text: '这是一条楼中楼回复',
+                    createdAt: DateTime(2026, 12, 8, 0, 5),
+                  ),
+                ],
+                totalCount: 1,
+                hasMore: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final moreSize = tester.getSize(
+      find.byKey(const ValueKey('reader_ideas_more_a1')),
+    );
+    expect(moreSize.height, greaterThanOrEqualTo(32));
+
+    await tester.tap(find.textContaining('展开 1 条回复'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final replyRich = tester.widget<RichText>(
+      find.descendant(
+        of: find.byKey(const ValueKey('reader_reply_list_a1')),
+        matching: find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText().contains('这是一条楼中楼回复'),
+        ),
+      ),
+    );
+    expect(replyRich.textScaler, const TextScaler.linear(2.0));
   });
 
   group('段评面板高度', () {
