@@ -44,3 +44,30 @@ spot checks after the #633 page-shell changes were incorporated into #657.
   restart.
 - `phase3-secondary-page.png` is an additional secondary-page spot check on
   the phase 3 APK after opening the category/discovery surface.
+
+## Final regression — `ffe059ff`
+
+These follow-up captures use the arm64 profile APK built from `ffe059ff`
+(`627312F54B282BA3749A27E9A02004C1CEA967C24057489E36B20B3DCE74393C`). They
+were taken on the independent MuMu `QA-PR503` instance (Android 12,
+540 × 1200 at 180 dpi) so the shared `Reader-Panels-20261209` instance could
+remain available to another workspace.
+
+- `phase3-final-ffe-build-id.png` shows the installed build revision.
+- `phase3-final-ffe-editor-effects.png` shows the dynamic scene selected, then
+  solid navigation icons and the cover title gradient toggled while the editor
+  remained responsive.
+- `phase3-final-ffe-dynamic-settings.png` and
+  `phase3-final-ffe-dynamic-shelf.png` show the animated backdrop and floating
+  dock applied on secondary settings and bookshelf surfaces.
+- `phase3-final-ffe-home-restart.png` and
+  `phase3-final-ffe-restart-library.png` record app-process restart and the
+  selected custom package still present afterward.
+- `phase3-final-ffe-low-contrast-warning.png` shows the 4.35:1 warning; saving
+  remains available. The custom package was then exported through Android's
+  save picker, imported through its open picker, and deleted. The selected
+  deletion returned to the inherited bookroom theme, and deleting the remaining
+  package left the built-in library intact; see
+  `phase3-final-ffe-export-picker.png`, `phase3-final-ffe-imported.png`,
+  `phase3-final-ffe-selected-delete-fallback.png`, and
+  `phase3-final-ffe-empty-library.png`.
