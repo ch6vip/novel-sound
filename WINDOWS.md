@@ -13,9 +13,10 @@ Windows 10/11 x64：解压完整目录后运行 `fqapp.exe`，不要单独移动
 Windows 版暂不支持系统朗读，请使用智能朗读。原有系统朗读偏好会自动改为智能朗读；
 本地书没有智能朗读资源，暂不支持听书。Windows 构建不注册或打包 flutter_tts 原生插件（#581）。
 
-播放器：空格播放/暂停，左右键快退/快进 10 秒，上下键音量，F 全屏，Esc 退出全屏。
+播放器：空格播放/暂停，左右键快退/快进 10 秒，上下键音量，C 清屏观看，M 迷你窗（置顶小窗，支持拖边调整尺寸并记忆位置），F 全屏，Esc 逐级退出全屏 / 清屏 / 迷你窗。
 推荐流 Page Up/Page Down 切换上一条/下一条。竖片完整显示，两侧留边。
-阅读器使用滚轮、方向键或 Page Up/Page Down，宽窗口提供可搜索的侧边目录（`Ctrl + B` 折叠/展开，`F11` 全屏）。
+阅读器使用滚轮、空格 / `Shift + 空格`、方向键或 Page Up/Page Down 翻页；宽窗口提供可搜索的侧边目录（`Ctrl + B` 折叠/展开，`Ctrl + M` 迷你窗阅读，`F11` 全屏）。
+主窗口会自动记忆上次的大小、位置与最大化状态并在重启后恢复；迷你窗的尺寸与位置独立记忆，不覆盖常规窗口状态。
 
 部分小说正文插图和评论配图使用 HEIC（HEVC 编码的 HEIF）。Windows 版使用系统的图像解码组件显示这类图片。
 如果应用提示系统缺少 HEIF 或 HEVC 解码支持，可在 Microsoft Store 检查「HEIF 图像扩展」和
@@ -35,6 +36,11 @@ Windows CMake 直接使用 `prebuilt/core/` 的 Windows x64 成品并按 `fqapi_
 构建脚本对中文工作区使用临时英文目录联接，不移动源码。
 Flutter 插件需要开发者模式或符号链接权限；本机 `.tools/flutter` 已使用仅限该工具副本的目录联接兼容处理。
 普通构建和 Windows CI 使用官方 Flutter SDK，不要求修改 SDK。
+Windows CMake 配置会执行 `scripts/prepare_windows_plugins.ps1`，把固定版本的
+`media_kit_libs_windows_video 1.0.11` 和 `smtc_windows 1.1.0` 复制到当前构建目录的
+`fqapp_plugins/` 后修复 CMake 命令及 cargokit 的隐藏目录解析；共享 Pub 缓存保持原样。
+这同时适用于直接运行 `flutter build windows` 和 CI。脚本校验版本及待改文件内容，
+依赖升级或内容变化会停止配置并要求重新审查补丁；路径解析失败也会停止构建。
 若复现 Flutter 3.44.6 在路由/提示层切换时的 Windows 无障碍树崩溃，
 可对专用 SDK 显式使用 `-ApplySemanticsBackport`，或单独运行
 `scripts/prepare_flutter_windows.ps1`；出处和回归用例见 `scripts/patches/README.md`。

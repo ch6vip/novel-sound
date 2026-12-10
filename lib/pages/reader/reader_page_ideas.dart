@@ -15,7 +15,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     try {
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (!mounted || generation != _loadGeneration) return;
-      if (chapter.itemId != widget.chapters[_index].itemId) return;
+      if (chapter.itemId != _chapters[_index].itemId) return;
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
       final previous = _ideasCache[cacheKey];
       _ideasCache[cacheKey] = (version: chapter.version, ideas: ideas);
@@ -61,6 +61,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       variant: variant,
     ),
     preset: _effectivePreset,
+    textColor: _displayPreferences.effectiveTextColor,
     onTap: () => unawaited(
       _showIdeas(
         focusParaIndex: paraIndex,
@@ -85,22 +86,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
     final viewport = MediaQuery.sizeOf(context).height;
     if (viewport <= 0) return fallback;
     return (1 - (rect.bottom + 8) / viewport).clamp(0.45, 0.94);
-  }
-
-  /// Text of the paragraph the 段评 panel is quoting.
-  ///
-  /// The official panel prints `ParagraphComment.para_src_content` — the
-  /// upstream echoes the paragraph back with every comment so the panel never
-  /// re-reads the chapter. The reader already holds exactly that text as a
-  /// [ChapterParagraph] block, so it is looked up here instead of being shipped
-  /// twice over the wire.
-  String? _paragraphQuoteText(int paraIndex) {
-    for (final block in _chapterContent.blocks) {
-      if (block is ChapterParagraph && block.paraIndex == paraIndex) {
-        return block.text;
-      }
-    }
-    return null;
   }
 
   /// Whether [paraIndex] carries any ideas at all.
@@ -129,7 +114,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // entry keeps the screenshot-matched resting height.
     final initialFactor = _ideasPanelFactor(anchor);
     _setControlsVisible(false);
-    final chapter = sourceChapter ?? widget.chapters[_index];
+    final chapter = sourceChapter ?? _chapters[_index];
     final replyLoader = _ideasReplyLoader(
       chapter,
       paraIndex: focusParaIndex,
@@ -177,7 +162,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
               preset: _effectivePreset,
               // Each bubble opens only that paragraph's comments.
               initialParaIndex: focusParaIndex,
-              quoteOf: _paragraphQuoteText,
               loadComments: (paragraph, cursor) async {
                 final resolver = widget.commentResolver;
                 if (resolver != null) {

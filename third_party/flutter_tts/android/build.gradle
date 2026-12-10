@@ -1,20 +1,7 @@
 def args = ["-Xlint:deprecation"]
 
-group 'com.eyedeadevelopment.fluttertts'
-version '1.0-SNAPSHOT'
-
-buildscript {
-    ext.kotlin_version = '2.2.20'
-    repositories {
-        google()
-        mavenCentral()
-    }
-
-    dependencies {
-        classpath 'com.android.tools.build:gradle:8.13.0'
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
-    }
-}
+group = 'com.eyedeadevelopment.fluttertts'
+version = '1.0-SNAPSHOT'
 
 rootProject.allprojects {
     repositories {
@@ -28,20 +15,17 @@ project.getTasks().withType(JavaCompile).configureEach {
 }
 
 apply plugin: 'com.android.library'
-apply plugin: 'kotlin-android'
 
 android {
-    compileSdk 36
-    if (project.android.hasProperty("namespace")) {
-        namespace 'com.eyedeadevelopment.fluttertts'
-    }
+    compileSdk = 36
+    namespace = 'com.eyedeadevelopment.fluttertts'
 
     defaultConfig {
-        minSdkVersion 24
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    lintOptions {
+    lint {
         disable 'InvalidPackage'
         disable 'GradleDependency'
     }
@@ -50,13 +34,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11
-    }
 }
-dependencies {
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
+    }
 }
 repositories {
     mavenCentral()

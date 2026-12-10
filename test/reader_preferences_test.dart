@@ -67,7 +67,7 @@ void main() {
       paragraphSpacing: 18,
       horizontalPadding: 28,
       themePreset: ReaderThemePreset.eyeCare,
-      letterSpacing: 0.8,
+      letterSpacing: 0.08,
       verticalPadding: 30,
       titleSize: 28,
       titleAlignment: ReaderTitleAlignment.center,
@@ -92,7 +92,7 @@ void main() {
     expect(restored.paragraphSpacing, 18);
     expect(restored.horizontalPadding, 28);
     expect(restored.themePreset, ReaderThemePreset.eyeCare);
-    expect(restored.letterSpacing, 0.8);
+    expect(restored.letterSpacing, 0.08);
     expect(restored.verticalPadding, 30);
     expect(restored.titleSize, 28);
     expect(restored.titleAlignment, ReaderTitleAlignment.center);
@@ -168,15 +168,16 @@ void main() {
 
     final restored = await ReaderPreferences.load();
 
-    expect(restored.fontSize, 44);
+    expect(restored.fontSize, 50);
     expect(restored.fontWeight, 500);
-    expect(restored.lineHeight, 1.2);
+    expect(restored.lineHeight, 0.5);
     expect(restored.paragraphSpacing, 0);
-    expect(restored.horizontalPadding, 48);
+    expect(restored.horizontalPadding, 100);
     expect(restored.themePreset, ReaderThemePreset.light);
-    expect(restored.letterSpacing, 3);
+    // Legacy letter spacing is stored in px and migrates to em.
+    expect(restored.letterSpacing, 8 / 50);
     expect(restored.verticalPadding, 0);
-    expect(restored.titleSize, 48);
+    expect(restored.titleSize, 70);
     expect(restored.titleAlignment, ReaderTitleAlignment.start);
     expect(restored.showReadingInfo, isTrue);
     expect(restored.followSystemBrightness, isTrue);
@@ -189,31 +190,27 @@ void main() {
     expect(restored.showParagraphBubbles, isTrue);
   });
 
-  // #456：字号走官方档位表（rm4.e），存盘值必须落在表里，并默认 24。
-  test('font size follows the official ladder', () async {
-    // 官方 rm4.c 的缺省档。
-    expect(const ReaderPreferences().fontSize, 24);
-    expect((await ReaderPreferences.load()).fontSize, 24);
+  test('font size uses the imported range and unit steps', () async {
+    expect(const ReaderPreferences().fontSize, 18);
+    expect((await ReaderPreferences.load()).fontSize, 18);
 
-    // 档位表首尾就是官方 13/44。
-    expect(ReaderPreferences.minFontSize, 13);
-    expect(ReaderPreferences.maxFontSize, 44);
+    expect(ReaderPreferences.minFontSize, 5);
+    expect(ReaderPreferences.maxFontSize, 50);
 
-    // 官方 rm4.c.z()：不在表内向上对齐，超上限落回 44。
-    expect(ReaderPreferences.snapFontSize(14), 15);
-    expect(ReaderPreferences.snapFontSize(30), 32);
-    expect(ReaderPreferences.snapFontSize(31), 32);
-    expect(ReaderPreferences.snapFontSize(33), 36);
-    expect(ReaderPreferences.snapFontSize(45), 44);
-    expect(ReaderPreferences.snapFontSize(99), 44);
-    expect(ReaderPreferences.snapFontSize(12), 13);
-    expect(ReaderPreferences.snapFontSize(double.nan), 24);
+    expect(ReaderPreferences.snapFontSize(14), 14);
+    expect(ReaderPreferences.snapFontSize(30), 30);
+    expect(ReaderPreferences.snapFontSize(31), 31);
+    expect(ReaderPreferences.snapFontSize(33), 33);
+    expect(ReaderPreferences.snapFontSize(45), 45);
+    expect(ReaderPreferences.snapFontSize(99), 50);
+    expect(ReaderPreferences.snapFontSize(4), 5);
+    expect(ReaderPreferences.snapFontSize(double.nan), 18);
 
-    // 表内的值原样存回（包括新的 44 上限）。
-    await const ReaderPreferences(fontSize: 44, titleSize: 48).save();
+    // The absolute title size is limited to body size plus 20.
+    await const ReaderPreferences(fontSize: 50, titleSize: 70).save();
     final restored = await ReaderPreferences.load();
-    expect(restored.fontSize, 44);
-    expect(restored.titleSize, 48);
+    expect(restored.fontSize, 50);
+    expect(restored.titleSize, 70);
   });
 
   test('column mode resolves single vs two-column spread by viewport', () {
@@ -236,10 +233,11 @@ void main() {
         'reader_theme_preset': 42,
       });
       final restored = await ReaderPreferences.load();
-      expect(restored.fontSize, 24);
+      expect(restored.fontSize, 18);
       expect(restored.fontWeight, 400);
       expect(restored.lineHeight, 1.8);
-      expect(restored.paragraphSpacing, 12);
+      // Legacy px spacing is preserved as a glyph-height ratio.
+      expect(restored.paragraphSpacing, closeTo(12 * 10 / 18, .001));
       expect(restored.horizontalPadding, 20);
       expect(restored.themePreset, ReaderThemePreset.light);
     },
@@ -252,9 +250,9 @@ void main() {
       paragraphSpacing: double.negativeInfinity,
       horizontalPadding: double.nan,
     ).normalized();
-    expect(value.fontSize, 24);
-    expect(value.lineHeight, 1.8);
-    expect(value.paragraphSpacing, 12);
+    expect(value.fontSize, 18);
+    expect(value.lineHeight, 1.2);
+    expect(value.paragraphSpacing, 2);
     expect(value.horizontalPadding, 20);
   });
 

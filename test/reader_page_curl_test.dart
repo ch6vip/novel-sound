@@ -471,7 +471,12 @@ ReaderChapterLayout _twoPageLayout() {
   final spec = ReaderLayoutSpec(
     viewport: viewport,
     textScaler: TextScaler.noScaling,
-    preferences: const ReaderPreferences(),
+    preferences: const ReaderPreferences(
+      fontSize: 24,
+      lineHeight: 1.8,
+      paragraphSpacing: 12,
+      titleSize: 26,
+    ),
     fontFamily: null,
   );
   final content = ChapterContent(
@@ -487,7 +492,10 @@ ReaderChapterLayout _twoPageLayout() {
     content: content,
     spec: spec,
   );
-  assert(layout.pages.length >= 2, 'expected at least two pages');
+  assert(
+    layout.pages.length >= 3,
+    'queued gestures require at least three pages',
+  );
   return layout;
 }
 

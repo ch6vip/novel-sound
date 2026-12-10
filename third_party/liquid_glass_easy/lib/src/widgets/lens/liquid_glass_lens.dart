@@ -38,8 +38,8 @@ import 'render_liquid_glass_lens.dart';
 ///   background, wherever the lens sits inside the view's `child`.
 /// * **Skia / Web without a view (or without a background)**: refraction
 ///   is impossible, so the lens degrades to a frosted look — backdrop
-///   blur + tint + border, no refraction — and logs a one-time debug
-///   warning.
+///   blur + tint + border, no refraction. Set
+///   `--dart-define=GLASS_RENDER_DIAGNOSTIC=true` for a one-time debug notice.
 ///
 /// The mode is an implementation detail: the widget tree you write is
 /// identical in all three cases.
@@ -173,7 +173,7 @@ class LiquidGlassLens extends StatefulWidget {
 
 class _LiquidGlassLensState extends State<LiquidGlassLens>
     with TickerProviderStateMixin, LiquidGlassAdaptiveClient {
-  /// One-time debug notice when a lens has to degrade to frosted glass.
+  /// Optional one-time diagnostic when a lens uses frosted glass.
   static bool _warnedFrostedFallback = false;
 
   // ===== Adaptivity (LiquidGlassStyle.adaptivity) =====
@@ -253,7 +253,8 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
 
   void _warnFrostedOnce(String reason) {
     assert(() {
-      if (!_warnedFrostedFallback) {
+      if (const bool.fromEnvironment('GLASS_RENDER_DIAGNOSTIC') &&
+          !_warnedFrostedFallback) {
         _warnedFrostedFallback = true;
         debugPrint(
           'LiquidGlassLens: refraction unavailable ($reason). '

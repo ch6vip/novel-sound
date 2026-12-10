@@ -70,6 +70,59 @@ void main() {
       expect(page.replies.single.text, '小写');
     });
 
+    test(
+      'reads recipient metadata from the reply entry and its common data',
+      () {
+        final page = CommentReplyPage.fromPayload({
+          'data': {
+            'reply_list': [
+              {
+                'reply_to_user_info': {
+                  'base_info': {'user_name': '外层目标'},
+                },
+                'reply': {
+                  'reply_id': 'wrapped',
+                  'Common': {
+                    'content': {'text': '第一条'},
+                  },
+                },
+              },
+              {
+                'reply_id': 'common',
+                'Common': {
+                  'content': {'text': '第二条'},
+                  'reply_to_user_info': {
+                    'user_info': {
+                      'base_info': {'nick_name': '', 'user_name': '同层目标'},
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
+        expect(page.replies.map((reply) => reply.replyToUserName), [
+          '外层目标',
+          '同层目标',
+        ]);
+      },
+    );
+
+    test('only direct replies fall back to the comment author', () {
+      final direct = CommentReplyPage.fromPayload(_payload()).replies.first;
+      expect(direct.replyTargetLabel('楼主'), '回复 @楼主');
+      expect(direct.replyTargetLabel(''), '回复本条评论');
+
+      final unresolved = CommentReply.fromRaw({
+        'reply_id': 'nested',
+        'reply_to_reply_id': 'another-reply',
+        'Common': {
+          'content': {'text': '回复'},
+        },
+      });
+      expect(unresolved?.replyTargetLabel('楼主'), '回复对象未知');
+    });
+
     test('reads the total and the more flag', () {
       final page = CommentReplyPage.fromPayload(
         _payload(hasMore: true, total: 5),

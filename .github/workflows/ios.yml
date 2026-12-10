@@ -6,6 +6,11 @@ on:
         description: 'Exact release commit selected by release.yml'
         required: true
         type: string
+      build_channel:
+        description: 'Build channel label (release or preview) when called from release.yml'
+        required: false
+        default: ''
+        type: string
   workflow_dispatch:
   push:
     branches: [master]
@@ -35,7 +40,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
@@ -44,7 +49,7 @@ jobs:
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -56,11 +61,13 @@ jobs:
           flutter config --no-enable-swift-package-manager
           flutter pub get --enforce-lockfile
       - name: Build unsigned device IPA
+        env:
+          FQAPP_BUILD_CHANNEL: ${{ inputs.build_channel || (github.ref_type == 'tag' && 'release') || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
         run: |
           set -o pipefail
           mkdir -p build/validation/ios
           bash scripts/build_ios.sh device 2>&1 | tee build/validation/ios/build-device.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: ipa
         with:
           name: fqapp-ios-unsigned
@@ -83,7 +90,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
@@ -96,7 +103,7 @@ jobs:
       # 提前后台 boot 模拟器虽把烟测从 231s 降到 58s，但因内存/CPU 争抢导致
       # Flutter 解压（83s -> 343s）与两次 Xcode 编译（327s -> 836s）严重退化，
       # 总耗时反而从 ~11m 增至 22m，因此保持编译完成后再在 smoke job 启动模拟器。
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -108,11 +115,13 @@ jobs:
           flutter config --no-enable-swift-package-manager
           flutter pub get --enforce-lockfile
       - name: Build simulator App
+        env:
+          FQAPP_BUILD_CHANNEL: ${{ inputs.build_channel || (github.ref_type == 'tag' && 'release') || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
         run: |
           set -o pipefail
           mkdir -p build/validation/ios
           bash scripts/build_ios.sh simulator 2>&1 | tee build/validation/ios/build-simulator.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fqapp-ios-simulator-app
           path: build/ios/iphonesimulator/Runner.app
@@ -127,7 +136,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
@@ -136,7 +145,7 @@ jobs:
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
       - name: Download simulator App artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fqapp-ios-simulator-app
           path: build/ios/iphonesimulator/Runner.app
@@ -158,7 +167,7 @@ jobs:
             ' _ {} +
           fi
           python3 scripts/smoke_ios_launch.py 2>&1 | tee build/validation/ios/smoke.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ios-validation
