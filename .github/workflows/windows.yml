@@ -65,6 +65,22 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Analyze application
         run: flutter analyze --no-pub
+      - name: Verify old-user Hive relocation on Windows paths
+        shell: pwsh
+        env:
+          FQAPP_MIGRATION_EVIDENCE_DIR: build/validation/windows-hive-migration
+        run: |
+          flutter test --no-pub test/windows_hive_data_migration_test.dart test/legacy_encrypted_hive_migration_test.dart test/app_bootstrap_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Hive migration regression failed' }
+          Get-Content build/validation/windows-hive-migration/inventory.md >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain Hive migration before and after inventories
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-hive-migration-inventory
+          retention-days: 14
+          path: build/validation/windows-hive-migration/
+          if-no-files-found: warn
       # Informational source sizes are reported by the Android Dart job.
       - name: Test layout and playback lifecycle
         shell: pwsh

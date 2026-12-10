@@ -197,7 +197,7 @@ Android 使用 AGP 9 的公共 DSL 和内置 Kotlin，不再应用独立的 Kotl
 node scripts/prepare_core.cjs
 ```
 
-该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。iOS 三份原始库来自私仓 run `47621814039`，由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
+该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。核心九库来自私仓 run `48646171343`（核心提交 `8a8449e`，版本 `1.0.207+213`）；整批由原有发布脚本在本地完成组装校验，远端组装 job 受计费限制未启动。iOS 由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
 
 `lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译留在私仓。
 

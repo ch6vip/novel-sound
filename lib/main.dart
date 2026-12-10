@@ -20,6 +20,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -83,6 +84,7 @@ import 'services/shelf_store.dart';
 import 'services/shelf_view_store.dart';
 import 'services/secure_key_provider.dart';
 import 'services/startup_failure.dart';
+import 'services/windows_hive_data_migration.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
 import 'widgets/lazy_indexed_stack.dart';
@@ -216,7 +218,7 @@ Future<void> _initializeLocalData() {
 }
 
 Future<void> _loadLocalData() async {
-  await StartupFailure.run(StartupStage.hive, () => Hive.initFlutter());
+  await StartupFailure.run(StartupStage.hive, _initializeHive);
   await StartupFailure.run(StartupStage.hive, LegacyEncryptedHiveMigration.run);
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
@@ -373,6 +375,20 @@ Future<void> _loadLocalData() async {
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);
   });
+}
+
+Future<void> _initializeHive() async {
+  if (!Platform.isWindows) {
+    await Hive.initFlutter();
+    return;
+  }
+
+  final migration = await WindowsHiveDataMigration.prepare(
+    documentsDirectory: getApplicationDocumentsDirectory,
+    supportDirectory: getApplicationSupportDirectory,
+  );
+  await Hive.initFlutter(migration.directory.path);
+  await migration.complete();
 }
 
 class FqApp extends StatefulWidget {
@@ -638,7 +654,21 @@ class _AppBootstrapState extends State<AppBootstrap> {
     unawaited(_backendFuture?.then<void>((_) {}, onError: (_) {}));
     try {
       await (widget.initializer ?? _initializeLocalData)();
-      if (mounted) setState(() => _ready = true);
+      if (mounted) {
+        setState(() => _ready = true);
+        final warning = WindowsHiveDataMigration.takePendingUserWarning();
+        if (warning != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(
+                content: Text(warning),
+                duration: const Duration(seconds: 10),
+              ),
+            );
+          });
+        }
+      }
     } catch (error, stack) {
       final failure = error is StartupFailure ? error : null;
       AppLog.e(

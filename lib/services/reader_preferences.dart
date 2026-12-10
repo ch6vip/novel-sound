@@ -167,6 +167,8 @@ class ReaderPreferences {
   static const _tapLeftTurnsNextKey = 'reader_tap_left_turns_next';
   static const _tapZonesKey = 'reader_tap_zones';
   static const _showParagraphBubblesKey = 'reader_show_paragraph_bubbles';
+  static const _paragraphCommentCountKey = 'reader_paragraph_comment_count';
+  static const _commentReplyBatchCountKey = 'reader_comment_reply_batch_count';
   static const _showVideoButtonKey = 'reader_show_video_button';
   static const _videoChapterSyncKey = 'reader_video_chapter_sync';
   static const _desktopSidebarOpenKey = 'reader_desktop_sidebar_open';
@@ -290,6 +292,8 @@ class ReaderPreferences {
   /// 段评气泡：段落末尾的评论数气泡，点按打开段评。默认开启。
   /// 关闭只关气泡渲染，段评本身仍从段落菜单和章节末尾打开。
   final bool showParagraphBubbles;
+  final int paragraphCommentCount;
+  final int commentReplyBatchCount;
   final bool showVideoButton;
   final bool videoChapterSync;
   final bool desktopSidebarOpen;
@@ -367,6 +371,8 @@ class ReaderPreferences {
     this.tapLeftTurnsNext = false,
     this.tapZones = defaultReaderTapZones,
     this.showParagraphBubbles = true,
+    this.paragraphCommentCount = 20,
+    this.commentReplyBatchCount = 5,
     this.showVideoButton = true,
     this.videoChapterSync = true,
     this.desktopSidebarOpen = true,
@@ -433,6 +439,8 @@ class ReaderPreferences {
     bool? tapLeftTurnsNext,
     List<ReaderTapZoneAction>? tapZones,
     bool? showParagraphBubbles,
+    int? paragraphCommentCount,
+    int? commentReplyBatchCount,
     bool? showVideoButton,
     bool? videoChapterSync,
     bool? desktopSidebarOpen,
@@ -525,6 +533,10 @@ class ReaderPreferences {
       tapLeftTurnsNext: tapLeftTurnsNext ?? this.tapLeftTurnsNext,
       tapZones: tapZones ?? this.tapZones,
       showParagraphBubbles: showParagraphBubbles ?? this.showParagraphBubbles,
+      paragraphCommentCount:
+          paragraphCommentCount ?? this.paragraphCommentCount,
+      commentReplyBatchCount:
+          commentReplyBatchCount ?? this.commentReplyBatchCount,
       showVideoButton: showVideoButton ?? this.showVideoButton,
       videoChapterSync: videoChapterSync ?? this.videoChapterSync,
       desktopSidebarOpen: desktopSidebarOpen ?? this.desktopSidebarOpen,
@@ -604,6 +616,8 @@ class ReaderPreferences {
       tapLeftTurnsNext: tapLeftTurnsNext,
       tapZones: ensureReaderTapZonesHaveMenu(tapZones),
       showParagraphBubbles: showParagraphBubbles,
+      paragraphCommentCount: paragraphCommentCount.clamp(1, 50),
+      commentReplyBatchCount: commentReplyBatchCount.clamp(1, 50),
       showVideoButton: showVideoButton,
       videoChapterSync: videoChapterSync,
       desktopSidebarOpen: desktopSidebarOpen,
@@ -659,6 +673,8 @@ class ReaderPreferences {
     'tapLeftTurnsNext': tapLeftTurnsNext,
     'tapZones': encodeReaderTapZones(tapZones),
     'showParagraphBubbles': showParagraphBubbles,
+    'paragraphCommentCount': paragraphCommentCount,
+    'commentReplyBatchCount': commentReplyBatchCount,
     'showVideoButton': showVideoButton,
     'videoChapterSync': videoChapterSync,
     'desktopSidebarOpen': desktopSidebarOpen,
@@ -829,6 +845,14 @@ class ReaderPreferences {
       showParagraphBubbles: map['showParagraphBubbles'] is bool
           ? map['showParagraphBubbles'] as bool
           : defaults.showParagraphBubbles,
+      paragraphCommentCount: number(
+        'paragraphCommentCount',
+        defaults.paragraphCommentCount.toDouble(),
+      ).round(),
+      commentReplyBatchCount: number(
+        'commentReplyBatchCount',
+        defaults.commentReplyBatchCount.toDouble(),
+      ).round(),
       showVideoButton: map['showVideoButton'] is bool
           ? map['showVideoButton'] as bool
           : defaults.showVideoButton,
@@ -962,6 +986,10 @@ class ReaderPreferences {
       tapZones: _tapZones(preferences),
       showParagraphBubbles:
           _boolean(preferences, _showParagraphBubblesKey) ?? true,
+      paragraphCommentCount:
+          (_number(preferences, _paragraphCommentCountKey) ?? 20).round(),
+      commentReplyBatchCount:
+          (_number(preferences, _commentReplyBatchCountKey) ?? 5).round(),
       showVideoButton: _boolean(preferences, _showVideoButtonKey) ?? true,
       videoChapterSync: _boolean(preferences, _videoChapterSyncKey) ?? true,
       desktopSidebarOpen: _boolean(preferences, _desktopSidebarOpenKey) ?? true,
@@ -1075,6 +1103,14 @@ class ReaderPreferences {
         encodeReaderTapZones(value.tapZones),
       ),
       preferences.setBool(_showParagraphBubblesKey, value.showParagraphBubbles),
+      preferences.setInt(
+        _paragraphCommentCountKey,
+        value.paragraphCommentCount,
+      ),
+      preferences.setInt(
+        _commentReplyBatchCountKey,
+        value.commentReplyBatchCount,
+      ),
       preferences.setBool(_showVideoButtonKey, value.showVideoButton),
       preferences.setBool(_videoChapterSyncKey, value.videoChapterSync),
       preferences.setBool(_desktopSidebarOpenKey, value.desktopSidebarOpen),

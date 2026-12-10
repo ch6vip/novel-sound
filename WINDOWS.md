@@ -9,6 +9,12 @@ Windows 10/11 x64：解压完整目录后运行 `fqapp.exe`，不要单独移动
 开始菜单/桌面快捷方式及卸载，无需管理员权限。卸载保留当前用户的书架、进度和缓存。
 首次启动需联网初始化；已下载的书籍及媒体可从应用内离线入口打开。
 数据保存在当前用户的应用数据目录，不依赖解压目录。备份使用原版 JSON 格式。
+Windows 首次升级时会把「文档」根目录内本应用的 Hive 数据盒迁移到
+`getApplicationSupportDirectory()` 对应应用目录的 `hive` 子目录。
+迁移先复制并校验，再切换目录，最后清理校验一致的旧文件；复制中断会保留原数据，后续启动重试。
+若提示迁移或清理未完成，请勿手动删除文档根目录的这些文件，以免丢失书架、进度、设置或缓存；
+先关闭其他旧版窗口，再重启应用。目录不可读时会显示可重试的启动失败页。
+其他应用的数据文件和用户自己的文档不会迁移。
 官方网页导入需要 Microsoft Edge WebView2 Runtime，并由用户在官方网页完成登录。
 Windows 版暂不支持系统朗读，请使用智能朗读。原有系统朗读偏好会自动改为智能朗读；
 本地书没有智能朗读资源，暂不支持听书。Windows 构建不注册或打包 flutter_tts 原生插件（#581）。
@@ -29,6 +35,12 @@ Windows 版暂不支持系统朗读，请使用智能朗读。原有系统朗读
 设置 → 全局播放快捷键：默认关闭，开启后默认 `Ctrl + Alt + P`，可自定义；在应用内外切换当前听书或视频的播放/暂停。与老板键、阅读器保留键或其他应用注册冲突时提示并保留原设置。
 
 ## 构建和验证
+
+`flutter test --no-pub test/windows_hive_data_migration_test.dart` 会在临时中文/空格路径下
+写入真实的旧版加密 Hive 盒，迁移、解密并重启后核对书架、进度、缓存、书签与 AI 记录。
+设置环境变量 `FQAPP_MIGRATION_EVIDENCE_DIR` 可保存迁移前后文件清单、字节数和 SHA-256。
+Windows CI 会运行该验证并上传 `windows-hive-migration-inventory` artifact；
+清单也写入该任务的 Summary。夹具不读取真实用户资料，测试密钥由内存存储提供。
 
 需要 Flutter 3.50.0 / Dart 3.14.0、Visual Studio C++ 桌面工具、NuGet CLI、Node.js 和 FFmpeg，不需要 Rust 工具链或私仓权限。
 执行 `pwsh -File scripts/build_windows.ps1 -FlutterRoot <Flutter SDK 路径>`。

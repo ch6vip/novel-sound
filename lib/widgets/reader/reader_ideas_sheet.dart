@@ -15,6 +15,7 @@ import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../home/home_design.dart';
 import 'reader_theme.dart';
+import 'heif_illustration_provider.dart';
 
 /// Comments for the paragraph whose bubble was tapped.
 ///
@@ -38,6 +39,8 @@ class ReaderIdeasSheet extends StatefulWidget {
   /// Replies are read-only here for the same reason as the detail page: the
   /// backend exposes counts but no reaction writes (issue #95).
   final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
+  final Future<CommentReplyPage> Function(BookComment comment, String? cursor)?
+  pagedReplyLoader;
   final String authorId;
   final Future<String> Function()? loadAuthorId;
 
@@ -48,6 +51,7 @@ class ReaderIdeasSheet extends StatefulWidget {
     required this.preset,
     this.initialParaIndex,
     this.replyLoader,
+    this.pagedReplyLoader,
     this.authorId = '',
     this.loadAuthorId,
   });
@@ -171,7 +175,6 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         _page = page;
         _loading = false;
       });
-      unawaited(_settleAfterScroll());
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -318,7 +321,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         itemCount:
             comments.length +
             ((_page!.hasMore || _moreStatus == _MoreStatus.failed) ? 1 : 0),
-        addAutomaticKeepAlives: false,
+        addAutomaticKeepAlives: true,
         itemBuilder: (context, index) {
           if (index >= comments.length) {
             return _moreFooter();
@@ -337,6 +340,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
                 .paletteOf(context)
                 .paraCommentMentionColor,
             replyLoader: widget.replyLoader,
+            pagedReplyLoader: widget.pagedReplyLoader,
           );
         },
       ),
@@ -369,7 +373,12 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         ),
       );
     }
-    return const SizedBox.shrink();
+    return Center(
+      child: TextButton(
+        onPressed: () => unawaited(_fetchNextPage()),
+        child: Text('加载更多评论', style: TextStyle(color: _textColor)),
+      ),
+    );
   }
 }
 
@@ -387,6 +396,8 @@ class _CommentRow extends StatefulWidget {
   final Color mutedColor;
   final Color mentionColor;
   final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
+  final Future<CommentReplyPage> Function(BookComment comment, String? cursor)?
+  pagedReplyLoader;
   final bool byBookAuthor;
 
   const _CommentRow({
@@ -397,13 +408,42 @@ class _CommentRow extends StatefulWidget {
     required this.mutedColor,
     required this.mentionColor,
     this.replyLoader,
+    this.pagedReplyLoader,
   });
 
   @override
   State<_CommentRow> createState() => _CommentRowState();
 }
 
-class _CommentRowState extends State<_CommentRow> {
+class _CommentRowState extends State<_CommentRow>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => _replies != null || _loading || _empty;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final page = _replies;
+    if (page != null && !identical(page, _lastBuiltReplyPage)) {
+      _lastBuiltReplyPage = page;
+      AppLog.d(
+        'reader-replies',
+        'event=build comment=${comment.id} loaded=${page.replies.length} '
+            'hasMore=${page.hasMore} collapsed=$_repliesCollapsed',
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !identical(page, _replies)) return;
+        AppLog.d(
+          'reader-replies',
+          'event=post_frame comment=${comment.id} loaded=${page.replies.length} '
+              'framesEnabled=${WidgetsBinding.instance.framesEnabled} '
+              'lifecycle=${WidgetsBinding.instance.lifecycleState?.name}',
+        );
+      });
+    }
+    return _buildRow(context);
+  }
+
   /// Long comments show a preview. Server-folded comments stay hidden until
   /// the reader explicitly opens them.
   static const _collapseChars = 160;
@@ -414,6 +454,7 @@ class _CommentRowState extends State<_CommentRow> {
   bool get _bodyCollapsed => !_bodyExpanded && _long;
 
   CommentReplyPage? _replies;
+  CommentReplyPage? _lastBuiltReplyPage;
   bool _repliesCollapsed = false;
   bool _loading = false;
   bool _failed = false;
@@ -469,37 +510,66 @@ class _CommentRowState extends State<_CommentRow> {
 
   Future<void> _loadReplies() async {
     if (_loading) return;
-    final loader = widget.replyLoader;
-    if (loader == null || comment.id.isEmpty) return;
+    final loader = widget.pagedReplyLoader;
+    final legacyLoader = widget.replyLoader;
+    if ((loader == null && legacyLoader == null) ||
+        comment.id.isEmpty ||
+        _empty) {
+      return;
+    }
+    final previous = _replies;
+    if (previous != null && (!previous.hasMore || loader == null)) return;
     final commentId = comment.id;
-    AppLog.d(
-      'reader-replies',
-      'event=load comment=$commentId mode=manual advertised=${comment.replyCount}',
-    );
-    if (!mounted || _loading || _replies != null || _empty) return;
+    final cursor = previous?.cursor;
     setState(() {
       _loading = true;
       _failed = false;
-      _empty = false;
       _repliesCollapsed = false;
     });
+    updateKeepAlive();
     AppLog.d('reader-replies', 'event=dispatch comment=$commentId mode=manual');
     try {
-      final page = await loader(comment);
+      final page = loader != null
+          ? await loader(comment, cursor)
+          : await legacyLoader!(comment);
       AppLog.d(
         'reader-replies',
         'event=result comment=$commentId mode=manual mounted=$mounted '
             'parsed=${page.replies.length} total=${page.totalCount}',
       );
       if (!mounted || comment.id != commentId) return;
+      if (loader != null &&
+          page.hasMore &&
+          (page.cursor.isEmpty || page.cursor == cursor)) {
+        throw StateError('Reply pagination cursor did not advance');
+      }
+      final seen =
+          previous?.replies.map((reply) => reply.id).toSet() ?? <String>{};
+      final appended = page.replies
+          .where((reply) => reply.id.isEmpty || seen.add(reply.id))
+          .toList();
       setState(() {
-        // A confirmed empty page is terminal; a request exception is retryable.
-        _empty = page.isEmpty;
-        if (page.isNotEmpty) {
-          _replies = page;
+        _empty = previous == null && page.isEmpty && !page.hasMore;
+        if (!_empty) {
+          _replies = CommentReplyPage(
+            replies: List.unmodifiable([...?previous?.replies, ...appended]),
+            totalCount: page.totalCount > 0
+                ? page.totalCount
+                : previous?.totalCount ?? 0,
+            hasMore: page.hasMore,
+            cursor: page.cursor,
+          );
         }
         _loading = false;
       });
+      AppLog.d(
+        'reader-replies',
+        'event=apply comment=$commentId cursorIn=${cursor ?? ""} '
+            'cursorOut=${page.cursor} before=${previous?.replies.length ?? 0} '
+            'parsed=${page.replies.length} appended=${appended.length} '
+            'after=${_replies?.replies.length ?? 0} hasMore=${page.hasMore}',
+      );
+      updateKeepAlive();
     } catch (error) {
       AppLog.w(
         'reader-replies',
@@ -528,7 +598,9 @@ class _CommentRowState extends State<_CommentRow> {
   /// Without a loader it stays a plain count, exactly as before: an offline
   /// caller must not get a control that can only fail.
   Widget _replyCounter(TextStyle metaStyle) {
-    final canOpen = widget.replyLoader != null && comment.id.isNotEmpty;
+    final canOpen =
+        (widget.replyLoader != null || widget.pagedReplyLoader != null) &&
+        comment.id.isNotEmpty;
     final open = _replies != null && !_repliesCollapsed;
     final labelText = formatCount(comment.replyCount);
     // 不可展开时保留原来的只读计数，不冒充「展开 N 条回复」。
@@ -580,8 +652,7 @@ class _CommentRowState extends State<_CommentRow> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildRow(BuildContext context) {
     // 官方优先用服务端下发的时间文案（`date_suffix_text`），没有才本地算。
     final time = comment.dateSuffixText.isNotEmpty
         ? comment.dateSuffixText
@@ -825,10 +896,19 @@ class _CommentRowState extends State<_CommentRow> {
                     key: ValueKey('reader_reply_list_${comment.id}'),
                     page: loaded,
                     commentAuthor: comment.userName,
+                    commentAuthorId: comment.userId,
                     textColor: textColor,
                     mutedColor: mutedColor,
                     mentionColor: widget.mentionColor,
                   ),
+                  if (loaded.hasMore && widget.pagedReplyLoader != null)
+                    TextButton(
+                      key: ValueKey('reader_reply_more_${comment.id}'),
+                      onPressed: _loading ? null : _loadReplies,
+                      child: Text(_loading ? '加载中' : '继续展开', style: metaStyle),
+                    ),
+                  if (loaded.hasMore && widget.pagedReplyLoader == null)
+                    Text('仅显示部分回复', style: metaStyle),
                 ],
                 if (bodyVisible && _hasReplies) ...[
                   const SizedBox(height: 4),
@@ -873,6 +953,7 @@ class _CommentRowState extends State<_CommentRow> {
 class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
   final String commentAuthor;
+  final String commentAuthorId;
   final Color textColor;
   final Color mutedColor;
   final Color mentionColor;
@@ -881,6 +962,7 @@ class _ReplyList extends StatelessWidget {
     super.key,
     required this.page,
     required this.commentAuthor,
+    required this.commentAuthorId,
     required this.textColor,
     required this.mutedColor,
     required this.mentionColor,
@@ -898,20 +980,16 @@ class _ReplyList extends StatelessWidget {
           if (i > 0) const SizedBox(height: 10),
           _ReplyTile(
             reply: page.replies[i],
-            commentAuthor: commentAuthor,
+            targetLabel: page.replies[i].replyTargetLabel(
+              commentAuthor,
+              commentAuthorId: commentAuthorId,
+              loadedReplies: page.replies,
+            ),
             textColor: textColor,
             mutedColor: mutedColor,
             mentionColor: mentionColor,
           ),
         ],
-        if (page.hasMore)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              '仅显示部分回复',
-              style: TextStyle(color: mutedColor, fontSize: 11.5),
-            ),
-          ),
       ],
     );
   }
@@ -919,14 +997,14 @@ class _ReplyList extends StatelessWidget {
 
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
-  final String commentAuthor;
+  final String targetLabel;
   final Color textColor;
   final Color mutedColor;
   final Color mentionColor;
 
   const _ReplyTile({
     required this.reply,
-    required this.commentAuthor,
+    required this.targetLabel,
     required this.textColor,
     required this.mutedColor,
     required this.mentionColor,
@@ -981,9 +1059,7 @@ class _ReplyTile extends StatelessWidget {
                   style: TextStyle(color: textColor, fontSize: 16, height: 1.5),
                   children: [
                     TextSpan(
-                      text: reply.text.isEmpty
-                          ? reply.replyTargetLabel(commentAuthor)
-                          : '${reply.replyTargetLabel(commentAuthor)}：',
+                      text: reply.text.isEmpty ? targetLabel : '$targetLabel：',
                       style: TextStyle(color: mentionColor),
                     ),
                     if (reply.text.isNotEmpty)
@@ -1031,14 +1107,24 @@ class _IdeaAvatar extends StatelessWidget {
       dimension: size,
       child: url.isEmpty
           ? _fallback()
-          : Image.network(
-              url,
+          : Image(
+              image: shouldUseHeifBridge(url)
+                  ? HeifIllustrationProvider(
+                      url,
+                      maxWidth: (size * MediaQuery.devicePixelRatioOf(context))
+                          .round(),
+                      maxHeight: (size * MediaQuery.devicePixelRatioOf(context))
+                          .round(),
+                    )
+                  : ResizeImage.resizeIfNeeded(
+                      (size * MediaQuery.devicePixelRatioOf(context)).round(),
+                      null,
+                      NetworkImage(url),
+                    ),
               fit: BoxFit.cover,
               // The upstream serves 144px avatars for small slots; decode once
               // at the display size instead of keeping full-size surfaces
               // alive for every row.
-              cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
-                  .round(),
               gaplessPlayback: true,
               filterQuality: FilterQuality.low,
               frameBuilder: (context, child, frame, _) =>

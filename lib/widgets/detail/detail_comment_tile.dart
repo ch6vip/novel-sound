@@ -234,6 +234,7 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
               key: ValueKey('detail_replies_${comment.id}'),
               page: loaded,
               commentAuthor: comment.userName,
+              commentAuthorId: comment.userId,
             ),
         ],
       ),
@@ -316,11 +317,13 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
 class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
   final String commentAuthor;
+  final String commentAuthorId;
 
   const _ReplyList({
     super.key,
     required this.page,
     required this.commentAuthor,
+    required this.commentAuthorId,
   });
 
   @override
@@ -348,7 +351,14 @@ class _ReplyList extends StatelessWidget {
         children: [
           const SizedBox(height: 6),
           for (final reply in page.replies)
-            _ReplyTile(reply: reply, commentAuthor: commentAuthor),
+            _ReplyTile(
+              reply: reply,
+              targetLabel: reply.replyTargetLabel(
+                commentAuthor,
+                commentAuthorId: commentAuthorId,
+                loadedReplies: page.replies,
+              ),
+            ),
           if (page.hasMore)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -365,9 +375,9 @@ class _ReplyList extends StatelessWidget {
 
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
-  final String commentAuthor;
+  final String targetLabel;
 
-  const _ReplyTile({required this.reply, required this.commentAuthor});
+  const _ReplyTile({required this.reply, required this.targetLabel});
 
   @override
   Widget build(BuildContext context) {
@@ -437,7 +447,7 @@ class _ReplyTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  reply.replyTargetLabel(commentAuthor),
+                  targetLabel,
                   style: TextStyle(color: palette.muted, fontSize: 11.5),
                 ),
                 if (reply.text.isNotEmpty)

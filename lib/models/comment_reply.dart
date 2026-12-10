@@ -16,10 +16,13 @@ class CommentReply {
     this.text = '',
     this.imageUrls = const [],
     this.userName = '',
+    this.userId = '',
     this.userAvatar = '',
     this.diggCount = 0,
     this.createdAt,
     this.replyToUserName = '',
+    this.replyToUserId = '',
+    this.replyToReplyId = '',
     this.hasReplyTarget = false,
   });
 
@@ -27,12 +30,15 @@ class CommentReply {
   final String text;
   final List<String> imageUrls;
   final String userName;
+  final String userId;
   final String userAvatar;
   final int diggCount;
 
   /// Who this reply answers (官方 `reply_to_user_info`).
   ///
   final String replyToUserName;
+  final String replyToUserId;
+  final String replyToReplyId;
 
   /// An explicit target can be present without a readable nickname.
   final bool hasReplyTarget;
@@ -40,10 +46,35 @@ class CommentReply {
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
 
-  String replyTargetLabel(String commentAuthor) {
+  String replyTargetLabel(
+    String commentAuthor, {
+    String commentAuthorId = '',
+    Iterable<CommentReply> loadedReplies = const [],
+  }) {
     final target = replyToUserName.trim();
     if (target.isNotEmpty) return '回复 @$target';
-    if (hasReplyTarget) return '回复对象未知';
+    // The live API can omit the target nickname while retaining both IDs.
+    // Resolve against the full loaded thread so targets on another page work.
+    if (_validId(replyToReplyId)) {
+      for (final reply in loadedReplies) {
+        if (reply.id == replyToReplyId && reply.userName.trim().isNotEmpty) {
+          return '回复 @${reply.userName.trim()}';
+        }
+      }
+    }
+    if (_validId(replyToUserId)) {
+      if (replyToUserId == commentAuthorId && commentAuthor.trim().isNotEmpty) {
+        return '回复 @${commentAuthor.trim()}';
+      }
+      for (final reply in loadedReplies) {
+        if (reply.userId == replyToUserId && reply.userName.trim().isNotEmpty) {
+          return '回复 @${reply.userName.trim()}';
+        }
+      }
+    }
+    if (hasReplyTarget || _validId(replyToReplyId) || _validId(replyToUserId)) {
+      return '回复对象未知';
+    }
     final author = commentAuthor.trim();
     return author.isEmpty ? '回复本条评论' : '回复 @$author';
   }
@@ -93,15 +124,30 @@ class CommentReply {
       text: text,
       imageUrls: imageUrls,
       userName: _string(baseMap['user_name']),
-      userAvatar: _string(baseMap['user_avatar']),
+      userId: _string(
+        baseMap['user_id'] ?? (user is Map ? user['user_id'] : null),
+      ),
+      userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
       diggCount: _int(statMap['digg_count']),
       createdAt: _timestamp(common['create_timestamp']),
       replyToUserName: _replyToNickname(recipient),
+      replyToUserId: _replyToUserId(recipient),
+      replyToReplyId: targetReplyId,
       hasReplyTarget:
           (recipient is Map && recipient.isNotEmpty) ||
           (targetReplyId.isNotEmpty && targetReplyId != '0'),
     );
   }
+}
+
+bool _validId(String id) => id.isNotEmpty && id != '0';
+
+String _replyToUserId(dynamic raw) {
+  if (raw is! Map) return '';
+  final user = raw['user_info'];
+  final userMap = user is Map ? user : raw;
+  final base = userMap['base_info'];
+  return _string(userMap['user_id'] ?? (base is Map ? base['user_id'] : null));
 }
 
 /// A page of replies plus whether more remain.

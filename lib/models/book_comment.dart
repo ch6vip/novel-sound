@@ -128,7 +128,8 @@ class BookComment {
       readSeconds: _int(raw['read_duration']),
       createdAt: _timestamp(raw['create_timestamp']),
       userName: _string(userMap['user_name']),
-      userAvatar: _string(userMap['user_avatar']),
+      userId: _string(userMap['user_id']),
+      userAvatar: parseCommentAvatarUrl(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
       authorLiked: _authorLikedOf(raw),
       collapsedByServer: _flag(raw['comment_expand_status']),
@@ -278,7 +279,7 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     readSeconds: _int(statMap['read_duration']),
     createdAt: _timestamp(commonMap['create_timestamp']),
     userName: _string(baseMap['user_name']),
-    userAvatar: _string(baseMap['user_avatar']),
+    userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
     authorLiked: _authorLikedOf(comment),
     userId: _string(
