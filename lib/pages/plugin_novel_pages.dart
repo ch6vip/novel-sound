@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
+import 'plugin_source_pages.dart';
 import '../services/shelf_store.dart';
 import 'reader_page.dart';
 
@@ -291,6 +292,26 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                               _inShelf ? Icons.bookmark : Icons.bookmark_border,
                             ),
                             label: Text(_inShelf ? '已在书架' : '加入书架'),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              showModalBottomSheet<void>(
+                                context: context,
+                                showDragHandle: true,
+                                isScrollControlled: true,
+                                builder: (_) => SafeArea(
+                                  child: SingleChildScrollView(
+                                    child: PluginBookCommentsSection(
+                                      plugin: widget.plugin,
+                                      bookId: widget.bookId,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.comment_outlined),
+                            label: const Text('评论'),
                           ),
                         ],
                       ),

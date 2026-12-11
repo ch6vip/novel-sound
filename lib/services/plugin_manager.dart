@@ -96,13 +96,39 @@ class InstalledPlugin {
   final String? revokedReason;
 
   bool get isOfficial => trustLevel == 'official';
-  bool get supportsDiscover => capabilities.contains('discover');
+  bool hasCapability(String cap) => capabilities.contains(cap);
+  bool get supportsDiscover => hasCapability('discover');
+  bool get supportsHome => hasCapability('home') || hasCapability('discover');
+  bool get supportsSearch => hasCapability('search');
+  bool get supportsCategories =>
+      hasCapability('categories') || hasCapability('discover');
+  bool get supportsRankings => hasCapability('rankings');
+  bool get supportsDetail => hasCapability('detail');
+  bool get supportsChapters => hasCapability('chapters');
+  bool get supportsContent => hasCapability('content');
+  bool get supportsBookReviews =>
+      hasCapability('bookReviews') || hasCapability('comments');
+  bool get supportsChapterReviews => hasCapability('chapterReviews');
+  bool get supportsCommentReplies => hasCapability('commentReplies');
   bool get supportsNovelFullChain =>
-      capabilities.contains('search') &&
-      capabilities.contains('detail') &&
-      capabilities.contains('chapters') &&
-      capabilities.contains('content');
+      supportsSearch && supportsDetail && supportsChapters && supportsContent;
   bool get isRevoked => revokedReason != null && revokedReason!.isNotEmpty;
+
+  List<String> get capabilityLabels {
+    final labels = <String>[];
+    if (supportsHome) labels.add('首页');
+    if (supportsSearch) labels.add('搜索');
+    if (supportsCategories) labels.add('分类');
+    if (supportsRankings) labels.add('榜单');
+    if (supportsDetail) labels.add('详情');
+    if (supportsChapters && supportsContent) labels.add('正文');
+    if (supportsBookReviews) labels.add('评论');
+    if (hasCapability('audio')) labels.add('听书');
+    if (hasCapability('drama')) labels.add('短剧');
+    if (hasCapability('motion_comic')) labels.add('漫剧');
+    if (hasCapability('comic')) labels.add('漫画');
+    return labels;
+  }
 
   InstalledPlugin copyWith({bool? enabled, String? revokedReason}) =>
       InstalledPlugin(
@@ -295,16 +321,137 @@ class PluginChapterContent {
   }
 }
 
+class PluginCategoryItem {
+  const PluginCategoryItem({
+    required this.id,
+    required this.name,
+    this.count = 0,
+    this.cover = '',
+  });
+
+  final String id;
+  final String name;
+  final int count;
+  final String cover;
+
+  static PluginCategoryItem fromJson(Map<String, dynamic> j) =>
+      PluginCategoryItem(
+        id: (j['id'] ?? j['categoryId'] ?? '').toString(),
+        name: (j['name'] ?? j['title'] ?? '').toString(),
+        count: (j['count'] as num?)?.toInt() ?? 0,
+        cover: (j['cover'] ?? '').toString(),
+      );
+}
+
+class PluginRankItem {
+  const PluginRankItem({
+    required this.rank,
+    required this.bookId,
+    required this.title,
+    required this.author,
+    this.score = '',
+    this.category = '',
+    this.intro = '',
+  });
+
+  final int rank;
+  final String bookId;
+  final String title;
+  final String author;
+  final String score;
+  final String category;
+  final String intro;
+
+  static PluginRankItem fromJson(Map<String, dynamic> j, int fallbackRank) =>
+      PluginRankItem(
+        rank: (j['rank'] as num?)?.toInt() ?? fallbackRank,
+        bookId: (j['bookId'] ?? '').toString(),
+        title: (j['title'] ?? '').toString(),
+        author: (j['author'] ?? '').toString(),
+        score: (j['score'] ?? j['hot'] ?? '').toString(),
+        category: (j['category'] ?? '').toString(),
+        intro: (j['intro'] ?? '').toString(),
+      );
+}
+
+class PluginCommentItem {
+  const PluginCommentItem({
+    required this.commentId,
+    required this.author,
+    required this.content,
+    this.likes = 0,
+    this.createdAt = '',
+  });
+
+  final String commentId;
+  final String author;
+  final String content;
+  final int likes;
+  final String createdAt;
+
+  static PluginCommentItem fromJson(Map<String, dynamic> j) =>
+      PluginCommentItem(
+        commentId: (j['commentId'] ?? j['id'] ?? '').toString(),
+        author: (j['author'] ?? j['userName'] ?? '匿名书友').toString(),
+        content: (j['content'] ?? j['text'] ?? '').toString(),
+        likes: (j['likes'] as num?)?.toInt() ?? 0,
+        createdAt: (j['createdAt'] ?? j['time'] ?? '').toString(),
+      );
+}
+
 class PluginManager extends ChangeNotifier {
   PluginManager._();
 
   static final PluginManager instance = PluginManager._();
   static const _prefsKey = 'fq_installed_plugins_v1';
+  static const _activeSourcePrefsKey = 'fq_active_book_source_id_v1';
 
   final List<InstalledPlugin> _plugins = [];
+  String? _activeSourceId;
   bool _initialized = false;
 
   List<InstalledPlugin> get plugins => List.unmodifiable(_plugins);
+
+  /// Currently selected first-class book source plugin ID, or `null` for the
+  /// built-in default source.
+  String? get activeSourceId => _activeSourceId;
+
+  /// Active enabled & non-revoked plugin source, or `null` when using the
+  /// built-in default source.
+  InstalledPlugin? get activePlugin {
+    final id = _activeSourceId;
+    if (id == null || id.isEmpty) return null;
+    for (final item in _plugins) {
+      if (item.id == id && item.enabled && !item.isRevoked) return item;
+    }
+    return null;
+  }
+
+  /// Switch the active first-class book source. Pass `null` to return to the
+  /// built-in default source.
+  Future<void> setActiveSource(String? pluginId) async {
+    await init();
+    final normalized = (pluginId == null || pluginId.trim().isEmpty)
+        ? null
+        : pluginId.trim();
+    if (normalized != null) {
+      final exists = _plugins.any(
+        (p) => p.id == normalized && p.enabled && !p.isRevoked,
+      );
+      if (!exists) {
+        throw StateError('插件未安装或未启用，无法切换为当前书源');
+      }
+    }
+    if (_activeSourceId == normalized) return;
+    _activeSourceId = normalized;
+    final prefs = await SharedPreferences.getInstance();
+    if (normalized == null) {
+      await prefs.remove(_activeSourcePrefsKey);
+    } else {
+      await prefs.setString(_activeSourcePrefsKey, normalized);
+    }
+    notifyListeners();
+  }
 
   InstalledPlugin? get activeDiscoverPlugin {
     for (final item in _plugins) {
@@ -318,6 +465,7 @@ class PluginManager extends ChangeNotifier {
     _initialized = true;
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
+    _activeSourceId = prefs.getString(_activeSourcePrefsKey);
     if (raw != null && raw.isNotEmpty) {
       try {
         final list = jsonDecode(raw);
@@ -541,6 +689,83 @@ class PluginManager extends ChangeNotifier {
       'chapterId': chapterId,
     });
     return PluginChapterContent.fromJson(data);
+  }
+
+  Future<List<PluginDiscoverItem>> home(
+    InstalledPlugin plugin, {
+    String channel = 'recommend',
+    int offset = 0,
+    int limit = 20,
+  }) async {
+    final op = plugin.hasCapability('home') ? 'home' : 'discover';
+    final data = _invokeEnvelope(plugin, op, {
+      'channel': channel,
+      'offset': offset,
+      'limit': limit,
+    });
+    final rawItems = (data['items'] as List?) ?? const [];
+    return rawItems
+        .whereType<Map>()
+        .map((e) => PluginDiscoverItem.fromJson(e.cast<String, dynamic>()))
+        .toList(growable: false);
+  }
+
+  Future<List<PluginCategoryItem>> categories(
+    InstalledPlugin plugin, {
+    int tab = 0,
+  }) async {
+    final op = plugin.hasCapability('categories') ? 'categories' : 'discover';
+    final data = _invokeEnvelope(plugin, op, {'tab': tab});
+    final rawCats =
+        (data['categories'] as List?) ?? (data['items'] as List?) ?? const [];
+    return rawCats
+        .whereType<Map>()
+        .map((e) => PluginCategoryItem.fromJson(e.cast<String, dynamic>()))
+        .where((c) => c.name.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Future<List<PluginRankItem>> rankings(
+    InstalledPlugin plugin, {
+    String rankId = 'default',
+    int offset = 0,
+    int limit = 20,
+  }) async {
+    final data = _invokeEnvelope(plugin, 'rankings', {
+      'rankId': rankId,
+      'offset': offset,
+      'limit': limit,
+    });
+    final rawItems = (data['items'] as List?) ?? const [];
+    final out = <PluginRankItem>[];
+    for (var i = 0; i < rawItems.length; i++) {
+      final item = rawItems[i];
+      if (item is Map) {
+        out.add(PluginRankItem.fromJson(item.cast<String, dynamic>(), i + 1));
+      }
+    }
+    return out;
+  }
+
+  Future<List<PluginCommentItem>> bookComments(
+    InstalledPlugin plugin,
+    String bookId, {
+    int offset = 0,
+    int limit = 20,
+  }) async {
+    final op = plugin.hasCapability('bookReviews') ? 'bookReviews' : 'comments';
+    final data = _invokeEnvelope(plugin, op, {
+      'bookId': bookId,
+      'offset': offset,
+      'limit': limit,
+    });
+    final rawItems =
+        (data['comments'] as List?) ?? (data['items'] as List?) ?? const [];
+    return rawItems
+        .whereType<Map>()
+        .map((e) => PluginCommentItem.fromJson(e.cast<String, dynamic>()))
+        .where((c) => c.content.isNotEmpty)
+        .toList(growable: false);
   }
 
   /// Disable any installed plugins listed in `revoked.json` and record reason.

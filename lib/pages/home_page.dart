@@ -21,6 +21,10 @@ import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
 import '../services/library_store.dart';
+import '../services/plugin_manager.dart';
+import '../widgets/book_source_switcher.dart';
+import 'plugin_novel_pages.dart';
+import 'plugin_source_pages.dart';
 import '../widgets/home/classic_home_feed_states.dart';
 import '../widgets/home/classic_home_skeleton.dart';
 import '../widgets/home/classic_home_stream_footer.dart';
@@ -451,6 +455,8 @@ class _HomePageState extends ConsumerState<HomePage> {
                               ),
                             ),
                             const SizedBox(width: 8),
+                            const BookSourceSwitcherChip(),
+                            const SizedBox(width: 8),
                             const HomeThemeButton(),
                             const SizedBox(width: 8),
                             OutlinedButton.icon(
@@ -498,46 +504,67 @@ class _HomePageState extends ConsumerState<HomePage> {
                         onSearch: _openSearch,
                         onCategory: _openCategory,
                       ),
-                    ValueListenableBuilder<double>(
-                      valueListenable: _tabProgress,
-                      builder: (context, progress, _) => HomeTabBar(
-                        selectedIndex: selected,
-                        onSelect: selectVisible,
-                        categories: categories,
-                        progress: progress,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _tabProgress,
+                            builder: (context, progress, _) => HomeTabBar(
+                              selectedIndex: selected,
+                              onSelect: selectVisible,
+                              categories: categories,
+                              progress: progress,
+                            ),
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.only(right: 12),
+                          child: BookSourceSwitcherChip(),
+                        ),
+                      ],
                     ),
                   ],
                   Expanded(
                     // Headers stay outside both the horizontal transform and
                     // the vertical viewport, including loading/error states.
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final gridWidth = constraints.maxWidth - homeGutter * 2;
-                        // 短页要能自己续上：没有滚动事件时，也让页面在布局后
-                        // 检查一次是否已经到底。
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) _onScroll();
-                        });
-                        return ClipRect(
-                          child: TabSwipeArea.pages(
-                            index: selected,
-                            count: categories.length,
-                            onSelect: selectVisible,
-                            // The header lives outside the swipe area, so it
-                            // cannot see the drag offset; this is how the
-                            // underline learns to follow the finger.
-                            onProgress: (value) {
-                              if (_tabProgress.value != value) {
-                                _tabProgress.value = value;
-                              }
-                            },
-                            pageBuilder: (context, target) => _buildTabPage(
-                              visibleTabs[target],
-                              gridWidth,
-                              textScale,
-                            ),
-                          ),
+                    child: ListenableBuilder(
+                      listenable: PluginManager.instance,
+                      builder: (context, _) {
+                        final activePlugin =
+                            PluginManager.instance.activePlugin;
+                        if (activePlugin != null) {
+                          return PluginSourceHomeBody(plugin: activePlugin);
+                        }
+                        return LayoutBuilder(
+                          builder: (context, constraints) {
+                            final gridWidth =
+                                constraints.maxWidth - homeGutter * 2;
+                            // 短页要能自己续上：没有滚动事件时，也让页面在布局后
+                            // 检查一次是否已经到底。
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) _onScroll();
+                            });
+                            return ClipRect(
+                              child: TabSwipeArea.pages(
+                                index: selected,
+                                count: categories.length,
+                                onSelect: selectVisible,
+                                // The header lives outside the swipe area, so it
+                                // cannot see the drag offset; this is how the
+                                // underline learns to follow the finger.
+                                onProgress: (value) {
+                                  if (_tabProgress.value != value) {
+                                    _tabProgress.value = value;
+                                  }
+                                },
+                                pageBuilder: (context, target) => _buildTabPage(
+                                  visibleTabs[target],
+                                  gridWidth,
+                                  textScale,
+                                ),
+                              ),
+                            );
+                          },
                         );
                       },
                     ),
@@ -986,6 +1013,18 @@ class _HomePageState extends ConsumerState<HomePage> {
       SliverToBoxAdapter(child: SizedBox(height: homeBottomClearance(context)));
 
   void _openSearch() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => active.supportsSearch
+              ? PluginNovelSearchPage(plugin: active)
+              : PluginSourceSearchDegradedPage(plugin: active),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       SearchRoute.open<void>(context, builder: (_) => const SearchPage()),
@@ -996,6 +1035,16 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// `turnToCategoryTab` → `//category` 路由（`BookCategoryActivity` →
   /// `KmpCategoryFragment`）；这里打开同结构的分类页。
   void _openCategory() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PluginSourceCategoryPage(plugin: active),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const CategoryPage()),
@@ -1008,6 +1057,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// Note: 榜单目录与 rank_id 的来源 — 见
   /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
   void _openRanks() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PluginSourceRankPage(plugin: active)),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const RankPage()),
