@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -31,6 +32,25 @@ class ReaderPageRipple extends StatefulWidget {
   /// Warm the program while the reader is idle, before the first touch.
   static Future<ui.FragmentProgram> preload() => _program ??=
       ui.FragmentProgram.fromAsset('assets/shaders/reader_water_ripple.frag');
+
+  /// Inverts the shader's radial reach at the touch height, so a held finger
+  /// parks the wet front at its x coordinate, including a corner-origin arc.
+  static double progressAtFinger({
+    required double x,
+    required Size size,
+    required bool forward,
+    required double originY,
+  }) {
+    final height = originY.clamp(0.0, 1.0);
+    final t = ((height - 0.5).abs() - 0.18) / (0.44 - 0.18);
+    final clamped = t.clamp(0.0, 1.0);
+    final blend = clamped * clamped * (3 - 2 * clamped);
+    final curvature = 0.12 + (size.height / size.width - 0.12) * blend;
+    final vertical = math.max(height, 1 - height) * curvature;
+    final reach = math.sqrt(1.12 * 1.12 + vertical * vertical) + 0.08;
+    final fieldX = forward ? x / size.width : 1 - x / size.width;
+    return ((1.12 - fieldX - 0.04) / (reach - 0.04)).clamp(0.0, 1.0);
+  }
 
   @override
   State<ReaderPageRipple> createState() => _ReaderPageRippleState();

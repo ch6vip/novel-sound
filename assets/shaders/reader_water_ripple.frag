@@ -19,7 +19,9 @@ void main() {
   float envelope = sin(uProgress * 3.14159265);
   // References 1/2 have an almost straight front; a corner touch in reference
   // 3 produces a broad arc. Keep the touch centre fixed during each turn.
-  float curvature = mix(0.12, 1.0,
+  // A corner wave is circular in physical pixels, rather than stretched
+  // vertically by the portrait page's aspect ratio.
+  float curvature = mix(0.12, uSize.y / uSize.x,
       smoothstep(0.18, 0.44, abs(uOriginY - 0.5)));
   vec2 q = vec2(x - 1.12, (uv.y - uOriginY) * curvature);
   float distanceToOrigin = length(q);

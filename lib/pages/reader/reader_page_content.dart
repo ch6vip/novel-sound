@@ -20,7 +20,17 @@ extension _ReaderPageContent on _ReaderPageState {
       // so the boundary slides instead of flashing the loading spinner.
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: _toggleControls,
+        onTapUp: (details) {
+          if (_preferences.pageTurnStyle != ReaderPageTurnStyle.ripple ||
+              _controlsVisible) {
+            _toggleControls();
+          } else {
+            _handleTapZone(
+              details.localPosition,
+              BoxConstraints.tight(chapterTurn.spec.viewport),
+            );
+          }
+        },
         child: ImageFiltered(
           key: const ValueKey('reader-negative-brightness-filter'),
           imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),

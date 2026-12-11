@@ -344,6 +344,9 @@ extension _ReaderPageProgress on _ReaderPageState {
           _bookmarkedPagesFor(layout).contains(_pageIndex),
       bookmarkColor: _effectivePreset.selectionAccentColor,
       rippleOriginY: _pagedKey.currentState?.rippleOriginY ?? 0.5,
+      queuedDirections: _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple
+          ? _pagedKey.currentState?.pendingTurnDirections ?? <int>[]
+          : <int>[],
     );
   }
 
@@ -653,7 +656,23 @@ extension _ReaderPageProgress on _ReaderPageState {
       _autoReadManualTurns++;
     }
     try {
-      if (_loading || !_progressReady || _changingChapter) return;
+      if (_loading || !_progressReady || _changingChapter) {
+        final turn = _chapterTurnRequest;
+        if (!automatic &&
+            _paged &&
+            !einkModeNotifier.value &&
+            _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple) {
+          if (turn != null && turn.queuedDirections.length < 3) {
+            turn.queuedDirections.add(direction.sign);
+          } else if (turn == null &&
+              (_pagedKey.currentState?.awaitingChapter ?? false)) {
+            // Progress is saved before the chapter snapshot exists. The old
+            // pager still owns accepted input until that snapshot is taken.
+            await _pagedKey.currentState?.turnPage(direction);
+          }
+        }
+        return;
+      }
       if (_nativeEpub) {
         if (!automatic) _takeOverListening();
         final position = _epubPosition;

@@ -180,6 +180,32 @@ void main() {
       );
     });
 
+    test(
+      'ripple finger progress follows the radial front in both directions',
+      () {
+        const size = Size(400, 800);
+        for (final origin in [0.5, 0.9]) {
+          final progress = ReaderPageRipple.progressAtFinger(
+            x: 160,
+            size: size,
+            forward: true,
+            originY: origin,
+          );
+          expect(progress, greaterThan(0));
+          expect(progress, lessThan(1));
+          expect(
+            ReaderPageRipple.progressAtFinger(
+              x: 240,
+              size: size,
+              forward: false,
+              originY: origin,
+            ),
+            closeTo(progress, 0.00001),
+          );
+        }
+      },
+    );
+
     testWidgets('retreat cancels without committing the page', (tester) async {
       final pages = <int>[];
       final state = await _pumpRipple(tester, pages);
@@ -241,6 +267,22 @@ void main() {
       await tester.pump();
       expect(state.currentPage, 1);
       expect(find.byType(ReaderPageRipple), findsNothing);
+    });
+
+    testWidgets('a rejected boundary does not strand the next queued turn', (
+      tester,
+    ) async {
+      final pages = <int>[];
+      final state = await _pumpRipple(tester, pages);
+      await state.turnPage(1, animate: false);
+      await tester.pump();
+      unawaited(state.turnPage(-1));
+      unawaited(state.turnPage(-1));
+      unawaited(state.turnPage(1));
+      await _settleRipple(tester, state);
+      expect(state.currentPage, 1);
+      expect(pages, [1, 0, 1]);
+      expect(state.isTurning, isFalse);
     });
   });
 
