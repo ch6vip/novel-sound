@@ -29,11 +29,10 @@ enum ReaderDialogueHighlightStyle { automatic, background, underline }
 /// Note: 兼容旧开关的迁移见 .agents/notes/implemented/feature/2026-10-15-reader-info-modes.md
 enum ReaderInfoMode { hidden, compact, detailed }
 
-/// Page-turn animation for paged mode, mirroring the official 翻页方式 row:
-/// the new page slides in normally (平移), slides over a pinned outgoing page
-/// (覆盖), or appears instantly (无). See
-/// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-enum ReaderPageTurnStyle { cover, slide, curl, none }
+/// Page-turn animation for Flutter paged text: slide, cover, simulation,
+/// instant, or a directional water-ripple dissolve between stationary pages.
+/// Persisted by name, so adding a style preserves older saved preferences.
+enum ReaderPageTurnStyle { cover, slide, curl, none, ripple }
 
 /// Column layout for paged reading:
 /// [auto] switches to a two-column spread on tablet/desktop landscape

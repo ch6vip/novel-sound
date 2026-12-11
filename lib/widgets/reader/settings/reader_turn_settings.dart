@@ -20,6 +20,22 @@ class ReaderTurnSettings extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       _turnRow(),
+      ReaderSettingsRow(
+        label: '特效',
+        child: ReaderSettingsChipRow(
+          children: [
+            ReaderSettingsChip(
+              key: const ValueKey('reader-turn-ripple'),
+              label: '水波纹',
+              selected:
+                  value.pageMode == ReaderPageMode.paged &&
+                  !value.instantSwipeTurn &&
+                  value.pageTurnStyle == ReaderPageTurnStyle.ripple,
+              onTap: () => _selectPagedStyle(ReaderPageTurnStyle.ripple),
+            ),
+          ],
+        ),
+      ),
       if (value.pageMode == ReaderPageMode.scroll)
         ReaderScrollModeSetting(
           value: value.scrollChapterMode,
@@ -56,7 +72,7 @@ class ReaderTurnSettings extends StatelessWidget {
             selected: style(ReaderPageTurnStyle.slide),
             onTap: () => _selectPagedStyle(ReaderPageTurnStyle.slide),
           ),
-          // 与偏好设置页的「翻页动画」四项对齐。墨水屏用户在这一行找不到
+          // 与偏好设置页的「翻页动画」对齐。墨水屏用户在这一行找不到
           // 无动画入口，只能去别处翻「无动画翻页」开关，反馈见 #524。
           // 选中态不受 instantSwipeTurn 影响：那个开关同样意味着零动画，
           // 此时其余样式 chip 全灭，这一项仍要亮着才对得上现状。

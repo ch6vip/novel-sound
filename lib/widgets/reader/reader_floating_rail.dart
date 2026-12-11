@@ -243,7 +243,7 @@ class _ReaderFloatingRailState extends State<ReaderFloatingRail> {
     ),
     ReaderFloatingTool.pageAnim => _choices(
       '翻页动画',
-      const {0: '覆盖', 1: '滑动', 2: '仿真', 3: '滚动', 4: '无动画'},
+      const {0: '覆盖', 1: '滑动', 2: '仿真', 3: '滚动', 4: '无动画', 5: '水波纹'},
       widget.pageAnim,
       widget.onPageAnimSelected,
     ),

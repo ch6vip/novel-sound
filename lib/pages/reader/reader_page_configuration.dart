@@ -423,13 +423,20 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       ReaderPageTurnStyle.cover,
       ReaderPageTurnStyle.slide,
       ReaderPageTurnStyle.none,
+      ReaderPageTurnStyle.ripple,
     ];
     _previewPreferences(
       index == 3
           ? _preferences.copyWith(pageMode: ReaderPageMode.scroll)
           : _preferences.copyWith(
               pageMode: ReaderPageMode.paged,
-              pageTurnStyle: styles[index == 4 ? 3 : index.clamp(0, 2)],
+              pageTurnStyle:
+                  styles[index == 5
+                      ? 4
+                      : index == 4
+                      ? 3
+                      : index.clamp(0, 2)],
+              instantSwipeTurn: false,
             ),
     );
     unawaited(_savePreferences());

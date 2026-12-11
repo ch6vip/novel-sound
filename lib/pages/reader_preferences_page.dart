@@ -376,6 +376,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                       '无动画',
                       _value.pageTurnStyle == ReaderPageTurnStyle.none,
                     ),
+                    _Choice(
+                      '水波纹',
+                      _value.pageTurnStyle == ReaderPageTurnStyle.ripple,
+                    ),
                   ],
                   onSelected: (index) => _apply(
                     (value) => value.copyWith(
@@ -384,6 +388,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                           0 => style == ReaderPageTurnStyle.slide,
                           1 => style == ReaderPageTurnStyle.cover,
                           2 => style == ReaderPageTurnStyle.curl,
+                          4 => style == ReaderPageTurnStyle.ripple,
                           _ => style == ReaderPageTurnStyle.none,
                         },
                       ),

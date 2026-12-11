@@ -6,9 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_page_curl.dart';
+import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 void main() {
@@ -160,6 +162,86 @@ void main() {
     SharedPreferences.setMockInitialValues({'reader_page_turn_style': 'curl'});
     final loaded = await ReaderPreferences.load();
     expect(loaded.pageTurnStyle, ReaderPageTurnStyle.curl);
+  });
+
+  group('water ripple settlement', () {
+    setUpAll(() async {
+      // Asset I/O must start outside any widget test's disposable fake zone.
+      await ReaderPageRipple.preload();
+    });
+    test('ripple style survives save and reload', () async {
+      SharedPreferences.setMockInitialValues({});
+      await const ReaderPreferences(
+        pageTurnStyle: ReaderPageTurnStyle.ripple,
+      ).save();
+      expect(
+        (await ReaderPreferences.load()).pageTurnStyle,
+        ReaderPageTurnStyle.ripple,
+      );
+    });
+
+    testWidgets('retreat cancels without committing the page', (tester) async {
+      final pages = <int>[];
+      final state = await _pumpRipple(tester, pages);
+      final gesture = await tester.startGesture(const Offset(340, 400));
+      await gesture.moveBy(const Offset(-160, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      expect(find.byType(ReaderPageRipple), findsOneWidget);
+      await gesture.moveBy(const Offset(80, 0));
+      await gesture.up();
+      await _settleRipple(tester, state);
+      expect(state.currentPage, 0);
+      expect(pages, isEmpty);
+      expect(find.byType(ReaderPageRipple), findsNothing);
+    });
+
+    testWidgets('an exact drag endpoint commits and unlocks', (tester) async {
+      final pages = <int>[];
+      final state = await _pumpRipple(tester, pages);
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.trackpad,
+      );
+      const center = Offset(200, 400);
+      await gesture.panZoomStart(center);
+      await gesture.panZoomUpdate(center, pan: const Offset(-40, 0));
+      await tester.pump();
+      await gesture.panZoomUpdate(center, pan: const Offset(-500, 0));
+      await tester.pump();
+      await gesture.panZoomEnd();
+      await _settleRipple(tester, state);
+      expect(state.currentPage, 1);
+      expect(pages, [1]);
+      expect(state.isTurning, isFalse);
+    });
+
+    testWidgets('rapid turns settle in order and can reverse', (tester) async {
+      final pages = <int>[];
+      final state = await _pumpRipple(tester, pages);
+      unawaited(state.turnPage(1));
+      unawaited(state.turnPage(1));
+      unawaited(state.turnPage(-1));
+      await _settleRipple(tester, state);
+      expect(pages, [1, 2, 1]);
+      expect(state.currentPage, 1);
+    });
+
+    testWidgets('enabling e-ink cancels an in-flight ripple', (tester) async {
+      final pages = <int>[];
+      final state = await _pumpRipple(tester, pages);
+      unawaited(state.turnPage(1));
+      await tester.pump();
+      einkModeNotifier.value = true;
+      await tester.pump();
+      expect(find.byType(ReaderPageRipple), findsNothing);
+      expect(state.currentPage, 0);
+      expect(state.isTurning, isFalse);
+      await state.turnPage(1);
+      await tester.pump();
+      expect(state.currentPage, 1);
+      expect(find.byType(ReaderPageRipple), findsNothing);
+    });
   });
 
   group('ReaderPagedView with curl', () {
@@ -879,6 +961,60 @@ ReaderChapterLayout _twoPageLayout() {
     'queued gestures require at least three pages',
   );
   return layout;
+}
+
+Future<ReaderPagedViewState> _pumpRipple(
+  WidgetTester tester,
+  List<int> pages,
+) async {
+  await tester.binding.setSurfaceSize(const Size(400, 800));
+  addTearDown(() async {
+    einkModeNotifier.value = false;
+    await tester.binding.setSurfaceSize(null);
+  });
+  final key = GlobalKey<ReaderPagedViewState>();
+  final layout = _twoPageLayout();
+  var index = 0;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: StatefulBuilder(
+        builder: (context, setState) => ReaderPagedView(
+          key: key,
+          layout: layout,
+          pageIndex: index,
+          hasPreviousChapter: false,
+          hasNextChapter: true,
+          onPageChanged: (page) {
+            pages.add(page);
+            setState(() => index = page);
+          },
+          onBoundary: (_) async {},
+          onDragStart: () {},
+          turnStyle: ReaderPageTurnStyle.ripple,
+          backgroundColor: Colors.white,
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  return key.currentState!;
+}
+
+Future<void> _settleRipple(
+  WidgetTester tester,
+  ReaderPagedViewState state,
+) async {
+  for (var frame = 0; frame < 120; frame++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    if (!state.isTurning) {
+      expect(tester.takeException(), isNull);
+      return;
+    }
+  }
+  fail('ripple did not settle');
 }
 
 ReaderChapterLayout _onePageLayout() {
