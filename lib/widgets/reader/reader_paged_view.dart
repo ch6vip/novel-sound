@@ -1196,23 +1196,18 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           });
           widget.onDragStart();
         }
-        if (_curlTurn == null) return;
-        final width = MediaQuery.sizeOf(context).width;
-        final progress = _effectiveTurnStyle == ReaderPageTurnStyle.ripple
-            ? ReaderPageRipple.progressAtFinger(
-                x: details.localPosition.dx,
-                size: context.size!,
-                forward: _curlTurn!.direction > 0,
-                originY: _rippleOriginY,
-              )
-            : (delta.abs() / width).clamp(0.0, 1.0);
         // Legado's isCancel, recomputed on every move from the finger's
         // absolute x: forward turns retreat when dx grows, backward turns
         // when dx shrinks. A retreat flips it on, a renewed advance flips
         // it back off. Comparing dx (not |delta|) keeps the verdict right
         // when the finger crosses back past the drag start. The 2px
         // deadband absorbs touch jitter.
-        final direction = _curlTurn!.direction;
+        final direction =
+            _curlTurn?.direction ??
+            (_effectiveTurnStyle == ReaderPageTurnStyle.ripple
+                ? _curlDragEdge
+                : null);
+        if (direction == null) return;
         final retreated = direction > 0 ? dx > prevDx + 2 : dx < prevDx - 2;
         final advanced = direction > 0 ? dx < prevDx - 2 : dx > prevDx + 2;
         if (retreated) {
@@ -1220,6 +1215,16 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         } else if (advanced) {
           _curlDragCancelled = false;
         }
+        if (_curlTurn == null) return;
+        final width = MediaQuery.sizeOf(context).width;
+        final progress = _effectiveTurnStyle == ReaderPageTurnStyle.ripple
+            ? ReaderPageRipple.progressAtFinger(
+                x: details.localPosition.dx,
+                size: context.size!,
+                forward: direction > 0,
+                originY: _rippleOriginY,
+              )
+            : (delta.abs() / width).clamp(0.0, 1.0);
         // Painted as-is: no easing between the finger and the fold.
         _curlAnimation.value = progress;
       },
@@ -1235,7 +1240,11 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         _curlDragEdge = null;
         if (edge != null) {
           final delta = _curlDragLastDx - _curlDragStartDx;
-          if (delta.abs() > 32) unawaited(_requestBoundary(edge));
+          if (delta.abs() > 32 &&
+              (_effectiveTurnStyle != ReaderPageTurnStyle.ripple ||
+                  !_curlDragCancelled)) {
+            unawaited(_requestBoundary(edge));
+          }
           return;
         }
         final turn = _curlTurn;

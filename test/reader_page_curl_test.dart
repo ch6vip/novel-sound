@@ -242,6 +242,24 @@ void main() {
       expect(state.isTurning, isFalse);
     });
 
+    testWidgets('retreat at a chapter edge cancels even beyond the threshold', (
+      tester,
+    ) async {
+      final boundaries = <int>[];
+      final state = await _pumpRipple(tester, [], boundaries: boundaries);
+      state.followPage(_twoPageLayout().pages.length - 1);
+      await tester.pump();
+      final gesture = await tester.startGesture(const Offset(340, 400));
+      await gesture.moveTo(const Offset(280, 400));
+      await gesture.moveTo(const Offset(160, 400));
+      await gesture.moveTo(const Offset(100, 400));
+      await gesture.moveTo(const Offset(200, 400));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(boundaries, isEmpty);
+      expect(state.isTurning, isFalse);
+    });
+
     testWidgets('rapid turns settle in order and can reverse', (tester) async {
       final pages = <int>[];
       final state = await _pumpRipple(tester, pages);
@@ -1007,8 +1025,9 @@ ReaderChapterLayout _twoPageLayout() {
 
 Future<ReaderPagedViewState> _pumpRipple(
   WidgetTester tester,
-  List<int> pages,
-) async {
+  List<int> pages, {
+  List<int>? boundaries,
+}) async {
   await tester.binding.setSurfaceSize(const Size(400, 800));
   addTearDown(() async {
     einkModeNotifier.value = false;
@@ -1030,7 +1049,7 @@ Future<ReaderPagedViewState> _pumpRipple(
             pages.add(page);
             setState(() => index = page);
           },
-          onBoundary: (_) async {},
+          onBoundary: (direction) async => boundaries?.add(direction),
           onDragStart: () {},
           turnStyle: ReaderPageTurnStyle.ripple,
           backgroundColor: Colors.white,
