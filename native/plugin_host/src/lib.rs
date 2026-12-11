@@ -125,6 +125,31 @@ fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
         } else {
             format!("/api/v1/comments/{id}/replies?{query}")
         }
+    } else if upstream_url.contains("/reading/bookapi/audio/v") {
+        let id = extract_query_param(upstream_url, "book_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing book_id for audio".to_string())?;
+        format!("/api/v1/audio/books/{id}")
+    } else if upstream_url.contains("/reading/bookapi/video/v") {
+        let id = extract_query_param(upstream_url, "item_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing item_id for video".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/videos/{id}")
+        } else {
+            format!("/api/v1/videos/{id}?{query}")
+        }
+    } else if upstream_url.contains("/reading/bookapi/manga/v") {
+        let id = extract_query_param(upstream_url, "item_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing item_id for manga".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/manga/{id}")
+        } else {
+            format!("/api/v1/manga/{id}?{query}")
+        }
     } else {
         return Err(format!("unsupported signed route: {upstream_url}"));
     };

@@ -135,6 +135,16 @@ class InstalledPlugin {
   bool get supportsCommentReplies => hasCapability('commentReplies');
   bool get supportsNovelFullChain =>
       supportsSearch && supportsDetail && supportsChapters && supportsContent;
+  bool get supportsAudio => hasCapability('audio');
+  bool get supportsDrama => hasCapability('drama');
+  bool get supportsMotionComic => hasCapability('motion_comic');
+  bool get supportsComic => hasCapability('comic');
+  bool get supportsAllFiveMediaTypes =>
+      supportsNovelFullChain &&
+      supportsAudio &&
+      supportsDrama &&
+      supportsMotionComic &&
+      supportsComic;
   bool get isRevoked => revokedReason != null && revokedReason!.isNotEmpty;
 
   List<String> get capabilityLabels {
