@@ -1,6 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/media_item.dart';
+import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
+import '../services/shelf_store.dart';
+import 'reader_page.dart';
 
 /// 通用插件小说搜索页：由已启用的小说书源插件 `search` 接口提供真实上游搜索结果。
 class PluginNovelSearchPage extends StatefulWidget {
@@ -121,7 +125,8 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   }
 }
 
-/// 通用插件小说详情与目录页：由插件 `detail` 与 `chapters` 接口喂数据。
+/// 通用插件小说详情与目录页：由插件 `detail` 与 `chapters` 喂数据，
+/// 支持加入书架，点击章节直接进入主阅读器 [ReaderPage]（完整翻页/排版/主题/历史/章节缓存）。
 class PluginNovelDetailPage extends StatefulWidget {
   const PluginNovelDetailPage({
     super.key,
@@ -143,11 +148,38 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   List<PluginChapterItem> _chapters = const [];
   String? _error;
   bool _loading = true;
+  bool _inShelf = false;
+
+  String get _scopedBookId =>
+      historyStorageKeyFor(widget.bookId, 'book', source: widget.plugin.id);
 
   @override
   void initState() {
     super.initState();
+    _inShelf = ShelfStore.instance.contains(_scopedBookId, '小说');
     _load();
+  }
+
+  MediaItem _buildShelfItem() {
+    return MediaItem(
+      id: _scopedBookId,
+      title: _detail?.title ?? widget.initialTitle,
+      author: _detail?.author ?? '',
+      cover: '',
+      badge: _detail?.category ?? '',
+      ep: _chapters.isNotEmpty ? '${_chapters.length}章' : '',
+      kind: 'book',
+    );
+  }
+
+  Future<void> _toggleShelf() async {
+    final item = _buildShelfItem();
+    final added = await ShelfStore.instance.toggle(item);
+    if (!mounted) return;
+    setState(() => _inShelf = added);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(added ? '已加入书架' : '已移出书架')));
   }
 
   Future<void> _load() async {
@@ -179,15 +211,35 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     }
   }
 
-  void _openChapter(int index) {
+  void _openInMainReader(int index) {
+    final readerChapters = _chapters
+        .map(
+          (c) => Chapter(
+            itemId: c.chapterId,
+            title: c.title,
+            volumeName: c.volume,
+          ),
+        )
+        .toList(growable: false);
+
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => PluginNovelReaderPage(
-          plugin: widget.plugin,
-          bookId: widget.bookId,
-          bookTitle: _detail?.title ?? widget.initialTitle,
-          chapters: _chapters,
-          initialIndex: index,
+        builder: (_) => ReaderPage(
+          bookId: _scopedBookId,
+          title: _detail?.title ?? widget.initialTitle,
+          cover: '',
+          chapters: readerChapters,
+          startIndex: index,
+          localOnly: true,
+          shelfItem: _buildShelfItem(),
+          chapterLoader: (chapter) async {
+            final res = await PluginManager.instance.content(
+              widget.plugin,
+              widget.bookId,
+              chapter.itemId,
+            );
+            return res.paragraphs.join('\n');
+          },
         ),
       ),
     );
@@ -225,11 +277,23 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 12),
-                      if (_chapters.isNotEmpty)
-                        FilledButton(
-                          onPressed: () => _openChapter(0),
-                          child: const Text('开始阅读'),
-                        ),
+                      Row(
+                        children: [
+                          if (_chapters.isNotEmpty)
+                            FilledButton(
+                              onPressed: () => _openInMainReader(0),
+                              child: const Text('开始阅读'),
+                            ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: _toggleShelf,
+                            icon: Icon(
+                              _inShelf ? Icons.bookmark : Icons.bookmark_border,
+                            ),
+                            label: Text(_inShelf ? '已在书架' : '加入书架'),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -242,155 +306,13 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                       return ListTile(
                         dense: true,
                         title: Text(c.title),
-                        onTap: () => _openChapter(i),
+                        onTap: () => _openInMainReader(i),
                       );
                     },
                   ),
                 ),
               ],
             ),
-    );
-  }
-}
-
-/// 通用插件阅读器：由插件 `content` 接口提供段落正文，支持翻章与字号调节。
-class PluginNovelReaderPage extends StatefulWidget {
-  const PluginNovelReaderPage({
-    super.key,
-    required this.plugin,
-    required this.bookId,
-    required this.bookTitle,
-    required this.chapters,
-    required this.initialIndex,
-  });
-
-  final InstalledPlugin plugin;
-  final String bookId;
-  final String bookTitle;
-  final List<PluginChapterItem> chapters;
-  final int initialIndex;
-
-  @override
-  State<PluginNovelReaderPage> createState() => _PluginNovelReaderPageState();
-}
-
-class _PluginNovelReaderPageState extends State<PluginNovelReaderPage> {
-  late int _index = widget.initialIndex;
-  PluginChapterContent? _content;
-  String? _error;
-  bool _loading = true;
-  double _fontSize = 18;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadChapter();
-  }
-
-  Future<void> _loadChapter() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final ch = widget.chapters[_index];
-      final res = await PluginManager.instance.content(
-        widget.plugin,
-        widget.bookId,
-        ch.chapterId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _content = res;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final current = widget.chapters[_index];
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(current.title),
-        actions: [
-          IconButton(
-            tooltip: '减小字号',
-            icon: const Icon(Icons.text_decrease),
-            onPressed: () =>
-                setState(() => _fontSize = (_fontSize - 2).clamp(14, 28)),
-          ),
-          IconButton(
-            tooltip: '增大字号',
-            icon: const Icon(Icons.text_increase),
-            onPressed: () =>
-                setState(() => _fontSize = (_fontSize + 2).clamp(14, 28)),
-          ),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Center(child: Text('加载正文失败：$_error'))
-          : ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              itemCount: (_content?.paragraphs.length ?? 0) + 1,
-              itemBuilder: (ctx, i) {
-                if (i == 0) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: Text(
-                      _content!.title.isNotEmpty
-                          ? _content!.title
-                          : current.title,
-                      style: TextStyle(
-                        fontSize: _fontSize + 4,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  );
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: Text(
-                    '　　${_content!.paragraphs[i - 1]}',
-                    style: TextStyle(fontSize: _fontSize, height: 1.8),
-                  ),
-                );
-              },
-            ),
-      bottomNavigationBar: BottomAppBar(
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            TextButton(
-              onPressed: _index > 0
-                  ? () {
-                      setState(() => _index--);
-                      _loadChapter();
-                    }
-                  : null,
-              child: const Text('上一章'),
-            ),
-            Text('${_index + 1} / ${widget.chapters.length}'),
-            TextButton(
-              onPressed: _index + 1 < widget.chapters.length
-                  ? () {
-                      setState(() => _index++);
-                      _loadChapter();
-                    }
-                  : null,
-              child: const Text('下一章'),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
