@@ -82,13 +82,15 @@ class ThemeBackdrop extends StatelessWidget {
     }
     if (hasEffect) {
       layers.add(
-        _ThemeEffectLayer(
-          key: const ValueKey('theme-effects-layer'),
-          colors: palette,
-          mode: effectMode,
-          animate:
-              effectMode == 'aurora' &&
-              !MediaQuery.disableAnimationsOf(context),
+        RepaintBoundary(
+          child: _ThemeEffectLayer(
+            key: const ValueKey('theme-effects-layer'),
+            colors: palette,
+            mode: effectMode,
+            animate:
+                effectMode == 'aurora' &&
+                !MediaQuery.disableAnimationsOf(context),
+          ),
         ),
       );
     }
@@ -125,30 +127,56 @@ class _ThemeEffectLayer extends StatefulWidget {
 }
 
 class _ThemeEffectLayerState extends State<_ThemeEffectLayer>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _motion = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 22),
   );
+  bool _appActive = true;
+  bool _tickerEnabled = true;
 
   @override
   void initState() {
     super.initState();
-    if (widget.animate) _motion.repeat();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
+    _syncAnimation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _syncAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_appActive == active) return;
+    _appActive = active;
+    _syncAnimation();
   }
 
   @override
   void didUpdateWidget(covariant _ThemeEffectLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.animate && !_motion.isAnimating) {
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    final shouldAnimate = widget.animate && _appActive && _tickerEnabled;
+    if (shouldAnimate && !_motion.isAnimating) {
       _motion.repeat();
-    } else if (!widget.animate && _motion.isAnimating) {
+    } else if (!shouldAnimate && _motion.isAnimating) {
       _motion.stop();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _motion.dispose();
     super.dispose();
   }

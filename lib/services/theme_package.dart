@@ -7,6 +7,25 @@ import 'app_theme_style.dart';
 /// Versioned, device-local theme data. Layout tokens come from [baseStyle].
 /// Future capabilities belong in [extensions], never in executable code.
 @immutable
+class ThemeContrastIssue {
+  const ThemeContrastIssue({
+    required this.brightness,
+    required this.surfaceLabel,
+    required this.textLabel,
+    required this.ratio,
+  });
+
+  final Brightness brightness;
+  final String surfaceLabel;
+  final String textLabel;
+  final double ratio;
+
+  String get brightnessLabel => brightness == Brightness.light ? '白天' : '夜间';
+
+  String get description =>
+      '$brightnessLabel · $surfaceLabel与$textLabel ${ratio.toStringAsFixed(2)}:1';
+}
+
 class ThemePackage {
   const ThemePackage({
     required this.id,
@@ -101,16 +120,24 @@ class ThemePackage {
     );
   }
 
-  List<String> get contrastWarnings => [
-    for (final entry in [('浅色', light), ('深色', dark)])
+  List<ThemeContrastIssue> get contrastIssues => [
+    for (final entry in [(Brightness.light, light), (Brightness.dark, dark)])
       for (final surface in [
         ('背景', entry.$2.background),
         ('卡片', entry.$2.card),
       ])
         for (final text in [('正文', entry.$2.text), ('次要文字', entry.$2.muted)])
           if (ThemeColors.contrast(surface.$2, text.$2) < 4.5)
-            '${entry.$1} · ${surface.$1}与${text.$1} '
-                '${ThemeColors.contrast(surface.$2, text.$2).toStringAsFixed(2)}:1',
+            ThemeContrastIssue(
+              brightness: entry.$1,
+              surfaceLabel: surface.$1,
+              textLabel: text.$1,
+              ratio: ThemeColors.contrast(surface.$2, text.$2),
+            ),
+  ];
+
+  List<String> get contrastWarnings => [
+    for (final issue in contrastIssues) issue.description,
   ];
 
   /// Phase two and three presentation options.  They intentionally remain

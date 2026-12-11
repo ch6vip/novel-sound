@@ -810,6 +810,32 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-section-background')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const ValueKey('theme-section-background')));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-background-effect')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('渐变'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('渐变'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-section-other')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const ValueKey('theme-section-other')));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
       find.byKey(const ValueKey('theme-navigation-icons')),
       240,
       scrollable: find.byType(Scrollable).first,
@@ -842,13 +868,6 @@ void main() {
     await tester.tap(find.text('封面标题渐变遮罩'));
     await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('theme-background-effect')),
-      240,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.tap(find.text('渐变'));
-    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('theme-save')));
     await tester.pumpAndSettle();
     if (find.text('文字对比度偏低').evaluate().isNotEmpty) {
@@ -864,6 +883,144 @@ void main() {
     expect(presentation.covers.overlay, isTrue);
     expect(presentation.effects.resolvedMode, 'gradient');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('aurora backdrop stops animating when backgrounded or covered', (
+    tester,
+  ) async {
+    const colors = ThemeColors(
+      accent: Color(0xff356952),
+      background: Color(0xffeef3ed),
+      card: Color(0xfffafcf8),
+      text: Color(0xff20372b),
+      muted: Color(0xff526a5b),
+    );
+    const presentation = ThemePresentation(
+      effects: ThemeEffectsSpec(mode: 'aurora', gradient: true),
+    );
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(
+          body: ThemeBackdrop(
+            presentation: presentation,
+            colors: colors,
+            brightness: Brightness.light,
+            child: Center(child: Text('动态背景页')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    final initialGradient =
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('theme-effects-gradient')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .gradient;
+    await tester.pump(const Duration(seconds: 2));
+    final runningGradient =
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('theme-effects-gradient')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .gradient;
+    expect(runningGradient, isNot(equals(initialGradient)));
+
+    // App backgrounded -> animation stops.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    final pausedGradient =
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('theme-effects-gradient')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .gradient;
+    await tester.pump(const Duration(seconds: 2));
+    final stillPausedGradient =
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('theme-effects-gradient')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .gradient;
+    expect(stillPausedGradient, equals(pausedGradient));
+
+    // Resumed -> animation runs again.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    final resumedGradient =
+        (tester
+                    .widget<DecoratedBox>(
+                      find.byKey(const ValueKey('theme-effects-gradient')),
+                    )
+                    .decoration
+                as BoxDecoration)
+            .gradient;
+    expect(resumedGradient, isNot(equals(stillPausedGradient)));
+
+    // Covered by another opaque route -> TickerMode disables and stops.
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('覆盖页')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('low contrast warning shows day/night and jumps to color editor', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AppThemeStyleStore();
+    final lowContrast = ThemePackage(
+      id: 'custom.low',
+      name: '低对比度测试',
+      baseStyle: AppThemeStyle.classic,
+      radius: 12,
+      light: const ThemeColors(
+        accent: Color(0xff356952),
+        background: Color(0xfff5f5f5),
+        card: Color(0xffffffff),
+        text: Color(0xffdddddd),
+        muted: Color(0xff526a5b),
+      ),
+      dark: const ThemeColors(
+        accent: Color(0xff93c9aa),
+        background: Color(0xff14231b),
+        card: Color(0xff213329),
+        text: Color(0xffe6f0e8),
+        muted: Color(0xffa2bbaa),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ThemeEditorPage(
+          store: store,
+          baseStyle: AppThemeStyle.classic,
+          package: lowContrast,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('theme-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('文字对比度偏低'), findsOneWidget);
+    expect(find.textContaining('白天 · 背景与正文'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('theme-contrast-jump-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('编辑正文'), findsOneWidget);
   });
 }
 
