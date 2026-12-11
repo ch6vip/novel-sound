@@ -3,6 +3,7 @@
 uniform vec2 uSize;
 uniform float uProgress;
 uniform float uForward;
+uniform float uOriginY;
 uniform sampler2D uOutgoing;
 uniform sampler2D uIncoming;
 out vec4 fragColor;
@@ -16,23 +17,30 @@ void main() {
   // Mirror the entire field, including its corrugated edge, for a back turn.
   float x = mix(1.0 - uv.x, uv.x, uForward);
   float envelope = sin(uProgress * 3.14159265);
-  float bend = sin(uv.y * 9.0 + uProgress * 2.1) * 0.042
-             + sin(uv.y * 23.0 - uProgress * 3.5) * 0.014;
-  float front = 1.13 - uProgress * 1.26 + bend * envelope;
-  float d = x - front;
-  float band = exp(-d * d / 0.006);
-  float ripple = sin(d * 66.0 - uProgress * 5.0 + uv.y * 3.0);
-  float direction = mix(1.0, -1.0, uForward);
-  vec2 displacement = vec2(
-    direction * ripple * 0.026,
-    sin(uv.y * 19.0 + d * 38.0) * 0.006
-  ) * band * envelope;
+  // References 1/2 have an almost straight front; a corner touch in reference
+  // 3 produces a broad arc. Keep the touch centre fixed during each turn.
+  float curvature = mix(0.12, 1.0,
+      smoothstep(0.18, 0.44, abs(uOriginY - 0.5)));
+  vec2 q = vec2(x - 1.12, (uv.y - uOriginY) * curvature);
+  float distanceToOrigin = length(q);
+  float reach = length(vec2(1.12,
+      max(uOriginY, 1.0 - uOriginY) * curvature)) + 0.08;
+  float bend = sin(uv.y * 12.0 + uProgress * 2.1) * 0.020
+             + sin(uv.y * 31.0 - uProgress * 3.5) * 0.008;
+  float d = mix(0.04, reach, uProgress) - distanceToOrigin
+          + bend * envelope;
+  float band = exp(-d * d / 0.0032);
+  float ripple = sin(d * 90.0 - uProgress * 4.0 + uv.y * 3.0);
+  vec2 normal = q / max(distanceToOrigin, 0.001);
+  normal.y *= curvature;
+  normal.x *= mix(-1.0, 1.0, uForward);
+  vec2 displacement = normal * ripple * 0.032 * band * envelope;
 
   // A narrow, irregular wet edge; text outside the wave stays motionless.
   float grain = sin(uv.y * 137.0 + sin(uv.y * 51.0) * 2.0
                     + x * 43.0) * 0.006 * envelope;
-  float reveal = smoothstep(-0.025, 0.025, d + grain);
-  vec2 smear = vec2(direction * 0.013, 0.002) * band * envelope;
+  float reveal = smoothstep(-0.019, 0.019, d + grain);
+  vec2 smear = normal * 0.018 * band * envelope;
   vec2 oldUV = uv + displacement;
   vec2 newUV = uv - displacement * 0.65;
   vec4 oldInk = texture(uOutgoing, bounded(oldUV)) * 0.50
@@ -42,6 +50,14 @@ void main() {
               + texture(uIncoming, bounded(newUV + smear)) * 0.25
               + texture(uIncoming, bounded(newUV - smear)) * 0.15;
   fragColor = mix(oldInk, newInk, reveal);
+  // A soft wet rim remains visible between lines as in the recordings. Keep
+  // it local to the front, so the page and its background never slide or fade.
+  float shadowDistance = (d + 0.018) / 0.018;
+  float lightDistance = (d - 0.014) / 0.024;
+  float shadow = exp(-shadowDistance * shadowDistance);
+  float light = exp(-lightDistance * lightDistance);
+  fragColor.rgb *= 1.0 - shadow * 0.12 * envelope;
+  fragColor.rgb = mix(fragColor.rgb, vec3(1.0), light * 0.045 * envelope);
   // Keep one exit: some Windows drivers miscompile sampler early returns.
   if (uProgress <= 0.0) {
     fragColor = texture(uOutgoing, bounded(uv));

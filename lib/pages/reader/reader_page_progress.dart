@@ -343,6 +343,7 @@ extension _ReaderPageProgress on _ReaderPageState {
           AppUiScope.isClassic(context) &&
           _bookmarkedPagesFor(layout).contains(_pageIndex),
       bookmarkColor: _effectivePreset.selectionAccentColor,
+      rippleOriginY: _pagedKey.currentState?.rippleOriginY ?? 0.5,
     );
   }
 

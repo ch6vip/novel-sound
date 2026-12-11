@@ -32,6 +32,7 @@ class ReaderChapterTurn {
   final ReaderLayoutSpec spec;
   final bool bookmarked;
   final Color? bookmarkColor;
+  final double rippleOriginY;
 
   const ReaderChapterTurn({
     required this.direction,
@@ -39,6 +40,7 @@ class ReaderChapterTurn {
     required this.spec,
     this.bookmarked = false,
     this.bookmarkColor,
+    this.rippleOriginY = 0.5,
   });
 }
 
@@ -247,6 +249,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   late bool _einkMode;
   bool _einkChapterCompletionScheduled = false;
   bool _rippleChapterInvalidated = false;
+  double _rippleOriginY = 0.5;
+
+  /// Preserve the touch height when the host rebuilds for another chapter.
+  double get rippleOriginY => _rippleOriginY;
 
   bool get _isEink =>
       einkModeNotifier.value ||
@@ -264,8 +270,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _effectiveTurnStyle == ReaderPageTurnStyle.curl ||
       _effectiveTurnStyle == ReaderPageTurnStyle.ripple;
 
-  int get _overlayDurationMs =>
-      _effectiveTurnStyle == ReaderPageTurnStyle.ripple ? 360 : 300;
+  int get _overlayDurationMs => 300;
 
   Completer<void>? _rippleReady;
 
@@ -764,6 +769,14 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
   void _onQueuedSwipePointerDown(PointerDownEvent event) {
     if (_usesOverlayTurn) {
+      // Freeze the origin for the whole turn, including queued input. Moving
+      // the wave's centre while its textures are on screen would make it jump.
+      if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple && !isTurning) {
+        final height = context.size?.height ?? 0;
+        if (height > 0) {
+          _rippleOriginY = (event.localPosition.dy / height).clamp(0.0, 1.0);
+        }
+      }
       _curlSwipePointer ??= event.pointer;
       return;
     }
@@ -1387,6 +1400,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         incoming: _pageWidget(turn.toIndex),
         progress: _curlAnimation,
         forward: turn.direction >= 0,
+        originY: _rippleOriginY,
         onReady: () {
           if (ready != null && !ready.isCompleted) ready.complete();
         },
@@ -1572,6 +1586,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         incoming: incomingPage,
         progress: _chapterTurnAnimation,
         forward: forward,
+        originY: turn.rippleOriginY,
         onReady: () {
           if (mounted && identical(widget.chapterTurn, turn)) {
             // Capturing is asynchronous; the chapter stays busy until ready.

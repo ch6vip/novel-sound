@@ -14,12 +14,16 @@ class ReaderPageRipple extends StatefulWidget {
     required this.progress,
     required this.forward,
     required this.onReady,
+    this.originY = 0.5,
   });
 
   final Widget outgoing;
   final Widget incoming;
   final Animation<double> progress;
   final bool forward;
+
+  /// Touch height in page coordinates. Edge touches bow the advancing rim.
+  final double originY;
   final VoidCallback onReady;
 
   static Future<ui.FragmentProgram>? _program;
@@ -109,6 +113,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
           shader: shader,
           progress: widget.progress,
           forward: widget.forward,
+          originY: widget.originY,
         ),
         child: const SizedBox.expand(),
       );
@@ -137,11 +142,13 @@ class _RipplePainter extends CustomPainter {
     required this.shader,
     required this.progress,
     required this.forward,
+    required this.originY,
   }) : super(repaint: progress);
 
   final ui.FragmentShader shader;
   final Animation<double> progress;
   final bool forward;
+  final double originY;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -149,7 +156,8 @@ class _RipplePainter extends CustomPainter {
       ..setFloat(0, size.width)
       ..setFloat(1, size.height)
       ..setFloat(2, progress.value.clamp(0.0, 1.0))
-      ..setFloat(3, forward ? 1 : 0);
+      ..setFloat(3, forward ? 1 : 0)
+      ..setFloat(4, originY.clamp(0.0, 1.0));
     canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
   }
 
@@ -157,5 +165,6 @@ class _RipplePainter extends CustomPainter {
   bool shouldRepaint(_RipplePainter oldDelegate) =>
       shader != oldDelegate.shader ||
       progress != oldDelegate.progress ||
-      forward != oldDelegate.forward;
+      forward != oldDelegate.forward ||
+      originY != oldDelegate.originY;
 }
