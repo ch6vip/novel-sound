@@ -24,6 +24,7 @@ class PluginInspection {
     required this.storage,
     required this.trustLevel,
     required this.wasmSize,
+    this.publisher = 'unsigned',
   });
 
   final String id;
@@ -38,8 +39,11 @@ class PluginInspection {
   final bool storage;
   final String trustLevel;
   final int wasmSize;
+  final String publisher;
 
   bool get isOfficial => trustLevel == 'official';
+  bool get isUnsignedThirdParty =>
+      !isOfficial && (publisher.isEmpty || publisher == 'unsigned');
   bool get usesSignedRequests => signedRequestHosts.isNotEmpty;
 
   static PluginInspection fromNative(Map<String, dynamic> raw) {
@@ -62,6 +66,8 @@ class PluginInspection {
       storage: perms['storage'] == true,
       trustLevel: (raw['trustLevel'] ?? 'unsigned_third_party').toString(),
       wasmSize: (raw['wasmSize'] as num?)?.toInt() ?? 0,
+      publisher: (manifest['publisher'] ?? raw['publisher'] ?? 'unsigned')
+          .toString(),
     );
   }
 }
@@ -79,6 +85,7 @@ class InstalledPlugin {
     required this.signedRequestHosts,
     required this.trustLevel,
     required this.enabled,
+    this.publisher = 'unsigned',
     this.revokedReason,
   });
 
@@ -93,7 +100,23 @@ class InstalledPlugin {
   final List<String> signedRequestHosts;
   final String trustLevel;
   final bool enabled;
+  final String publisher;
   final String? revokedReason;
+
+  /// Storage & session isolation namespace key scoped by both source ID and
+  /// publisher identity (`<id>::<publisher_or_unsigned>`).
+  String get storageNamespaceKey {
+    final normPub = publisher.trim().isEmpty ? 'unsigned' : publisher.trim();
+    return '$id::$normPub';
+  }
+
+  String get publisherTrustLabel {
+    if (isOfficial) return '官方签名';
+    if (publisher.trim().isNotEmpty && publisher.trim() != 'unsigned') {
+      return '第三方签名';
+    }
+    return '未签名第三方';
+  }
 
   bool get isOfficial => trustLevel == 'official';
   bool hasCapability(String cap) => capabilities.contains(cap);
@@ -143,6 +166,7 @@ class InstalledPlugin {
         signedRequestHosts: signedRequestHosts,
         trustLevel: trustLevel,
         enabled: enabled ?? this.enabled,
+        publisher: publisher,
         revokedReason: revokedReason ?? this.revokedReason,
       );
 
@@ -158,6 +182,7 @@ class InstalledPlugin {
     'signedRequestHosts': signedRequestHosts,
     'trustLevel': trustLevel,
     'enabled': enabled,
+    'publisher': publisher,
   };
 
   static InstalledPlugin fromJson(Map<String, dynamic> j) {
@@ -176,6 +201,7 @@ class InstalledPlugin {
       signedRequestHosts: strList(j['signedRequestHosts']),
       trustLevel: (j['trustLevel'] ?? 'unsigned_third_party').toString(),
       enabled: j['enabled'] == true,
+      publisher: (j['publisher'] ?? 'unsigned').toString(),
     );
   }
 }

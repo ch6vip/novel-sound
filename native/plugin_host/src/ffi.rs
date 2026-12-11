@@ -156,3 +156,41 @@ pub extern "C" fn fq_plugin_get_logs(plugin_id: *const c_char) -> *mut c_char {
         .unwrap_or_default();
     to_cstring_ptr(serde_json::json!({"ok": true, "logs": logs}).to_string())
 }
+
+/// Configure the root directory for plugin private storage and isolated session
+/// namespaces (`(plugin_id, publisher_key)`).
+#[no_mangle]
+pub extern "C" fn fq_plugin_set_storage_root(root_dir: *const c_char) -> i32 {
+    if root_dir.is_null() {
+        crate::storage::set_storage_root(None);
+        return 0;
+    }
+    match cstr_to_str(root_dir) {
+        Ok(s) if !s.trim().is_empty() => {
+            crate::storage::set_storage_root(Some(std::path::PathBuf::from(s.trim())));
+            0
+        }
+        _ => {
+            crate::storage::set_storage_root(None);
+            0
+        }
+    }
+}
+
+/// Clear all isolated private KV storage and session data for a specific
+/// `(plugin_id, publisher_key)` namespace.
+#[no_mangle]
+pub extern "C" fn fq_plugin_clear_private_data(
+    plugin_id: *const c_char,
+    publisher_key: *const c_char,
+) -> i32 {
+    let Ok(id) = cstr_to_str(plugin_id) else {
+        return -1;
+    };
+    let pub_key = cstr_to_str(publisher_key).unwrap_or_else(|_| "unsigned".to_string());
+    if crate::storage::clear_namespace(&id, &pub_key).is_ok() {
+        0
+    } else {
+        -2
+    }
+}
