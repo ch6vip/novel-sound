@@ -1465,7 +1465,13 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('reader-theme-dark')));
     await pumpReaderAndSettle(tester);
-    await tester.tap(find.byKey(const ValueKey('reader-more-appearance')));
+    // Extra turn styles can make this compact panel scroll on a phone.
+    // Exercise the actual scroll-to-entry path before opening more settings.
+    final moreAppearance = find.byKey(const ValueKey('reader-more-appearance'));
+    await tester.ensureVisible(moreAppearance);
+    await pumpReaderAndSettle(tester);
+    expect(moreAppearance.hitTestable(), findsOneWidget);
+    await tester.tap(moreAppearance);
     await pumpReaderAndSettle(tester);
     expect(
       find.byKey(const ValueKey('reader-more-settings-scroll')),

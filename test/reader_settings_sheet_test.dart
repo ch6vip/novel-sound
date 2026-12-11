@@ -453,7 +453,7 @@ void main() {
 
         // 翻页风格在「翻页」分类，间距在「段落」分类。
         await openReaderSettingsCategory(tester, 'turn');
-        for (final label in const ['仿真', '覆盖', '平移', '滚动']) {
+        for (final label in const ['仿真', '覆盖', '平移', '滚动', '水波纹']) {
           final finder = find.text(label);
           await tester.ensureVisible(finder);
           await tester.pumpAndSettle();
