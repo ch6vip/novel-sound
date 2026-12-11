@@ -32,6 +32,9 @@ typedef _LogsDart = Pointer<Utf8> Function(Pointer<Utf8> pluginId);
 typedef _FreeStringNative = Void Function(Pointer<Utf8> ptr);
 typedef _FreeStringDart = void Function(Pointer<Utf8> ptr);
 
+typedef _SetCoreProxyNative = Int32 Function(Pointer<Utf8> baseUrl);
+typedef _SetCoreProxyDart = int Function(Pointer<Utf8> baseUrl);
+
 /// Dart FFI binding to the native `wasmi` plugin host (`fq_plugin_host`).
 class PluginHostFfi {
   PluginHostFfi._(DynamicLibrary lib)
@@ -50,7 +53,11 @@ class PluginHostFfi {
       ),
       _freeString = lib.lookupFunction<_FreeStringNative, _FreeStringDart>(
         'fq_plugin_free_string',
-      );
+      ),
+      _setCoreProxy = lib
+          .lookupFunction<_SetCoreProxyNative, _SetCoreProxyDart>(
+            'fq_plugin_set_core_proxy',
+          );
 
   final _InspectDart _inspect;
   final _LoadDart _load;
@@ -58,6 +65,7 @@ class PluginHostFfi {
   final _InvokeDart _invoke;
   final _LogsDart _getLogs;
   final _FreeStringDart _freeString;
+  final _SetCoreProxyDart _setCoreProxy;
 
   static PluginHostFfi? _instance;
 
@@ -138,6 +146,15 @@ class PluginHostFfi {
       malloc.free(pId);
       malloc.free(pOp);
       malloc.free(pReq);
+    }
+  }
+
+  void setCoreProxy(String baseUrl) {
+    final pUrl = baseUrl.toNativeUtf8();
+    try {
+      _setCoreProxy(pUrl);
+    } finally {
+      malloc.free(pUrl);
     }
   }
 

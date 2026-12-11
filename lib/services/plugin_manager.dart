@@ -6,7 +6,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'backend_service.dart';
 import 'plugin_host_ffi.dart';
+import 'plugin_store_client.dart';
 
 class PluginInspection {
   const PluginInspection({
@@ -77,6 +79,7 @@ class InstalledPlugin {
     required this.signedRequestHosts,
     required this.trustLevel,
     required this.enabled,
+    this.revokedReason,
   });
 
   final String id;
@@ -90,23 +93,27 @@ class InstalledPlugin {
   final List<String> signedRequestHosts;
   final String trustLevel;
   final bool enabled;
+  final String? revokedReason;
 
   bool get isOfficial => trustLevel == 'official';
   bool get supportsDiscover => capabilities.contains('discover');
+  bool get isRevoked => revokedReason != null && revokedReason!.isNotEmpty;
 
-  InstalledPlugin copyWith({bool? enabled}) => InstalledPlugin(
-    id: id,
-    name: name,
-    version: version,
-    author: author,
-    description: description,
-    zipPath: zipPath,
-    capabilities: capabilities,
-    httpHosts: httpHosts,
-    signedRequestHosts: signedRequestHosts,
-    trustLevel: trustLevel,
-    enabled: enabled ?? this.enabled,
-  );
+  InstalledPlugin copyWith({bool? enabled, String? revokedReason}) =>
+      InstalledPlugin(
+        id: id,
+        name: name,
+        version: version,
+        author: author,
+        description: description,
+        zipPath: zipPath,
+        capabilities: capabilities,
+        httpHosts: httpHosts,
+        signedRequestHosts: signedRequestHosts,
+        trustLevel: trustLevel,
+        enabled: enabled ?? this.enabled,
+        revokedReason: revokedReason ?? this.revokedReason,
+      );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -322,6 +329,10 @@ class PluginManager extends ChangeNotifier {
     if (host == null) {
       throw StateError('WASM 插件宿主库未加载');
     }
+    final baseUrl = BackendService.instance.baseUrl;
+    if (baseUrl.isNotEmpty) {
+      host.setCoreProxy(baseUrl);
+    }
     final loaded = host.loadPlugin(plugin.zipPath);
     if (loaded['ok'] != true) {
       throw StateError((loaded['error'] ?? '插件加载失败').toString());
@@ -358,6 +369,33 @@ class PluginManager extends ChangeNotifier {
       elapsedMs: (res['elapsedMs'] as num?)?.toDouble() ?? 0,
       queryKey: (data['queryKey'] ?? '').toString(),
     );
+  }
+
+  /// Disable any installed plugins listed in `revoked.json` and record reason.
+  Future<List<String>> applyRevocations(
+    List<RevokedPluginEntry> revoked,
+  ) async {
+    await init();
+    final byId = {for (final r in revoked) r.id: r.reason};
+    final newlyRevoked = <String>[];
+    var changed = false;
+    for (var i = 0; i < _plugins.length; i++) {
+      final item = _plugins[i];
+      final reason = byId[item.id];
+      if (reason != null) {
+        if (item.enabled || item.revokedReason != reason) {
+          _plugins[i] = item.copyWith(enabled: false, revokedReason: reason);
+          PluginHostFfi.tryOpen()?.unloadPlugin(item.id);
+          newlyRevoked.add('${item.name}：$reason');
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await _save();
+      notifyListeners();
+    }
+    return newlyRevoked;
   }
 
   List<String> getLogs(String pluginId) {

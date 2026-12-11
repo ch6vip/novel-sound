@@ -4,9 +4,94 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wasmi::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+
+fn core_proxy_store() -> &'static Mutex<Option<String>> {
+    static PROXY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    PROXY.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_core_proxy_base_url(base_url: Option<String>) {
+    *core_proxy_store().lock().unwrap() = base_url;
+}
+
+fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
+    let base = core_proxy_store()
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "core signing proxy not configured".to_string())?;
+    let host_port = base
+        .strip_prefix("http://")
+        .unwrap_or(&base)
+        .trim_end_matches('/')
+        .to_string();
+    // Map whitelisted upstream reading-API paths to local fqapi_core signing proxy routes.
+    let path_and_query = if let Some(idx) = upstream_url.find("/reading/bookapi/new_category/front/v") {
+        let rest = &upstream_url[idx + "/reading/bookapi/new_category/front/v".len()..];
+        format!("/api/v1/category{rest}")
+    } else {
+        return Err(format!("unsupported signed route: {upstream_url}"));
+    };
+
+    let mut stream = TcpStream::connect(&host_port).map_err(|e| format!("connect core proxy: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let req = format!(
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| format!("write core proxy: {e}"))?;
+
+    let mut raw = Vec::new();
+    let mut limited = stream.take(4 * 1024 * 1024);
+    limited.read_to_end(&mut raw).map_err(|e| format!("read core proxy: {e}"))?;
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response from core proxy".to_string())?;
+    let headers = String::from_utf8_lossy(&raw[..header_end]);
+    let status: u16 = headers
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(502);
+    let is_chunked = headers
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked");
+    let body_raw = &raw[header_end + 4..];
+    let body = if is_chunked {
+        decode_chunked(body_raw)
+    } else {
+        String::from_utf8_lossy(body_raw).into_owned()
+    };
+    Ok((status, body))
+}
+
+fn decode_chunked(mut data: &[u8]) -> String {
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_str = String::from_utf8_lossy(&data[..pos]);
+        let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
+        data = &data[pos + 2..];
+        if size == 0 || data.len() < size {
+            break;
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size..];
+        if data.starts_with(b"\r\n") {
+            data = &data[2..];
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 pub const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 24 * 1024 * 1024;
@@ -263,12 +348,26 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
                 .unwrap_or(false);
             let resp = if !allowed {
                 caller.data_mut().logs.push(format!("[BLOCKED] signed_http_request denied: {url}"));
-                r#"{"ok":false,"data":null,"error":{"code":"SIGNED_HOST_NOT_ALLOWED","message":"Host not in signedRequestHosts whitelist","retryable":false}}"#
+                r#"{"ok":false,"data":null,"error":{"code":"SIGNED_HOST_NOT_ALLOWED","message":"Host not in signedRequestHosts whitelist","retryable":false}}"#.to_string()
             } else if !caller.data_mut().signed_bucket.allow() {
                 caller.data_mut().logs.push(format!("[RATE_LIMIT] signed_http_request throttled: {url}"));
-                r#"{"ok":false,"data":null,"error":{"code":"RATE_LIMITED","message":"signed_http_request rate limit exceeded","retryable":true}}"#
+                r#"{"ok":false,"data":null,"error":{"code":"RATE_LIMITED","message":"signed_http_request rate limit exceeded","retryable":true}}"#.to_string()
             } else {
-                r#"{"ok":true,"data":{"status":200,"signedByCore":true,"body":"{\"items\":[]}"},"error":null}"#
+                match forward_via_core_proxy(url) {
+                    Ok((status, body)) => serde_json::json!({
+                        "ok": status >= 200 && status < 300,
+                        "data": { "status": status, "signedByCore": true, "body": body },
+                        "error": if status >= 200 && status < 300 { serde_json::Value::Null } else { serde_json::json!({"code": "UPSTREAM_ERROR", "message": format!("HTTP {status}"), "retryable": true}) }
+                    }).to_string(),
+                    Err(e) => {
+                        caller.data_mut().logs.push(format!("[SIGNED_ERR] {e}"));
+                        serde_json::json!({
+                            "ok": false,
+                            "data": null,
+                            "error": { "code": "UPSTREAM_ERROR", "message": e, "retryable": true }
+                        }).to_string()
+                    }
+                }
             };
             write_to_guest(&mut caller, resp.as_bytes())
         })

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../services/plugin_manager.dart';
 import 'plugin_discover_page.dart';
+import 'plugin_store_page.dart';
 
 class PluginManagerPage extends StatefulWidget {
   const PluginManagerPage({super.key});
@@ -200,6 +201,18 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
       appBar: AppBar(
         title: const Text('书源插件'),
         actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      PluginStorePage(onInstallZip: _inspectAndConfirmInstall),
+                ),
+              );
+            },
+            icon: const Icon(Icons.storefront),
+            label: const Text('插件商店'),
+          ),
           TextButton.icon(
             onPressed: _pickAndImportZip,
             icon: const Icon(Icons.add),

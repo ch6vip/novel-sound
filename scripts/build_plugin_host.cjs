@@ -204,6 +204,7 @@ function buildIos(mode, outPath) {
     exportList,
     [
       '_fq_plugin_free_string',
+      '_fq_plugin_set_core_proxy',
       '_fq_plugin_inspect_zip',
       '_fq_plugin_load',
       '_fq_plugin_unload',

@@ -1,4 +1,4 @@
-use crate::{load_plugin_zip, LoadedPlugin, DEFAULT_FUEL};
+use crate::{load_plugin_zip, set_core_proxy_base_url, LoadedPlugin, DEFAULT_FUEL};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -30,6 +30,21 @@ pub extern "C" fn fq_plugin_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
+        }
+    }
+}
+
+/// Configure the local `fqapi_core` signing proxy base URL (e.g. `http://127.0.0.1:9999`).
+#[no_mangle]
+pub extern "C" fn fq_plugin_set_core_proxy(base_url: *const c_char) -> i32 {
+    match cstr_to_str(base_url) {
+        Ok(url) if !url.is_empty() => {
+            set_core_proxy_base_url(Some(url));
+            0
+        }
+        _ => {
+            set_core_proxy_base_url(None);
+            0
         }
     }
 }
