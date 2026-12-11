@@ -184,9 +184,8 @@ class _ThemePageState extends State<ThemePage> {
         onSelect: (style) => unawaited(_select(style)),
         transferring: _transferring,
         showBuiltInPreviews: _showBuiltInPreviews,
-        onToggleBuiltInPreviews: () => setState(
-          () => _showBuiltInPreviews = !_showBuiltInPreviews,
-        ),
+        onToggleBuiltInPreviews: () =>
+            setState(() => _showBuiltInPreviews = !_showBuiltInPreviews),
         onImport: () => unawaited(_transfer()),
         onExport: (package) => unawaited(_transfer(package: package)),
       ),
@@ -567,10 +566,7 @@ class _CompactBuiltInChoice extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: swatch,
                           shape: BoxShape.circle,
-                          border: Border.all(
-                            color: colors.line,
-                            width: 0.75,
-                          ),
+                          border: Border.all(color: colors.line, width: 0.75),
                         ),
                       ),
                     const Spacer(),

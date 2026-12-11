@@ -219,9 +219,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    '以下组合低于建议的 4.5:1，可能影响阅读。点击可跳回对应颜色调整，也可以继续保存。',
-                  ),
+                  const Text('以下组合低于建议的 4.5:1，可能影响阅读。点击可跳回对应颜色调整，也可以继续保存。'),
                   const SizedBox(height: 12),
                   for (var i = 0; i < issues.length; i++)
                     Padding(
@@ -413,7 +411,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('预设配色', style: Theme.of(context).textTheme.titleSmall),
+                      Text(
+                        '预设配色',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 8),
                       Row(
                         children: [
@@ -519,7 +520,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('主题背景图', style: Theme.of(context).textTheme.titleSmall),
+                      Text(
+                        '主题背景图',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 4),
                       Text(
                         _presentation.background(_brightness).path == null
@@ -543,8 +547,9 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                           onPressed: _picking
                               ? null
                               : () {
-                                  final old =
-                                      _presentation.background(_brightness);
+                                  final old = _presentation.background(
+                                    _brightness,
+                                  );
                                   final next = ThemeBackgroundSpec(
                                     blur: old.blur,
                                     dim: old.dim,
@@ -609,7 +614,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         },
                       ),
                       const SizedBox(height: 8),
-                      Text('背景效果', style: Theme.of(context).textTheme.titleSmall),
+                      Text(
+                        '背景效果',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 8),
                       SegmentedButton<String>(
                         key: const ValueKey('theme-background-effect'),
@@ -726,7 +734,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('导航图标', style: Theme.of(context).textTheme.titleSmall),
+                      Text(
+                        '导航图标',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 8),
                       SegmentedButton<String>(
                         key: const ValueKey('theme-navigation-icons'),
@@ -750,7 +761,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         initialValue: _presentation.typography.fontFamily,
                         decoration: const InputDecoration(labelText: '界面字体'),
                         items: const [
-                          DropdownMenuItem(value: 'system', child: Text('系统默认')),
+                          DropdownMenuItem(
+                            value: 'system',
+                            child: Text('系统默认'),
+                          ),
                           DropdownMenuItem(value: 'serif', child: Text('系统衬线')),
                           DropdownMenuItem(
                             value: 'Home Serif',
@@ -765,13 +779,18 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                           if (value == null) return;
                           _changePresentation(
                             _presentation.copyWith(
-                              typography: ThemeTypographySpec(fontFamily: value),
+                              typography: ThemeTypographySpec(
+                                fontFamily: value,
+                              ),
                             ),
                           );
                         },
                       ),
                       const SizedBox(height: 8),
-                      Text('封面样式', style: Theme.of(context).textTheme.titleSmall),
+                      Text(
+                        '封面样式',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 8),
                       SegmentedButton<String>(
                         key: const ValueKey('theme-cover-shape'),
@@ -970,9 +989,13 @@ class _PresetCard extends StatelessWidget {
               const SizedBox(height: 6),
               Row(
                 children: [
-                  Expanded(child: _PresetMiniPreview(colors: light, label: '浅')),
+                  Expanded(
+                    child: _PresetMiniPreview(colors: light, label: '浅'),
+                  ),
                   const SizedBox(width: 4),
-                  Expanded(child: _PresetMiniPreview(colors: dark, label: '深')),
+                  Expanded(
+                    child: _PresetMiniPreview(colors: dark, label: '深'),
+                  ),
                 ],
               ),
             ],
