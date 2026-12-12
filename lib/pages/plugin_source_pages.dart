@@ -5,6 +5,50 @@ import '../widgets/book_source_switcher.dart';
 import '../widgets/plugin_capability_degraded.dart';
 import 'plugin_novel_pages.dart';
 
+/// Media channels supported across first-class plugin book sources.
+class PluginMediaChannel {
+  const PluginMediaChannel({
+    required this.id,
+    required this.label,
+    required this.icon,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+
+  bool isSupportedBy(InstalledPlugin plugin) {
+    return switch (id) {
+      'novel' => plugin.supportsHome || plugin.supportsNovelFullChain,
+      'audio' => plugin.supportsAudio,
+      'drama' => plugin.supportsDrama || plugin.supportsDiscover,
+      'motion_comic' => plugin.supportsMotionComic,
+      'comic' => plugin.supportsComic,
+      _ => plugin.supportsHome,
+    };
+  }
+}
+
+const List<PluginMediaChannel> kPluginMediaChannels = [
+  PluginMediaChannel(id: 'novel', label: '小说', icon: Icons.menu_book_outlined),
+  PluginMediaChannel(id: 'audio', label: '听书', icon: Icons.headphones_outlined),
+  PluginMediaChannel(
+    id: 'drama',
+    label: '短剧',
+    icon: Icons.smart_display_outlined,
+  ),
+  PluginMediaChannel(
+    id: 'motion_comic',
+    label: '漫剧',
+    icon: Icons.movie_filter_outlined,
+  ),
+  PluginMediaChannel(
+    id: 'comic',
+    label: '漫画',
+    icon: Icons.auto_stories_outlined,
+  ),
+];
+
 /// Home feed body rendered when a first-class plugin book source is active.
 class PluginSourceHomeBody extends StatefulWidget {
   const PluginSourceHomeBody({super.key, required this.plugin});
@@ -19,13 +63,24 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
   List<PluginDiscoverItem> _items = const [];
   bool _loading = false;
   String? _error;
+  int _channelIndex = 0;
+
+  PluginMediaChannel get _channel => kPluginMediaChannels[_channelIndex];
 
   @override
   void initState() {
     super.initState();
-    if (widget.plugin.supportsHome) {
+    _channelIndex = _defaultChannelIndex(widget.plugin);
+    if (_channel.isSupportedBy(widget.plugin) && widget.plugin.supportsHome) {
       _load();
     }
+  }
+
+  int _defaultChannelIndex(InstalledPlugin plugin) {
+    for (var i = 0; i < kPluginMediaChannels.length; i++) {
+      if (kPluginMediaChannels[i].isSupportedBy(plugin)) return i;
+    }
+    return 0;
   }
 
   @override
@@ -34,9 +89,22 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
     if (oldWidget.plugin.id != widget.plugin.id) {
       _items = const [];
       _error = null;
-      if (widget.plugin.supportsHome) {
+      _channelIndex = _defaultChannelIndex(widget.plugin);
+      if (_channel.isSupportedBy(widget.plugin) && widget.plugin.supportsHome) {
         _load();
       }
+    }
+  }
+
+  Future<void> _selectChannel(int index) async {
+    if (_channelIndex == index) return;
+    setState(() {
+      _channelIndex = index;
+      _items = const [];
+      _error = null;
+    });
+    if (_channel.isSupportedBy(widget.plugin) && widget.plugin.supportsHome) {
+      await _load();
     }
   }
 
@@ -46,7 +114,10 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       _error = null;
     });
     try {
-      final list = await PluginManager.instance.home(widget.plugin);
+      final list = await PluginManager.instance.home(
+        widget.plugin,
+        channel: _channel.id,
+      );
       if (!mounted) return;
       setState(() {
         _items = list;
@@ -61,88 +132,128 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
     }
   }
 
+  Widget _buildChannelStrip() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Row(
+        children: [
+          for (var i = 0; i < kPluginMediaChannels.length; i++) ...[
+            if (i > 0) const SizedBox(width: 8),
+            ChoiceChip(
+              key: ValueKey(
+                'plugin_media_channel_${kPluginMediaChannels[i].id}',
+              ),
+              avatar: Icon(kPluginMediaChannels[i].icon, size: 16),
+              label: Text(kPluginMediaChannels[i].label),
+              selected: _channelIndex == i,
+              onSelected: (_) => _selectChannel(i),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final channelSupported = _channel.isSupportedBy(widget.plugin);
+    Widget content;
     if (!widget.plugin.supportsHome) {
-      return PluginCapabilityDegradedView(
+      content = PluginCapabilityDegradedView(
         plugin: widget.plugin,
         capabilityLabel: '首页',
         onSwitchSource: () => showBookSourceSwitcherSheet(context),
       );
-    }
-
-    if (_loading && _items.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_error != null && _items.isEmpty) {
-      return Center(
+    } else if (!channelSupported) {
+      content = PluginCapabilityDegradedView(
+        plugin: widget.plugin,
+        capabilityLabel: '${_channel.label}频道',
+        onSwitchSource: () => showBookSourceSwitcherSheet(context),
+      );
+    } else if (_loading && _items.isEmpty) {
+      content = const Center(child: CircularProgressIndicator());
+    } else if (_error != null && _items.isEmpty) {
+      content = Center(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('加载插件首页失败：$_error', textAlign: TextAlign.center),
+              Text(
+                '加载插件「${_channel.label}」失败：$_error',
+                textAlign: TextAlign.center,
+              ),
               const SizedBox(height: 12),
               FilledButton.tonal(onPressed: _load, child: const Text('重试')),
             ],
           ),
         ),
       );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-        itemCount: _items.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return _PluginSourceBanner(plugin: widget.plugin);
-          }
-          final item = _items[index - 1];
-          return Card(
-            margin: EdgeInsets.zero,
-            child: ListTile(
-              title: Text(
-                item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                [
-                  if (item.author.isNotEmpty) item.author,
-                  if (item.category.isNotEmpty) item.category,
-                  if (item.intro.isNotEmpty) item.intro,
-                ].join(' · '),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                if (!widget.plugin.supportsDetail) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('当前书源「${widget.plugin.name}」未声明「详情」能力'),
+    } else {
+      content = RefreshIndicator(
+        onRefresh: _load,
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+          itemCount: _items.length + 1,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return _PluginSourceBanner(plugin: widget.plugin);
+            }
+            final item = _items[index - 1];
+            return Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                leading: CircleAvatar(child: Icon(_channel.icon, size: 18)),
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    if (item.author.isNotEmpty) item.author,
+                    if (item.category.isNotEmpty) item.category,
+                    if (item.intro.isNotEmpty) item.intro,
+                  ].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  if (!widget.plugin.supportsDetail) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('当前书源「${widget.plugin.name}」未声明「详情」能力'),
+                      ),
+                    );
+                    return;
+                  }
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PluginNovelDetailPage(
+                        plugin: widget.plugin,
+                        bookId: item.bookId,
+                        initialTitle: item.title,
+                      ),
                     ),
                   );
-                  return;
-                }
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => PluginNovelDetailPage(
-                      plugin: widget.plugin,
-                      bookId: item.bookId,
-                      initialTitle: item.title,
-                    ),
-                  ),
-                );
-              },
-            ),
-          );
-        },
-      ),
+                },
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildChannelStrip(),
+        Expanded(child: content),
+      ],
     );
   }
 }
