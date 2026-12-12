@@ -195,6 +195,42 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     );
   }
 
+  void _showIsolationSelfCheck(InstalledPlugin plugin) {
+    final res = _manager.verifyStorageIsolation(plugin);
+    final ok = res['ok'] == true;
+    String shortHash(Object? raw) {
+      final s = (raw ?? '').toString();
+      return s.length > 12 ? s.substring(0, 12) : s;
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ok ? '隔离存储与会话自检：通过' : '隔离存储自检异常'),
+        content: SingleChildScrollView(
+          child: Text(
+            ok
+                ? '书源：${plugin.name}\n'
+                      '发布者：${plugin.publisherTrustLabel} (${plugin.publisher})\n'
+                      '命名空间：${shortHash(res['selfNamespace'])}...\n\n'
+                      '1. 本插件读写探针值：命中 (${res['selfValue']})\n'
+                      '2. 同书源 ID 不同发布者（${shortHash(res['diffPublisherNamespace'])}...）读取：null（无串扰）\n'
+                      '3. 同发布者不同书源 ID（${shortHash(res['diffSourceNamespace'])}...）读取：null（无串扰）\n'
+                      '4. 宿主番茄真实账号登录态：完全隔离，未接触'
+                : '自检失败：${res['error'] ?? res}',
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final plugins = _manager.plugins;
@@ -278,7 +314,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                     ),
                                   ),
                                   Chip(
-                                    label: Text(item.isOfficial ? '官方' : '第三方'),
+                                    label: Text(item.publisherTrustLabel),
                                     visualDensity: VisualDensity.compact,
                                   ),
                                   Switch(
@@ -289,7 +325,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                 ],
                               ),
                               Text(
-                                '${item.id} · ${item.author}',
+                                '${item.id} · ${item.author}\n隔离命名空间：${item.storageNamespaceKey}',
                                 style: Theme.of(ctx).textTheme.bodySmall,
                               ),
                               if (item.signedRequestHosts.isNotEmpty)
@@ -346,6 +382,22 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                       } else if (action == 'sandbox_check') {
                                         _manager.runSandboxSelfCheck(item);
                                         _showLogs(item);
+                                      } else if (action == 'isolation_check') {
+                                        _showIsolationSelfCheck(item);
+                                      } else if (action == 'clear_private') {
+                                        final cleared = _manager
+                                            .clearPrivateData(item);
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              cleared
+                                                  ? '已清除「${item.name}」的私有存储与会话'
+                                                  : '私有存储目录暂无数据或宿主未就绪',
+                                            ),
+                                          ),
+                                        );
                                       } else if (action == 'uninstall') {
                                         _manager.uninstall(item.id);
                                       }
@@ -354,6 +406,14 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                       PopupMenuItem(
                                         value: 'logs',
                                         child: Text('查看运行日志'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'isolation_check',
+                                        child: Text('调试：隔离存储与会话自检'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'clear_private',
+                                        child: Text('清除私有数据与会话'),
                                       ),
                                       PopupMenuItem(
                                         value: 'sandbox_check',

@@ -63,7 +63,8 @@ pub extern "C" fn fq_plugin_inspect_zip(zip_path: *const c_char) -> *mut c_char 
                 "ok": true,
                 "manifest": plugin.manifest,
                 "wasmSize": plugin.wasm_size,
-                "trustLevel": "unsigned_third_party"
+                "trustLevel": plugin.trust_level,
+                "publisher": plugin.publisher_key
             })
             .to_string(),
         ),
@@ -193,4 +194,42 @@ pub extern "C" fn fq_plugin_clear_private_data(
     } else {
         -2
     }
+}
+
+/// Write a value into the isolated `(plugin_id, publisher_key)` KV namespace.
+#[no_mangle]
+pub extern "C" fn fq_plugin_kv_set(
+    plugin_id: *const c_char,
+    publisher_key: *const c_char,
+    key: *const c_char,
+    value: *const c_char,
+) -> i32 {
+    let (Ok(id), Ok(k), Ok(v)) = (cstr_to_str(plugin_id), cstr_to_str(key), cstr_to_str(value))
+    else {
+        return -1;
+    };
+    let pub_key = cstr_to_str(publisher_key).unwrap_or_else(|_| "unsigned".to_string());
+    match crate::storage::kv_set(&id, &pub_key, &k, &v) {
+        Some(Ok(())) => 0,
+        _ => -2,
+    }
+}
+
+/// Read a value from the isolated `(plugin_id, publisher_key)` KV namespace.
+/// Returns JSON: `{"ok":true,"value":...,"namespaceHash":"..."}`.
+#[no_mangle]
+pub extern "C" fn fq_plugin_kv_get(
+    plugin_id: *const c_char,
+    publisher_key: *const c_char,
+    key: *const c_char,
+) -> *mut c_char {
+    let (Ok(id), Ok(k)) = (cstr_to_str(plugin_id), cstr_to_str(key)) else {
+        return to_cstring_ptr(
+            serde_json::json!({"ok": false, "error": "invalid args"}).to_string(),
+        );
+    };
+    let pub_key = cstr_to_str(publisher_key).unwrap_or_else(|_| "unsigned".to_string());
+    let ns = crate::storage::namespace_hash(&id, &pub_key);
+    let val = crate::storage::kv_get(&id, &pub_key, &k).flatten();
+    to_cstring_ptr(serde_json::json!({"ok": true, "value": val, "namespaceHash": ns}).to_string())
 }

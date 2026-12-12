@@ -135,6 +135,36 @@ pub fn clear_namespace_in(root: &Path, plugin_id: &str, publisher_key: &str) -> 
     Ok(())
 }
 
+pub fn kv_get(plugin_id: &str, publisher_key: &str, key: &str) -> Option<Option<String>> {
+    let root = storage_root_cell().lock().unwrap().clone()?;
+    Some(kv_get_in(&root, plugin_id, publisher_key, key))
+}
+
+pub fn kv_set(
+    plugin_id: &str,
+    publisher_key: &str,
+    key: &str,
+    value: &str,
+) -> Option<Result<(), String>> {
+    let root = storage_root_cell().lock().unwrap().clone()?;
+    Some(kv_set_in(&root, plugin_id, publisher_key, key, value))
+}
+
+pub fn session_get(plugin_id: &str, publisher_key: &str, key: &str) -> Option<Option<String>> {
+    let root = storage_root_cell().lock().unwrap().clone()?;
+    Some(session_get_in(&root, plugin_id, publisher_key, key))
+}
+
+pub fn session_set(
+    plugin_id: &str,
+    publisher_key: &str,
+    key: &str,
+    value: &str,
+) -> Option<Result<(), String>> {
+    let root = storage_root_cell().lock().unwrap().clone()?;
+    Some(session_set_in(&root, plugin_id, publisher_key, key, value))
+}
+
 pub fn clear_namespace(plugin_id: &str, publisher_key: &str) -> Result<(), String> {
     let root = storage_root_cell()
         .lock()
