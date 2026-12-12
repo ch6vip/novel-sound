@@ -31,6 +31,13 @@ fn extract_query_param(url: &str, key: &str) -> Option<String> {
     None
 }
 
+fn is_safe_path_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
     let base = core_proxy_store()
         .lock()
@@ -49,18 +56,74 @@ fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
     } else if let Some(idx) = upstream_url.find("/reading/bookapi/search/tab/v") {
         let rest = &upstream_url[idx + "/reading/bookapi/search/tab/v".len()..];
         format!("/api/v1/search{rest}")
+    } else if let Some(idx) = upstream_url.find("/reading/bookapi/homepage/v") {
+        let rest = &upstream_url[idx + "/reading/bookapi/homepage/v".len()..];
+        format!("/api/v1/recommend/homepage{rest}")
+    } else if upstream_url.contains("/reading/bookapi/rank/v") {
+        let id = extract_query_param(upstream_url, "rank_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing or invalid rank_id".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/rank/{id}")
+        } else {
+            format!("/api/v1/rank/{id}?{query}")
+        }
     } else if upstream_url.contains("/reading/bookapi/detail/v") {
         let id = extract_query_param(upstream_url, "book_id")
+            .filter(|v| is_safe_path_segment(v))
             .ok_or_else(|| "missing book_id for detail".to_string())?;
         format!("/api/v1/books/{id}/detail")
     } else if upstream_url.contains("/reading/bookapi/directory/all_items/v") {
         let id = extract_query_param(upstream_url, "book_id")
+            .filter(|v| is_safe_path_segment(v))
             .ok_or_else(|| "missing book_id for directory".to_string())?;
         format!("/api/v1/books/{id}/directory")
     } else if upstream_url.contains("/reading/reader/full/v") {
         let id = extract_query_param(upstream_url, "item_id")
+            .filter(|v| is_safe_path_segment(v))
             .ok_or_else(|| "missing item_id for content".to_string())?;
         format!("/api/v1/chapters/{id}")
+    } else if upstream_url.contains("/reading/bookapi/comments/v") {
+        let id = extract_query_param(upstream_url, "book_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing book_id for comments".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/books/{id}/comments")
+        } else {
+            format!("/api/v1/books/{id}/comments?{query}")
+        }
+    } else if upstream_url.contains("/reading/bookapi/reviews/v") {
+        let id = extract_query_param(upstream_url, "book_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing book_id for reviews".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/books/{id}/reviews")
+        } else {
+            format!("/api/v1/books/{id}/reviews?{query}")
+        }
+    } else if upstream_url.contains("/reading/bookapi/chapter_reviews/v") {
+        let id = extract_query_param(upstream_url, "item_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing item_id for chapter_reviews".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/chapters/{id}/reviews")
+        } else {
+            format!("/api/v1/chapters/{id}/reviews?{query}")
+        }
+    } else if upstream_url.contains("/reading/bookapi/comment_replies/v") {
+        let id = extract_query_param(upstream_url, "comment_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing comment_id for comment_replies".to_string())?;
+        let query = upstream_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if query.is_empty() {
+            format!("/api/v1/comments/{id}/replies")
+        } else {
+            format!("/api/v1/comments/{id}/replies?{query}")
+        }
     } else {
         return Err(format!("unsupported signed route: {upstream_url}"));
     };
@@ -124,7 +187,7 @@ pub const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 24 * 1024 * 1024;
 pub const MAX_WASM_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
-pub const DEFAULT_FUEL: u64 = 50_000_000;
+pub const DEFAULT_FUEL: u64 = 250_000_000;
 pub const SIGNED_RATE_BURST: f64 = 10.0;
 pub const SIGNED_RATE_PER_SEC: f64 = 5.0;
 
