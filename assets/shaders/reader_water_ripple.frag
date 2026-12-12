@@ -49,20 +49,26 @@ void main() {
   vec2 newUV = uv - displacement * 0.65;
   // A symmetric binomial blur dissolves ink at the front. Three sparse,
   // unequal samples left recognisable copies of each letter on corner arcs.
-  vec4 oldInk = texture(uOutgoing, bounded(oldUV)) * 0.3125
+  vec4 oldInk = texture(uOutgoing, bounded(oldUV));
+  vec4 newInk = texture(uIncoming, bounded(newUV));
+  // Most pixels lie outside the wet front. Keep their two original samples
+  // instead of paying for fourteen texture reads over the whole page.
+  if (band * envelope > 0.01) {
+    oldInk = oldInk * 0.3125
               + (texture(uOutgoing, bounded(oldUV + smear))
                + texture(uOutgoing, bounded(oldUV - smear))) * 0.234375
               + (texture(uOutgoing, bounded(oldUV + smear * 2.0))
                + texture(uOutgoing, bounded(oldUV - smear * 2.0))) * 0.09375
               + (texture(uOutgoing, bounded(oldUV + smear * 3.0))
                + texture(uOutgoing, bounded(oldUV - smear * 3.0))) * 0.015625;
-  vec4 newInk = texture(uIncoming, bounded(newUV)) * 0.3125
+    newInk = newInk * 0.3125
               + (texture(uIncoming, bounded(newUV + smear))
                + texture(uIncoming, bounded(newUV - smear))) * 0.234375
               + (texture(uIncoming, bounded(newUV + smear * 2.0))
                + texture(uIncoming, bounded(newUV - smear * 2.0))) * 0.09375
               + (texture(uIncoming, bounded(newUV + smear * 3.0))
                + texture(uIncoming, bounded(newUV - smear * 3.0))) * 0.015625;
+  }
   fragColor = mix(oldInk, newInk, reveal);
   // A soft wet rim remains visible between lines as in the recordings. Keep
   // it local to the front, so the page and its background never slide or fade.
