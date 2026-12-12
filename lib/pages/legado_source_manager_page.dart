@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/legado_book_source.dart';
+import '../services/legado_book_service.dart';
 import '../services/legado_source_io.dart';
 import '../services/legado_source_store.dart';
 
@@ -258,74 +258,6 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     );
   }
 
-  Future<LegadoSourceCheckResult> _defaultValidate(
-    LegadoBookSource source,
-  ) async {
-    final sw = Stopwatch()..start();
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final uri = Uri.tryParse(source.bookSourceUrl.trim());
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
-      return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
-        ok: false,
-        elapsedMs: sw.elapsedMilliseconds,
-        stage: '配置校验',
-        message: '书源 URL 格式无效',
-        checkedAtMs: now,
-      );
-    }
-    if (!source.supportsSearch && !source.supportsExplore) {
-      return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
-        ok: false,
-        elapsedMs: sw.elapsedMilliseconds,
-        stage: '规则校验',
-        message: '未配置搜索规则或发现规则',
-        checkedAtMs: now,
-      );
-    }
-    try {
-      final resp = await http
-          .get(
-            uri,
-            headers: const {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
-            },
-          )
-          .timeout(const Duration(seconds: 8));
-      sw.stop();
-      if (resp.statusCode >= 200 && resp.statusCode < 400) {
-        return LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
-          ok: true,
-          elapsedMs: sw.elapsedMilliseconds,
-          stage: '连通性',
-          message: 'HTTP ${resp.statusCode} · ${sw.elapsedMilliseconds}ms',
-          checkedAtMs: now,
-        );
-      }
-      return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
-        ok: false,
-        elapsedMs: sw.elapsedMilliseconds,
-        stage: '连通性',
-        message: '站点返回 HTTP ${resp.statusCode}',
-        checkedAtMs: now,
-      );
-    } catch (e) {
-      sw.stop();
-      return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
-        ok: false,
-        elapsedMs: sw.elapsedMilliseconds,
-        stage: '连通性',
-        message: '连接失败：$e',
-        checkedAtMs: now,
-      );
-    }
-  }
-
   Future<void> _runBatchValidation() async {
     final targets = _filteredSources;
     if (targets.isEmpty) {
@@ -339,7 +271,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       _failedCount = 0;
       _statusBanner = null;
     });
-    final validator = widget.validator ?? _defaultValidate;
+    final validator =
+        widget.validator ?? LegadoBookService.instance.validateSource;
     for (final src in targets) {
       if (!mounted) return;
       final res = await validator(src);
