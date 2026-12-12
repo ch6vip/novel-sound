@@ -1,5 +1,7 @@
 # 书源插件开发与构建指南
 
+> 致谢：ZIP 书源插件体系的形态设计源自 [@CoCo-1114](https://github.com/CoCo-1114) 的方案与参考实现（#648）。
+
 本文档说明如何构建、验证与分发什锦铺（novel-sound）的 ZIP 书源插件。官方示例插件完整开源在分发仓库 [ch6vip/novel-sound-plugins](https://github.com/ch6vip/novel-sound-plugins)。
 
 ## 信任模型（去强制签名）
