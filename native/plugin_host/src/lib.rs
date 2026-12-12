@@ -58,7 +58,7 @@ fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
         format!("/api/v1/search{rest}")
     } else if let Some(idx) = upstream_url.find("/reading/bookapi/homepage/v") {
         let rest = &upstream_url[idx + "/reading/bookapi/homepage/v".len()..];
-        format!("/api/v1/homepage{rest}")
+        format!("/api/v1/recommend/homepage{rest}")
     } else if upstream_url.contains("/reading/bookapi/rank/v") {
         let id = extract_query_param(upstream_url, "rank_id")
             .filter(|v| is_safe_path_segment(v))
