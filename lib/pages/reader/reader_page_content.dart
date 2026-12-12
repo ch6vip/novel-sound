@@ -99,6 +99,12 @@ extension _ReaderPageContent on _ReaderPageState {
     return LayoutBuilder(
       builder: (context, constraints) {
         final layout = _prepareLayout(constraints);
+        // A global custom palette can replace the layout's display preset.
+        // The saved e-ink choice must still suppress ripple and allow swipes.
+        final suppressRipple =
+            _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple &&
+            (_preferences.themePreset == ReaderThemePreset.eink ||
+                preset.isEink);
         if (_nativeEpub) {
           return _buildEpubContent(layout, preset, windowPadding);
         }
@@ -201,11 +207,14 @@ extension _ReaderPageContent on _ReaderPageState {
                                 // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
                                 // turnStyle == none 时章节边界动画也随之跳过。
                                 instantSwipe: einkEffectiveInstantSwipe(
-                                  eink: einkModeNotifier.value,
+                                  eink:
+                                      einkModeNotifier.value || suppressRipple,
                                   instantSwipeTurn:
                                       _preferences.instantSwipeTurn,
                                 ),
-                                turnStyle: _preferences.instantSwipeTurn
+                                turnStyle:
+                                    _preferences.instantSwipeTurn ||
+                                        suppressRipple
                                     ? ReaderPageTurnStyle.none
                                     : _preferences.pageTurnStyle,
                                 backgroundColor: _effectiveBackgroundColor,

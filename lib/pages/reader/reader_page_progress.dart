@@ -330,6 +330,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         !_paged ||
         _autoReadCommitting ||
         einkModeNotifier.value ||
+        (_preferences.pageTurnStyle == ReaderPageTurnStyle.ripple &&
+            _preferences.themePreset == ReaderThemePreset.eink) ||
         _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
       return null;
     }

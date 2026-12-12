@@ -86,9 +86,19 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       final newBoundary =
           _incomingKey.currentContext!.findRenderObject()!
               as RenderRepaintBoundary;
-      outgoing = await oldBoundary.toImage(pixelRatio: ratio);
-      if (!mounted) return;
-      incoming = await newBoundary.toImage(pixelRatio: ratio);
+      // Queue both snapshots before awaiting the raster thread. Keep the async
+      // API so allocation/context failures still reach the fade fallback, and
+      // release a successful snapshot if the other one fails.
+      final images = await Future.wait<ui.Image>(
+        [
+          Future<ui.Image>.sync(() => oldBoundary.toImage(pixelRatio: ratio)),
+          Future<ui.Image>.sync(() => newBoundary.toImage(pixelRatio: ratio)),
+        ],
+        eagerError: false,
+        cleanUp: (image) => image.dispose(),
+      );
+      outgoing = images[0];
+      incoming = images[1];
       if (!mounted) return;
       shader = program.fragmentShader();
       shader.setImageSampler(0, outgoing);

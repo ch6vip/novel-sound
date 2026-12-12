@@ -14,6 +14,7 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
@@ -102,6 +103,43 @@ void main() {
     await pumpReaderAndSettle(tester);
     expect(_pager(tester).pageIndex, 3);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('saved e-ink suppresses ripple under a custom global palette', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'reader_font_size': 24.0,
+      'reader_theme_preset': 'eink',
+      'reader_page_turn_style': 'ripple',
+    });
+    await _size(tester, const Size(390, 760));
+    final store = MemoryReaderStore();
+    await pumpReaderWidget(tester, _app(store: store, customPalette: true));
+    await pumpReaderAndSettle(tester);
+    expect(
+      _pager(tester).layout.spec.preferences.themePreset,
+      ReaderThemePreset.light,
+    );
+    expect(_pager(tester).turnStyle, ReaderPageTurnStyle.none);
+    expect(_pager(tester).instantSwipe, isTrue);
+    await _swipe(tester, 1);
+    expect(_pager(tester).pageIndex, 1);
+    expect(find.byType(ReaderPageRipple), findsNothing);
+    final state = tester.state<ReaderPagedViewState>(
+      find.byType(ReaderPagedView),
+    );
+    state.followPage(_pager(tester).layout.pages.length - 1);
+    await pumpReaderAndSettle(tester);
+    await _tapSide(tester, 1);
+    expect(store.entry?['chapterId'], 'chapter-2');
+    expect(_pager(tester).chapterTurn, isNull);
+    expect(find.byType(ReaderPageRipple), findsNothing);
+    expect(
+      (await ReaderPreferences.load()).pageTurnStyle,
+      ReaderPageTurnStyle.ripple,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -731,7 +769,11 @@ Widget _app({
   ChapterTextLoader? loader,
   int startIndex = 0,
   double scale = 1,
+  bool customPalette = false,
 }) => MaterialApp(
+  theme: customPalette
+      ? ThemeData(extensions: [ThemeColors.fromTheme(ThemeData())])
+      : null,
   builder: (context, child) => RepaintBoundary(
     key: const ValueKey('pagination-preview'),
     child: MediaQuery(
