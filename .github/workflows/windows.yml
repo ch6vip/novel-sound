@@ -38,6 +38,7 @@ permissions:
   contents: read
 
 concurrency:
+  # Cancel superseded PR runs; never cancel master or tag builds.
   group: windows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

@@ -32,7 +32,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Keep each release build independent of PR/push checks and other releases.
+  # Keep each release build independent of PR/push checks and other releases;
+  # cancel superseded PR runs only, never master, tag, or release builds.
   group: ios-${{ github.workflow }}-${{ inputs.source_sha && github.run_id || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
