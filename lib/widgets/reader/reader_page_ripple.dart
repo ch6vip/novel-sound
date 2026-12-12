@@ -5,7 +5,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// A stationary pair of page surfaces refracted by a travelling wet edge.
+import '../../services/reader_preferences.dart';
+
+/// A stationary pair of page surfaces, with a separately compiled effect.
 /// The two textures are captured once per turn, never on animation ticks.
 class ReaderPageRipple extends StatefulWidget {
   const ReaderPageRipple({
@@ -15,9 +17,11 @@ class ReaderPageRipple extends StatefulWidget {
     required this.progress,
     required this.forward,
     required this.onReady,
+    required this.style,
     this.originY = 0.5,
   });
 
+  final ReaderPageTurnStyle style;
   final Widget outgoing;
   final Widget incoming;
   final Animation<double> progress;
@@ -27,11 +31,14 @@ class ReaderPageRipple extends StatefulWidget {
   final double originY;
   final VoidCallback onReady;
 
-  static Future<ui.FragmentProgram>? _program;
+  static final _programs = <ReaderPageTurnStyle, Future<ui.FragmentProgram>>{};
 
-  /// Warm the program while the reader is idle, before the first touch.
-  static Future<ui.FragmentProgram> preload() => _program ??=
-      ui.FragmentProgram.fromAsset('assets/shaders/reader_water_ripple.frag');
+  /// Compile only the selected effect while the reader is idle.
+  static Future<ui.FragmentProgram> preload(ReaderPageTurnStyle style) =>
+      _programs.putIfAbsent(
+        style,
+        () => ui.FragmentProgram.fromAsset(style.shaderAsset),
+      );
 
   /// Inverts the shader's radial reach at the touch height, so a held finger
   /// parks the wet front at its x coordinate, including a corner-origin arc.
@@ -40,16 +47,19 @@ class ReaderPageRipple extends StatefulWidget {
     required Size size,
     required bool forward,
     required double originY,
+    required ReaderPageTurnStyle style,
   }) {
-    final height = originY.clamp(0.0, 1.0);
-    final t = ((height - 0.5).abs() - 0.18) / (0.44 - 0.18);
-    final clamped = t.clamp(0.0, 1.0);
-    final blend = clamped * clamped * (3 - 2 * clamped);
-    final curvature = 0.12 + (size.height / size.width - 0.12) * blend;
+    final fieldX = forward ? x / size.width : 1 - x / size.width;
+    if (style != ReaderPageTurnStyle.cloud) {
+      return ((1.12 - fieldX) / 1.24).clamp(0.0, 1.0);
+    }
+    final height = 0.82 + (originY.clamp(0.0, 1.0) - 0.82) * 0.35;
+    final curvature = size.height / size.width * 0.55;
     final vertical = math.max(height, 1 - height) * curvature;
     final reach = math.sqrt(1.12 * 1.12 + vertical * vertical) + 0.08;
-    final fieldX = forward ? x / size.width : 1 - x / size.width;
-    return ((1.12 - fieldX - 0.04) / (reach - 0.04)).clamp(0.0, 1.0);
+    final fingerY = (originY - height) * curvature;
+    final distance = math.sqrt(math.pow(1.12 - fieldX, 2) + fingerY * fingerY);
+    return ((distance - 0.04) / (reach - 0.04)).clamp(0.0, 1.0);
   }
 
   @override
@@ -75,7 +85,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
     ui.Image? incoming;
     ui.FragmentShader? shader;
     try {
-      final program = await ReaderPageRipple.preload();
+      final program = await ReaderPageRipple.preload(widget.style);
       // Both boundaries must paint, including the incoming page underneath.
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
@@ -115,7 +125,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       widget.onReady();
     } catch (error, stack) {
       if (!mounted) return;
-      debugPrint('Reader water ripple unavailable: $error\n$stack');
+      debugPrint('Reader ${widget.style.name} unavailable: $error\n$stack');
       setState(() => _failed = true);
       // A failed capture must still settle/commit or cancel the turn.
       widget.onReady();

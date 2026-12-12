@@ -30,9 +30,42 @@ enum ReaderDialogueHighlightStyle { automatic, background, underline }
 enum ReaderInfoMode { hidden, compact, detailed }
 
 /// Page-turn animation for Flutter paged text: slide, cover, simulation,
-/// instant, or a directional water-ripple dissolve between stationary pages.
+/// instant, or one of three independent effects between stationary pages.
 /// Persisted by name, so adding a style preserves older saved preferences.
-enum ReaderPageTurnStyle { cover, slide, curl, none, ripple }
+enum ReaderPageTurnStyle {
+  cover,
+  slide,
+  curl,
+  none,
+  ink,
+  softWipe,
+  cloud;
+
+  static const shaderStyles = [ink, softWipe, cloud];
+  bool get usesPageShader => shaderStyles.contains(this);
+  String get label => switch (this) {
+    cover => '覆盖',
+    slide => '平移',
+    curl => '仿真',
+    none => '无动画',
+    ink => '水墨消散',
+    softWipe => '柔边扫过',
+    cloud => '云雾消散',
+  };
+  String get shaderAsset => switch (this) {
+    ink => 'assets/shaders/reader_ink_dissolve.frag',
+    softWipe => 'assets/shaders/reader_soft_wipe.frag',
+    cloud => 'assets/shaders/reader_cloud_dissolve.frag',
+    _ => throw StateError('No page shader for $name'),
+  };
+}
+
+ReaderPageTurnStyle _pageTurnStyle(
+  Object? value,
+  ReaderPageTurnStyle fallback,
+) => value == 'ripple'
+    ? ReaderPageTurnStyle.ink
+    : _readerEnum(ReaderPageTurnStyle.values, value, fallback);
 
 /// Column layout for paged reading:
 /// [auto] switches to a two-column spread on tablet/desktop landscape
@@ -773,8 +806,7 @@ class ReaderPreferences {
         map['pageMode'],
         defaults.pageMode,
       ),
-      pageTurnStyle: _readerEnum(
-        ReaderPageTurnStyle.values,
+      pageTurnStyle: _pageTurnStyle(
         map['pageTurnStyle'],
         defaults.pageTurnStyle,
       ),
@@ -942,9 +974,9 @@ class ReaderPreferences {
         (value) => value.name == preferences.get(_pageModeKey),
         orElse: () => ReaderPageMode.paged,
       ),
-      pageTurnStyle: ReaderPageTurnStyle.values.firstWhere(
-        (value) => value.name == preferences.get(_pageTurnStyleKey),
-        orElse: () => ReaderPageTurnStyle.slide,
+      pageTurnStyle: _pageTurnStyle(
+        preferences.get(_pageTurnStyleKey),
+        ReaderPageTurnStyle.slide,
       ),
       columnMode: ReaderColumnMode.values.firstWhere(
         (value) => value.name == preferences.get(_columnModeKey),

@@ -164,25 +164,19 @@ void main() {
     expect(loaded.pageTurnStyle, ReaderPageTurnStyle.curl);
   });
 
-  group('water ripple settlement', () {
-    setUpAll(() async {
-      // Asset I/O must start outside any widget test's disposable fake zone.
-      await ReaderPageRipple.preload();
-    });
-    test('ripple style survives save and reload', () async {
-      SharedPreferences.setMockInitialValues({});
-      await const ReaderPreferences(
-        pageTurnStyle: ReaderPageTurnStyle.ripple,
-      ).save();
-      expect(
-        (await ReaderPreferences.load()).pageTurnStyle,
-        ReaderPageTurnStyle.ripple,
-      );
-    });
+  for (final style in ReaderPageTurnStyle.shaderStyles) {
+    group('${style.name} settlement', () {
+      setUpAll(() async {
+        // Asset I/O must start outside any widget test's disposable fake zone.
+        await ReaderPageRipple.preload(style);
+      });
+      test('style survives save and reload', () async {
+        SharedPreferences.setMockInitialValues({});
+        await ReaderPreferences(pageTurnStyle: style).save();
+        expect((await ReaderPreferences.load()).pageTurnStyle, style);
+      });
 
-    test(
-      'ripple finger progress follows the radial front in both directions',
-      () {
+      test('finger progress mirrors the selected front in both directions', () {
         const size = Size(400, 800);
         for (final origin in [0.5, 0.9]) {
           final progress = ReaderPageRipple.progressAtFinger(
@@ -190,6 +184,7 @@ void main() {
             size: size,
             forward: true,
             originY: origin,
+            style: style,
           );
           expect(progress, greaterThan(0));
           expect(progress, lessThan(1));
@@ -199,110 +194,201 @@ void main() {
               size: size,
               forward: false,
               originY: origin,
+              style: style,
             ),
             closeTo(progress, 0.00001),
           );
         }
-      },
-    );
+      });
 
-    testWidgets('retreat cancels without committing the page', (tester) async {
-      final pages = <int>[];
-      final state = await _pumpRipple(tester, pages);
-      final gesture = await tester.startGesture(const Offset(340, 400));
-      await gesture.moveBy(const Offset(-160, 0));
-      await tester.pump();
-      await gesture.moveBy(const Offset(-40, 0));
-      await tester.pump();
-      expect(find.byType(ReaderPageRipple), findsOneWidget);
-      await gesture.moveBy(const Offset(80, 0));
-      await gesture.up();
-      await _settleRipple(tester, state);
-      expect(state.currentPage, 0);
-      expect(pages, isEmpty);
-      expect(find.byType(ReaderPageRipple), findsNothing);
-    });
+      testWidgets('retreat cancels without committing the page', (
+        tester,
+      ) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        final gesture = await tester.startGesture(const Offset(340, 400));
+        await gesture.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        await gesture.moveBy(const Offset(-40, 0));
+        await tester.pump();
+        expect(find.byType(ReaderPageRipple), findsOneWidget);
+        await gesture.moveBy(const Offset(80, 0));
+        await gesture.up();
+        await _settleRipple(tester, state);
+        expect(state.currentPage, 0);
+        expect(pages, isEmpty);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+      });
 
-    testWidgets('an exact drag endpoint commits and unlocks', (tester) async {
-      final pages = <int>[];
-      final state = await _pumpRipple(tester, pages);
-      final gesture = await tester.createGesture(
-        kind: PointerDeviceKind.trackpad,
+      testWidgets('an exact drag endpoint commits and unlocks', (tester) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.trackpad,
+        );
+        const center = Offset(200, 400);
+        await gesture.panZoomStart(center);
+        await gesture.panZoomUpdate(center, pan: const Offset(-40, 0));
+        await tester.pump();
+        await gesture.panZoomUpdate(center, pan: const Offset(-500, 0));
+        await tester.pump();
+        await gesture.panZoomEnd();
+        await _settleRipple(tester, state);
+        expect(state.currentPage, 1);
+        expect(pages, [1]);
+        expect(state.isTurning, isFalse);
+      });
+
+      testWidgets(
+        'retreat at a chapter edge cancels even beyond the threshold',
+        (tester) async {
+          final boundaries = <int>[];
+          final state = await _pumpRipple(
+            tester,
+            [],
+            style: style,
+            boundaries: boundaries,
+          );
+          state.followPage(_twoPageLayout().pages.length - 1);
+          await tester.pump();
+          final gesture = await tester.startGesture(const Offset(340, 400));
+          await gesture.moveTo(const Offset(280, 400));
+          await gesture.moveTo(const Offset(160, 400));
+          await gesture.moveTo(const Offset(100, 400));
+          await gesture.moveTo(const Offset(200, 400));
+          await gesture.up();
+          await tester.pumpAndSettle();
+          expect(boundaries, isEmpty);
+          expect(state.isTurning, isFalse);
+        },
       );
-      const center = Offset(200, 400);
-      await gesture.panZoomStart(center);
-      await gesture.panZoomUpdate(center, pan: const Offset(-40, 0));
-      await tester.pump();
-      await gesture.panZoomUpdate(center, pan: const Offset(-500, 0));
-      await tester.pump();
-      await gesture.panZoomEnd();
-      await _settleRipple(tester, state);
-      expect(state.currentPage, 1);
-      expect(pages, [1]);
-      expect(state.isTurning, isFalse);
-    });
 
-    testWidgets('retreat at a chapter edge cancels even beyond the threshold', (
-      tester,
-    ) async {
-      final boundaries = <int>[];
-      final state = await _pumpRipple(tester, [], boundaries: boundaries);
-      state.followPage(_twoPageLayout().pages.length - 1);
-      await tester.pump();
-      final gesture = await tester.startGesture(const Offset(340, 400));
-      await gesture.moveTo(const Offset(280, 400));
-      await gesture.moveTo(const Offset(160, 400));
-      await gesture.moveTo(const Offset(100, 400));
-      await gesture.moveTo(const Offset(200, 400));
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(boundaries, isEmpty);
-      expect(state.isTurning, isFalse);
-    });
+      testWidgets('rapid turns settle in order and can reverse', (
+        tester,
+      ) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        unawaited(state.turnPage(1));
+        unawaited(state.turnPage(1));
+        unawaited(state.turnPage(-1));
+        await _settleRipple(tester, state);
+        expect(pages, [1, 2, 1]);
+        expect(state.currentPage, 1);
+      });
 
-    testWidgets('rapid turns settle in order and can reverse', (tester) async {
-      final pages = <int>[];
-      final state = await _pumpRipple(tester, pages);
-      unawaited(state.turnPage(1));
-      unawaited(state.turnPage(1));
-      unawaited(state.turnPage(-1));
-      await _settleRipple(tester, state);
-      expect(pages, [1, 2, 1]);
-      expect(state.currentPage, 1);
-    });
+      testWidgets('enabling e-ink cancels an in-flight ripple', (tester) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        unawaited(state.turnPage(1));
+        await tester.pump();
+        einkModeNotifier.value = true;
+        await tester.pump();
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        expect(state.currentPage, 0);
+        expect(state.isTurning, isFalse);
+        await state.turnPage(1);
+        await tester.pump();
+        expect(state.currentPage, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+      });
 
-    testWidgets('enabling e-ink cancels an in-flight ripple', (tester) async {
-      final pages = <int>[];
-      final state = await _pumpRipple(tester, pages);
-      unawaited(state.turnPage(1));
-      await tester.pump();
-      einkModeNotifier.value = true;
-      await tester.pump();
-      expect(find.byType(ReaderPageRipple), findsNothing);
-      expect(state.currentPage, 0);
-      expect(state.isTurning, isFalse);
-      await state.turnPage(1);
-      await tester.pump();
-      expect(state.currentPage, 1);
-      expect(find.byType(ReaderPageRipple), findsNothing);
+      testWidgets('a rejected boundary does not strand the next queued turn', (
+        tester,
+      ) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        await state.turnPage(1, animate: false);
+        await tester.pump();
+        unawaited(state.turnPage(-1));
+        unawaited(state.turnPage(-1));
+        unawaited(state.turnPage(1));
+        await _settleRipple(tester, state);
+        expect(state.currentPage, 1);
+        expect(pages, [1, 0, 1]);
+        expect(state.isTurning, isFalse);
+      });
     });
+  }
 
-    testWidgets('a rejected boundary does not strand the next queued turn', (
-      tester,
-    ) async {
-      final pages = <int>[];
-      final state = await _pumpRipple(tester, pages);
-      await state.turnPage(1, animate: false);
-      await tester.pump();
-      unawaited(state.turnPage(-1));
-      unawaited(state.turnPage(-1));
-      unawaited(state.turnPage(1));
-      await _settleRipple(tester, state);
-      expect(state.currentPage, 1);
-      expect(pages, [1, 0, 1]);
-      expect(state.isTurning, isFalse);
-    });
-  });
+  test(
+    'legacy ripple preference migrates to ink in storage and JSON',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'reader_page_turn_style': 'ripple',
+      });
+      expect(
+        (await ReaderPreferences.load()).pageTurnStyle,
+        ReaderPageTurnStyle.ink,
+      );
+      expect(
+        ReaderPreferences.fromJson({'pageTurnStyle': 'ripple'}).pageTurnStyle,
+        ReaderPageTurnStyle.ink,
+      );
+      for (final style in ReaderPageTurnStyle.shaderStyles) {
+        expect(
+          ReaderPreferences.fromJson(
+            ReaderPreferences(pageTurnStyle: style).toJson(),
+          ).pageTurnStyle,
+          style,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'changing effect during a chapter turn replaces its shader state',
+    (tester) async {
+      for (final style in ReaderPageTurnStyle.shaderStyles) {
+        await tester.runAsync(() => ReaderPageRipple.preload(style));
+      }
+      final layout = _twoPageLayout();
+      final turn = ReaderChapterTurn(
+        direction: 1,
+        page: layout.pages.last,
+        spec: layout.spec,
+      );
+      late StateSetter update;
+      var style = ReaderPageTurnStyle.ink;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return ReaderPagedView(
+                layout: layout,
+                pageIndex: 0,
+                hasPreviousChapter: true,
+                hasNextChapter: true,
+                onPageChanged: (_) {},
+                onBoundary: (_) async {},
+                onDragStart: () {},
+                turnStyle: style,
+                chapterTurn: turn,
+                backgroundColor: Colors.white,
+              );
+            },
+          ),
+        ),
+      );
+      final finder = find.byType(ReaderPageRipple);
+      var previous = tester.state(finder);
+      for (final next in [
+        ReaderPageTurnStyle.softWipe,
+        ReaderPageTurnStyle.cloud,
+      ]) {
+        update(() => style = next);
+        await tester.pump();
+        expect(tester.widget<ReaderPageRipple>(finder).style, next);
+        expect(identical(tester.state(finder), previous), isFalse);
+        previous = tester.state(finder);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   group('ReaderPagedView with curl', () {
     Future<ReaderPagedViewState> pumpPaged(
@@ -1027,6 +1113,7 @@ Future<ReaderPagedViewState> _pumpRipple(
   WidgetTester tester,
   List<int> pages, {
   List<int>? boundaries,
+  required ReaderPageTurnStyle style,
 }) async {
   await tester.binding.setSurfaceSize(const Size(400, 800));
   addTearDown(() async {
@@ -1051,7 +1138,7 @@ Future<ReaderPagedViewState> _pumpRipple(
           },
           onBoundary: (direction) async => boundaries?.add(direction),
           onDragStart: () {},
-          turnStyle: ReaderPageTurnStyle.ripple,
+          turnStyle: style,
           backgroundColor: Colors.white,
         ),
       ),

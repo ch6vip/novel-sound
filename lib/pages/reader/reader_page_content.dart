@@ -21,8 +21,7 @@ extension _ReaderPageContent on _ReaderPageState {
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTapUp: (details) {
-          if (_preferences.pageTurnStyle != ReaderPageTurnStyle.ripple ||
-              _controlsVisible) {
+          if (!_preferences.pageTurnStyle.usesPageShader || _controlsVisible) {
             _toggleControls();
           } else {
             _handleTapZone(
@@ -102,7 +101,7 @@ extension _ReaderPageContent on _ReaderPageState {
         // A global custom palette can replace the layout's display preset.
         // The saved e-ink choice must still suppress ripple and allow swipes.
         final suppressRipple =
-            _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple &&
+            _preferences.pageTurnStyle.usesPageShader &&
             (_preferences.themePreset == ReaderThemePreset.eink ||
                 preset.isEink);
         if (_nativeEpub) {

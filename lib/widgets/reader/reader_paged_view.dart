@@ -280,7 +280,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
   bool get _usesOverlayTurn =>
       _effectiveTurnStyle == ReaderPageTurnStyle.curl ||
-      _effectiveTurnStyle == ReaderPageTurnStyle.ripple;
+      _effectiveTurnStyle.usesPageShader;
 
   int get _overlayDurationMs => 300;
 
@@ -293,9 +293,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _warmRipple() {
-    if (_effectiveTurnStyle != ReaderPageTurnStyle.ripple) return;
+    if (!_effectiveTurnStyle.usesPageShader) return;
     unawaited(
-      ReaderPageRipple.preload().then<void>(
+      ReaderPageRipple.preload(_effectiveTurnStyle).then<void>(
         (_) {},
         onError: (Object error, StackTrace stack) {
           debugPrint('Reader water ripple warmup: $error');
@@ -334,8 +334,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
   bool get _animatesChapterTurn =>
       widget.chapterTurn != null &&
-      !(_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
-          _rippleChapterInvalidated) &&
+      !(_effectiveTurnStyle.usesPageShader && _rippleChapterInvalidated) &&
       _effectiveTurnStyle != ReaderPageTurnStyle.none;
 
   @override
@@ -356,8 +355,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
     // The chapter load swaps the whole content subtree, so a boundary turn
     // usually arrives as a fresh mount and never reaches didUpdateWidget.
-    if (_animatesChapterTurn &&
-        _effectiveTurnStyle != ReaderPageTurnStyle.ripple) {
+    if (_animatesChapterTurn && !_effectiveTurnStyle.usesPageShader) {
       _chapterTurnAnimation.forward(from: 0);
     } else if (widget.chapterTurn != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -369,7 +367,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _restoreChapterQueue() {
-    if (_effectiveTurnStyle != ReaderPageTurnStyle.ripple) return;
+    if (!_effectiveTurnStyle.usesPageShader) return;
     for (final direction in widget.chapterTurn?.queuedDirections ?? <int>[]) {
       _queueTurn(direction);
     }
@@ -445,7 +443,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _warmRipple();
     if (widget.chapterTurn != null &&
         !_chapterTurnAnimation.isAnimating &&
-        _effectiveTurnStyle != ReaderPageTurnStyle.ripple) {
+        !_effectiveTurnStyle.usesPageShader) {
       _chapterTurnAnimation.forward(from: _chapterTurnAnimation.value);
     }
   }
@@ -487,8 +485,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   /// must not replace the layout under an in-flight PageView animation.
   bool get isTurning =>
       _turning ||
-      (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
-          _animatesChapterTurn) ||
+      (_effectiveTurnStyle.usesPageShader && _animatesChapterTurn) ||
       _boundaryPending ||
       _pageDrag != null ||
       _queuedTurns.isNotEmpty ||
@@ -520,7 +517,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (!identical(oldWidget.chapterTurn, widget.chapterTurn)) {
       _rippleChapterInvalidated = false;
     }
-    if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
+    if (_effectiveTurnStyle.usesPageShader &&
         widget.chapterTurn != null &&
         identical(oldWidget.chapterTurn, widget.chapterTurn) &&
         !identical(oldWidget.layout, widget.layout)) {
@@ -543,7 +540,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         oldWidget.turnStyle != widget.turnStyle ||
         oldWidget.instantSwipe != widget.instantSwipe) {
       final retainedTurns =
-          _effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
+          _effectiveTurnStyle.usesPageShader &&
               widget.chapterTurn != null &&
               identical(oldWidget.chapterTurn, widget.chapterTurn)
           ? List<_QueuedPageTurn>.of(_queuedTurns)
@@ -581,7 +578,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     // page; the host commits the chapter switch when it finishes.
     if (_animatesChapterTurn &&
         oldWidget.chapterTurn == null &&
-        _effectiveTurnStyle != ReaderPageTurnStyle.ripple) {
+        !_effectiveTurnStyle.usesPageShader) {
       _chapterTurnAnimation.forward(from: 0);
     } else if (widget.chapterTurn == null) {
       _chapterTurnAnimation.value = 0;
@@ -610,7 +607,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   Future<void> turnPage(int direction, {bool animate = true}) async {
-    if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
+    if (_effectiveTurnStyle.usesPageShader &&
         (_animatesChapterTurn || _boundaryPending)) {
       _queueTurn(direction, animate: animate);
       return;
@@ -627,7 +624,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if ((current - current.round()).abs() > .01) return;
     final target = current.round() + direction;
     if (target < 0 || target >= _itemCount) {
-      if (_effectiveTurnStyle != ReaderPageTurnStyle.ripple) {
+      if (!_effectiveTurnStyle.usesPageShader) {
         _queuedTurns.clear();
       }
       await _requestBoundary(direction);
@@ -639,13 +636,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     try {
       if (style == ReaderPageTurnStyle.none) {
         controller.jumpToPage(target);
-      } else if (style == ReaderPageTurnStyle.curl ||
-          style == ReaderPageTurnStyle.ripple) {
+      } else if (style == ReaderPageTurnStyle.curl || style.usesPageShader) {
         // Reset before assigning the new turn so dismissed cannot clear it.
         _curlAnimation.reset();
-        _rippleReady = style == ReaderPageTurnStyle.ripple
-            ? Completer<void>()
-            : null;
+        _rippleReady = style.usesPageShader ? Completer<void>() : null;
         // 卷页：PageView 本身不滑动，覆盖层把去页卷到目标页上；动画跑完
         // 时状态回调完成跳页与清理。
         setState(() {
@@ -692,8 +686,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         _pageDrag != null ||
         _curlDragging ||
         _queuedSwipeCapture ||
-        (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
-            _animatesChapterTurn) ||
+        (_effectiveTurnStyle.usesPageShader && _animatesChapterTurn) ||
         _queuedDrainScheduled ||
         _queuedTurns.isEmpty) {
       return;
@@ -710,8 +703,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       }
       _queuedDrainScheduled = false;
       if (_turning ||
-          (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
-              _animatesChapterTurn) ||
+          (_effectiveTurnStyle.usesPageShader && _animatesChapterTurn) ||
           _boundaryPending ||
           _pageDrag != null ||
           _curlDragging ||
@@ -803,7 +795,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (_usesOverlayTurn) {
       // Freeze the origin for the whole turn, including queued input. Moving
       // the wave's centre while its textures are on screen would make it jump.
-      if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple && !isTurning) {
+      if (_effectiveTurnStyle.usesPageShader && !isTurning) {
         final height = context.size?.height ?? 0;
         if (height > 0) {
           _rippleOriginY = (event.localPosition.dy / height).clamp(0.0, 1.0);
@@ -1132,8 +1124,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         // A layout replacement invalidates even a touch that has not yet
         // crossed the drag threshold on this persistent recognizer.
         if (_boundaryPending || _curlSwipePointer == null) return;
-        if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple &&
-            _animatesChapterTurn) {
+        if (_effectiveTurnStyle.usesPageShader && _animatesChapterTurn) {
           _beginQueuedSwipe(details.globalPosition);
           return;
         }
@@ -1184,7 +1175,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           }
           _curlDragging = true;
           _turning = true;
-          _rippleReady = _effectiveTurnStyle == ReaderPageTurnStyle.ripple
+          _rippleReady = _effectiveTurnStyle.usesPageShader
               ? Completer<void>()
               : null;
           setState(() {
@@ -1204,9 +1195,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         // deadband absorbs touch jitter.
         final direction =
             _curlTurn?.direction ??
-            (_effectiveTurnStyle == ReaderPageTurnStyle.ripple
-                ? _curlDragEdge
-                : null);
+            (_effectiveTurnStyle.usesPageShader ? _curlDragEdge : null);
         if (direction == null) return;
         final retreated = direction > 0 ? dx > prevDx + 2 : dx < prevDx - 2;
         final advanced = direction > 0 ? dx < prevDx - 2 : dx > prevDx + 2;
@@ -1217,12 +1206,13 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         }
         if (_curlTurn == null) return;
         final width = MediaQuery.sizeOf(context).width;
-        final progress = _effectiveTurnStyle == ReaderPageTurnStyle.ripple
+        final progress = _effectiveTurnStyle.usesPageShader
             ? ReaderPageRipple.progressAtFinger(
                 x: details.localPosition.dx,
                 size: context.size!,
                 forward: direction > 0,
                 originY: _rippleOriginY,
+                style: _effectiveTurnStyle,
               )
             : (delta.abs() / width).clamp(0.0, 1.0);
         // Painted as-is: no easing between the finger and the fold.
@@ -1241,8 +1231,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         if (edge != null) {
           final delta = _curlDragLastDx - _curlDragStartDx;
           if (delta.abs() > 32 &&
-              (_effectiveTurnStyle != ReaderPageTurnStyle.ripple ||
-                  !_curlDragCancelled)) {
+              (!_effectiveTurnStyle.usesPageShader || !_curlDragCancelled)) {
             unawaited(_requestBoundary(edge));
           }
           return;
@@ -1442,9 +1431,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   Widget _buildCurlOverlay() {
     final turn = _curlTurn;
     if (turn == null) return const SizedBox.shrink();
-    if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple) {
+    if (_effectiveTurnStyle.usesPageShader) {
       final ready = _rippleReady;
       return ReaderPageRipple(
+        style: _effectiveTurnStyle,
         key: ObjectKey(turn),
         outgoing: _pageWidget(turn.fromIndex),
         incoming: _pageWidget(turn.toIndex),
@@ -1629,9 +1619,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       bookmarked: widget.bookmarkedPages.contains(incomingIndex),
     );
     final forward = turn.direction >= 0;
-    if (_effectiveTurnStyle == ReaderPageTurnStyle.ripple) {
+    if (_effectiveTurnStyle.usesPageShader) {
       return ReaderPageRipple(
-        key: ValueKey((turn, layout, incomingIndex)),
+        style: _effectiveTurnStyle,
+        key: ValueKey((turn, layout, incomingIndex, _effectiveTurnStyle)),
         outgoing: outgoingPage,
         incoming: incomingPage,
         progress: _chapterTurnAnimation,

@@ -423,7 +423,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       ReaderPageTurnStyle.cover,
       ReaderPageTurnStyle.slide,
       ReaderPageTurnStyle.none,
-      ReaderPageTurnStyle.ripple,
+      ...ReaderPageTurnStyle.shaderStyles,
     ];
     _previewPreferences(
       index == 3
@@ -431,8 +431,8 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           : _preferences.copyWith(
               pageMode: ReaderPageMode.paged,
               pageTurnStyle:
-                  styles[index == 5
-                      ? 4
+                  styles[index >= 5
+                      ? index - 1
                       : index == 4
                       ? 3
                       : index.clamp(0, 2)],

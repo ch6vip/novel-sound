@@ -24,15 +24,16 @@ class ReaderTurnSettings extends StatelessWidget {
         label: '特效',
         child: ReaderSettingsChipRow(
           children: [
-            ReaderSettingsChip(
-              key: const ValueKey('reader-turn-ripple'),
-              label: '水波纹',
-              selected:
-                  value.pageMode == ReaderPageMode.paged &&
-                  !value.instantSwipeTurn &&
-                  value.pageTurnStyle == ReaderPageTurnStyle.ripple,
-              onTap: () => _selectPagedStyle(ReaderPageTurnStyle.ripple),
-            ),
+            for (final style in ReaderPageTurnStyle.shaderStyles)
+              ReaderSettingsChip(
+                key: ValueKey('reader-turn-${style.name}'),
+                label: style.label,
+                selected:
+                    value.pageMode == ReaderPageMode.paged &&
+                    !value.instantSwipeTurn &&
+                    value.pageTurnStyle == style,
+                onTap: () => _selectPagedStyle(style),
+              ),
           ],
         ),
       ),

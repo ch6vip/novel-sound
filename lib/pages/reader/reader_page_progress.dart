@@ -330,7 +330,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         !_paged ||
         _autoReadCommitting ||
         einkModeNotifier.value ||
-        (_preferences.pageTurnStyle == ReaderPageTurnStyle.ripple &&
+        (_preferences.pageTurnStyle.usesPageShader &&
             _preferences.themePreset == ReaderThemePreset.eink) ||
         _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
       return null;
@@ -346,7 +346,7 @@ extension _ReaderPageProgress on _ReaderPageState {
           _bookmarkedPagesFor(layout).contains(_pageIndex),
       bookmarkColor: _effectivePreset.selectionAccentColor,
       rippleOriginY: _pagedKey.currentState?.rippleOriginY ?? 0.5,
-      queuedDirections: _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple
+      queuedDirections: _preferences.pageTurnStyle.usesPageShader
           ? _pagedKey.currentState?.pendingTurnDirections ?? <int>[]
           : <int>[],
     );
@@ -663,7 +663,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         if (!automatic &&
             _paged &&
             !einkModeNotifier.value &&
-            _preferences.pageTurnStyle == ReaderPageTurnStyle.ripple) {
+            _preferences.pageTurnStyle.usesPageShader) {
           if (turn != null && turn.queuedDirections.length < 3) {
             turn.queuedDirections.add(direction.sign);
           } else if (turn == null &&

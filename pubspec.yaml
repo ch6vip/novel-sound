@@ -106,7 +106,9 @@ flutter:
   uses-material-design: true
 
   shaders:
-    - assets/shaders/reader_water_ripple.frag
+    - assets/shaders/reader_ink_dissolve.frag
+    - assets/shaders/reader_soft_wipe.frag
+    - assets/shaders/reader_cloud_dissolve.frag
 
   assets:
     - assets/plugins/

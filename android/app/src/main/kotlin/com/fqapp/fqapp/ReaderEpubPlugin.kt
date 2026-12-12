@@ -382,7 +382,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
         val requestedAnimation = options.optString("animation", options.optString("pageTurnStyle", "slide"))
         // Ripple belongs to the Flutter page shader. A shared preference must
         // still leave native EPUB pages turnable until that renderer supports it.
-        val animation = if (requestedAnimation == "ripple") "slide" else requestedAnimation
+        val animation = if (requestedAnimation in setOf("ripple", "ink", "softWipe", "cloud")) "slide" else requestedAnimation
         if (animated && animation !in setOf("curl", "cover", "slide", "scroll", "none")) {
             next.result?.error("UNSUPPORTED_ANIMATION", animation, null)
             nativeError("UNSUPPORTED_ANIMATION", "不支持的翻页动画: $animation"); dispatchMovement(); return

@@ -173,6 +173,29 @@ void main() {
       expect(changes.last.pageTurnStyle, ReaderPageTurnStyle.cover);
     });
 
+    for (final style in ReaderPageTurnStyle.shaderStyles) {
+      testWidgets('${style.name} chip selects its own persisted style', (
+        tester,
+      ) async {
+        final changes = await _openSheet(
+          tester,
+          initial: const ReaderPreferences(
+            pageMode: ReaderPageMode.scroll,
+            instantSwipeTurn: true,
+          ),
+        );
+        await openReaderSettingsCategory(tester, 'turn');
+        final chip = find.byKey(ValueKey('reader-turn-${style.name}'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(changes.last.pageMode, ReaderPageMode.paged);
+        expect(changes.last.pageTurnStyle, style);
+        expect(changes.last.instantSwipeTurn, isFalse);
+      });
+    }
+
     testWidgets('无动画 chip is the only one selected with no-animation paging', (
       tester,
     ) async {
@@ -453,7 +476,15 @@ void main() {
 
         // 翻页风格在「翻页」分类，间距在「段落」分类。
         await openReaderSettingsCategory(tester, 'turn');
-        for (final label in const ['仿真', '覆盖', '平移', '滚动', '水波纹']) {
+        for (final label in const [
+          '仿真',
+          '覆盖',
+          '平移',
+          '滚动',
+          '水墨消散',
+          '柔边扫过',
+          '云雾消散',
+        ]) {
           final finder = find.text(label);
           await tester.ensureVisible(finder);
           await tester.pumpAndSettle();

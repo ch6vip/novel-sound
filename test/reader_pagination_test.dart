@@ -106,51 +106,50 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('saved e-ink suppresses ripple under a custom global palette', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({
-      'reader_font_size': 24.0,
-      'reader_theme_preset': 'eink',
-      'reader_page_turn_style': 'ripple',
-    });
-    await _size(tester, const Size(390, 760));
-    final store = MemoryReaderStore();
-    await pumpReaderWidget(tester, _app(store: store, customPalette: true));
-    await pumpReaderAndSettle(tester);
-    expect(
-      _pager(tester).layout.spec.preferences.themePreset,
-      ReaderThemePreset.light,
+  for (final style in ReaderPageTurnStyle.shaderStyles) {
+    testWidgets(
+      '${style.name}: saved e-ink suppresses shader under custom palette',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'reader_font_size': 24.0,
+          'reader_theme_preset': 'eink',
+          'reader_page_turn_style': style.name,
+        });
+        await _size(tester, const Size(390, 760));
+        final store = MemoryReaderStore();
+        await pumpReaderWidget(tester, _app(store: store, customPalette: true));
+        await pumpReaderAndSettle(tester);
+        expect(
+          _pager(tester).layout.spec.preferences.themePreset,
+          ReaderThemePreset.light,
+        );
+        expect(_pager(tester).turnStyle, ReaderPageTurnStyle.none);
+        expect(_pager(tester).instantSwipe, isTrue);
+        await _swipe(tester, 1);
+        expect(_pager(tester).pageIndex, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        final state = tester.state<ReaderPagedViewState>(
+          find.byType(ReaderPagedView),
+        );
+        state.followPage(_pager(tester).layout.pages.length - 1);
+        await pumpReaderAndSettle(tester);
+        await _tapSide(tester, 1);
+        expect(store.entry?['chapterId'], 'chapter-2');
+        expect(_pager(tester).chapterTurn, isNull);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        expect((await ReaderPreferences.load()).pageTurnStyle, style);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
     );
-    expect(_pager(tester).turnStyle, ReaderPageTurnStyle.none);
-    expect(_pager(tester).instantSwipe, isTrue);
-    await _swipe(tester, 1);
-    expect(_pager(tester).pageIndex, 1);
-    expect(find.byType(ReaderPageRipple), findsNothing);
-    final state = tester.state<ReaderPagedViewState>(
-      find.byType(ReaderPagedView),
-    );
-    state.followPage(_pager(tester).layout.pages.length - 1);
-    await pumpReaderAndSettle(tester);
-    await _tapSide(tester, 1);
-    expect(store.entry?['chapterId'], 'chapter-2');
-    expect(_pager(tester).chapterTurn, isNull);
-    expect(find.byType(ReaderPageRipple), findsNothing);
-    expect(
-      (await ReaderPreferences.load()).pageTurnStyle,
-      ReaderPageTurnStyle.ripple,
-    );
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
 
-  testWidgets(
-    'ripple rapid taps preserve queued turns across a chapter rebuild',
-    (tester) async {
+    testWidgets('${style.name}: rapid taps survive a chapter rebuild', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({
         'reader_font_size': 24.0,
-        'reader_page_turn_style': 'ripple',
+        'reader_page_turn_style': style.name,
       });
-      await tester.runAsync(ReaderPageRipple.preload);
+      await tester.runAsync(() => ReaderPageRipple.preload(style));
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
       await pumpReaderWidget(tester, _app(store: store));
@@ -210,8 +209,8 @@ void main() {
       expect(_pager(tester).pageIndex, 2);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    });
+  }
 
   testWidgets(
     'swiping across chapters enters the next first or previous last page',
