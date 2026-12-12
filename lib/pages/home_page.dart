@@ -512,14 +512,22 @@ class _HomePageState extends ConsumerState<HomePage> {
                         child: BookSourceSwitcherChip(),
                       ),
                     ),
-                    ValueListenableBuilder<double>(
-                      valueListenable: _tabProgress,
-                      builder: (context, progress, _) => HomeTabBar(
-                        selectedIndex: selected,
-                        onSelect: selectVisible,
-                        categories: categories,
-                        progress: progress,
-                      ),
+                    ListenableBuilder(
+                      listenable: PluginManager.instance,
+                      builder: (context, _) {
+                        if (PluginManager.instance.activePlugin != null) {
+                          return const SizedBox.shrink();
+                        }
+                        return ValueListenableBuilder<double>(
+                          valueListenable: _tabProgress,
+                          builder: (context, progress, _) => HomeTabBar(
+                            selectedIndex: selected,
+                            onSelect: selectVisible,
+                            categories: categories,
+                            progress: progress,
+                          ),
+                        );
+                      },
                     ),
                   ],
                   Expanded(

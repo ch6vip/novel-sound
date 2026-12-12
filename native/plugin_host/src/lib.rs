@@ -188,7 +188,7 @@ pub const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 24 * 1024 * 1024;
 pub const MAX_WASM_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
-pub const DEFAULT_FUEL: u64 = 50_000_000;
+pub const DEFAULT_FUEL: u64 = 250_000_000;
 pub const SIGNED_RATE_BURST: f64 = 10.0;
 pub const SIGNED_RATE_PER_SEC: f64 = 5.0;
 

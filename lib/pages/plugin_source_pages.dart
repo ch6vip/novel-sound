@@ -77,7 +77,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
     if (_error != null && _items.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
