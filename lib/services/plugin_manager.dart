@@ -665,32 +665,40 @@ class PluginManager extends ChangeNotifier {
     );
   }
 
-  Map<String, dynamic> _invokeEnvelope(
+  Future<Map<String, dynamic>> _invokeEnvelope(
     InstalledPlugin plugin,
     String op,
     Map<String, dynamic> req,
-  ) {
+  ) async {
     final host = PluginHostFfi.tryOpen();
     if (host == null) {
       throw StateError('WASM 插件宿主库未加载');
     }
-    final baseUrl = BackendService.instance.baseUrl;
-    if (baseUrl.isNotEmpty) {
-      host.setCoreProxy(baseUrl);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final baseUrl = BackendService.instance.baseUrl;
+      if (baseUrl.isNotEmpty) {
+        host.setCoreProxy(baseUrl);
+      }
+      final loaded = host.loadPlugin(plugin.zipPath);
+      if (loaded['ok'] != true) {
+        throw StateError((loaded['error'] ?? '插件加载失败').toString());
+      }
+      final res = host.invoke(plugin.id, op, req);
+      if (res['ok'] != true) {
+        throw StateError((res['error'] ?? '插件调用失败').toString());
+      }
+      final envelope = jsonDecode((res['response'] ?? '{}').toString()) as Map;
+      if (envelope['ok'] == true) {
+        return (envelope['data'] as Map).cast<String, dynamic>();
+      }
+      final errStr = (envelope['error'] ?? '插件返回错误').toString();
+      if (attempt == 0 && errStr.contains('Connection refused')) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        continue;
+      }
+      throw StateError(errStr);
     }
-    final loaded = host.loadPlugin(plugin.zipPath);
-    if (loaded['ok'] != true) {
-      throw StateError((loaded['error'] ?? '插件加载失败').toString());
-    }
-    final res = host.invoke(plugin.id, op, req);
-    if (res['ok'] != true) {
-      throw StateError((res['error'] ?? '插件调用失败').toString());
-    }
-    final envelope = jsonDecode((res['response'] ?? '{}').toString()) as Map;
-    if (envelope['ok'] != true) {
-      throw StateError((envelope['error'] ?? '插件返回错误').toString());
-    }
-    return (envelope['data'] as Map).cast<String, dynamic>();
+    throw StateError('插件调用失败');
   }
 
   Future<List<PluginDiscoverItem>> search(
@@ -698,7 +706,7 @@ class PluginManager extends ChangeNotifier {
     String query, {
     int limit = 20,
   }) async {
-    final data = _invokeEnvelope(plugin, 'search', {
+    final data = await _invokeEnvelope(plugin, 'search', {
       'query': query,
       'cursor': null,
       'limit': limit,
@@ -711,7 +719,7 @@ class PluginManager extends ChangeNotifier {
   }
 
   Future<PluginBookDetail> detail(InstalledPlugin plugin, String bookId) async {
-    final data = _invokeEnvelope(plugin, 'detail', {'bookId': bookId});
+    final data = await _invokeEnvelope(plugin, 'detail', {'bookId': bookId});
     return PluginBookDetail.fromJson(data);
   }
 
@@ -719,7 +727,7 @@ class PluginManager extends ChangeNotifier {
     InstalledPlugin plugin,
     String bookId,
   ) async {
-    final data = _invokeEnvelope(plugin, 'chapters', {
+    final data = await _invokeEnvelope(plugin, 'chapters', {
       'bookId': bookId,
       'cursor': null,
       'limit': 500,
@@ -736,7 +744,7 @@ class PluginManager extends ChangeNotifier {
     String bookId,
     String chapterId,
   ) async {
-    final data = _invokeEnvelope(plugin, 'content', {
+    final data = await _invokeEnvelope(plugin, 'content', {
       'bookId': bookId,
       'chapterId': chapterId,
     });
@@ -750,7 +758,7 @@ class PluginManager extends ChangeNotifier {
     int limit = 20,
   }) async {
     final op = plugin.hasCapability('home') ? 'home' : 'discover';
-    final data = _invokeEnvelope(plugin, op, {
+    final data = await _invokeEnvelope(plugin, op, {
       'channel': channel,
       'offset': offset,
       'limit': limit,
@@ -767,7 +775,7 @@ class PluginManager extends ChangeNotifier {
     int tab = 0,
   }) async {
     final op = plugin.hasCapability('categories') ? 'categories' : 'discover';
-    final data = _invokeEnvelope(plugin, op, {'tab': tab});
+    final data = await _invokeEnvelope(plugin, op, {'tab': tab});
     final rawCats =
         (data['categories'] as List?) ?? (data['items'] as List?) ?? const [];
     return rawCats
@@ -783,7 +791,7 @@ class PluginManager extends ChangeNotifier {
     int offset = 0,
     int limit = 20,
   }) async {
-    final data = _invokeEnvelope(plugin, 'rankings', {
+    final data = await _invokeEnvelope(plugin, 'rankings', {
       'rankId': rankId,
       'offset': offset,
       'limit': limit,
@@ -806,7 +814,7 @@ class PluginManager extends ChangeNotifier {
     int limit = 20,
   }) async {
     final op = plugin.hasCapability('bookReviews') ? 'bookReviews' : 'comments';
-    final data = _invokeEnvelope(plugin, op, {
+    final data = await _invokeEnvelope(plugin, op, {
       'bookId': bookId,
       'offset': offset,
       'limit': limit,
