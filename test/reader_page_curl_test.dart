@@ -218,6 +218,11 @@ void main() {
         expect(state.currentPage, 0);
         expect(pages, isEmpty);
         expect(find.byType(ReaderPageRipple), findsNothing);
+        expect(state.isTurning, isFalse);
+        unawaited(state.turnPage(1));
+        await _settleRipple(tester, state);
+        expect(state.currentPage, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
       });
 
       testWidgets('an exact drag endpoint commits and unlocks', (tester) async {
@@ -274,7 +279,70 @@ void main() {
         await _settleRipple(tester, state);
         expect(pages, [1, 2, 1]);
         expect(state.currentPage, 1);
+        expect(state.isTurning, isFalse);
+        expect(find.byType(ReaderPageRipple), findsNothing);
       });
+
+      testWidgets(
+        'chapter overlay settles, releases taps, and completes once',
+        (tester) async {
+          final layout = _twoPageLayout();
+          final turn = ReaderChapterTurn(
+            direction: 1,
+            page: layout.pages.last,
+            spec: layout.spec,
+          );
+          final completed = <ReaderChapterTurn>[];
+          var taps = 0;
+          await tester.binding.setSurfaceSize(const Size(400, 800));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => taps++,
+                child: ReaderPagedView(
+                  layout: layout,
+                  pageIndex: 0,
+                  hasPreviousChapter: true,
+                  hasNextChapter: true,
+                  onPageChanged: (_) {},
+                  onBoundary: (_) async {},
+                  onDragStart: () {},
+                  turnStyle: style,
+                  chapterTurn: turn,
+                  onChapterTurnCompleted: completed.add,
+                  backgroundColor: Colors.white,
+                ),
+              ),
+            ),
+          );
+
+          await tester.tapAt(const Offset(200, 400));
+          expect(taps, 1);
+          for (var frame = 0; frame < 120; frame++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+            if (completed.isNotEmpty &&
+                find.byType(ReaderPageRipple).evaluate().isEmpty) {
+              break;
+            }
+          }
+          expect(completed, [turn]);
+          expect(find.byType(ReaderPageRipple), findsNothing);
+          expect(
+            tester
+                .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+                .isTurning,
+            isFalse,
+          );
+          await tester.tapAt(const Offset(200, 400));
+          expect(taps, 2);
+          expect(tester.takeException(), isNull);
+        },
+      );
 
       testWidgets('enabling e-ink cancels an in-flight ripple', (tester) async {
         final pages = <int>[];
@@ -389,6 +457,65 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('disabling an effect mid-boundary retires that chapter turn', (
+    tester,
+  ) async {
+    for (final style in ReaderPageTurnStyle.shaderStyles) {
+      await tester.runAsync(() => ReaderPageRipple.preload(style));
+    }
+    final layout = _twoPageLayout();
+    final turn = ReaderChapterTurn(
+      direction: 1,
+      page: layout.pages.last,
+      spec: layout.spec,
+    );
+    final completed = <ReaderChapterTurn>[];
+    late StateSetter update;
+    var style = ReaderPageTurnStyle.ink;
+    ReaderChapterTurn? activeTurn = turn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return ReaderPagedView(
+              layout: layout,
+              pageIndex: 0,
+              hasPreviousChapter: true,
+              hasNextChapter: true,
+              onPageChanged: (_) {},
+              onBoundary: (_) async {},
+              onDragStart: () {},
+              turnStyle: style,
+              chapterTurn: activeTurn,
+              onChapterTurnCompleted: (finished) {
+                completed.add(finished);
+                setState(() {
+                  if (identical(activeTurn, finished)) activeTurn = null;
+                });
+              },
+              backgroundColor: Colors.white,
+            );
+          },
+        ),
+      ),
+    );
+    expect(find.byType(ReaderPageRipple), findsOneWidget);
+
+    update(() => style = ReaderPageTurnStyle.none);
+    await tester.pumpAndSettle();
+    expect(completed, [turn]);
+    expect(activeTurn, isNull);
+    expect(find.byType(ReaderPageRipple), findsNothing);
+    expect(
+      tester
+          .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+          .isTurning,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   group('ReaderPagedView with curl', () {
     Future<ReaderPagedViewState> pumpPaged(

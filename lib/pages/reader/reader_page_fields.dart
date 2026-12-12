@@ -181,6 +181,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _sessionActive = false;
   bool _appActive = true;
   bool _routeCurrent = false;
+  ({bool enabled, bool showStatusBar, bool showNavigationBar})?
+  _lastSystemBarsRequest;
   bool _changingChapter = false;
   Completer<void>? _chapterNavigationCompletion;
 

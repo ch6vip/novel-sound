@@ -672,7 +672,9 @@ class _ReaderPageState extends State<ReaderPage>
       unawaited(_persistProgress());
     } else if (resumed && !_appActive) {
       _appActive = true;
-      _syncSystemBars();
+      // Android may restore its bars while the app is backgrounded. Reapply
+      // once on resume even when the reader's requested state did not change.
+      _syncSystemBars(force: true);
       unawaited(_refreshDevice());
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();

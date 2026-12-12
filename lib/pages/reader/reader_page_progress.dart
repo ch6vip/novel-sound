@@ -354,8 +354,8 @@ extension _ReaderPageProgress on _ReaderPageState {
 
   /// The boundary slide finished: drop the overlay so the rebuilt pagination
   /// shows through. The chapter switch itself was already committed.
-  void _onChapterTurnCompleted() {
-    if (!mounted || _chapterTurnRequest == null) return;
+  void _onChapterTurnCompleted(ReaderChapterTurn turn) {
+    if (!mounted || !identical(_chapterTurnRequest, turn)) return;
     _setState(() => _chapterTurnRequest = null);
   }
 

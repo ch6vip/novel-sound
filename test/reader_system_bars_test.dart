@@ -176,6 +176,31 @@ void main() {
     expect(immersiveRequests(), hasLength(count));
   });
 
+  testWidgets('theme preview does not resend an unchanged immersive request', (
+    tester,
+  ) async {
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    calls.clear();
+
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-settings')));
+    await pumpReaderAndSettle(tester);
+    await openReaderSettingsCategory(tester, 'theme');
+    final darkTheme = find.byKey(const ValueKey('reader-theme-dark'));
+    await tester.ensureVisible(darkTheme);
+    await tester.tap(darkTheme);
+    await pumpReaderAndSettle(tester);
+    await closeReaderSettingsSheet(tester);
+    await pumpReaderAndSettle(tester);
+
+    expect(immersiveRequests(), isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final showStatusBar in [false, true]) {
     testWidgets(
       'paragraph-ideas sheet preserves status bar choice $showStatusBar (#57)',

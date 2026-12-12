@@ -183,18 +183,26 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
-  void _syncSystemBars() {
+  void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
+    final request = (
+      enabled:
+          _appActive &&
+          (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
+          _chapters.isNotEmpty,
+      showStatusBar:
+          _preferences.showSystemStatusBar &&
+          !(readerHasConfiguredTips(_preferences.style) &&
+              _preferences.style.integer('headerMode', 2) == 1),
+      showNavigationBar: _preferences.showSystemNavigationBar,
+    );
+    if (!force && request == _lastSystemBarsRequest) return;
+    _lastSystemBarsRequest = request;
     unawaited(
       _device.setImmersive(
-        _appActive &&
-            (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
-            _chapters.isNotEmpty,
-        showStatusBar:
-            _preferences.showSystemStatusBar &&
-            !(readerHasConfiguredTips(_preferences.style) &&
-                _preferences.style.integer('headerMode', 2) == 1),
-        showNavigationBar: _preferences.showSystemNavigationBar,
+        request.enabled,
+        showStatusBar: request.showStatusBar,
+        showNavigationBar: request.showNavigationBar,
       ),
     );
   }
@@ -244,7 +252,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     await _loadFont(preferences.fontPath);
     await _loadTitleFont(preferences.style.text('titleFont'));
     _changeMenuSettings(_menuSettings);
-    if (mounted && _appActive) unawaited(_refreshDevice());
+    if (mounted && _appActive) {
+      _syncSystemBars();
+      unawaited(_refreshDevice());
+    }
   }
 
   Future<void> _refreshDevice() async {

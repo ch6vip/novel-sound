@@ -124,7 +124,7 @@ class ReaderPagedView extends StatefulWidget {
   /// [ReaderChapterTurn]. The host sets it when it starts loading the
   /// neighbouring chapter and clears it from [onChapterTurnCompleted].
   final ReaderChapterTurn? chapterTurn;
-  final VoidCallback? onChapterTurnCompleted;
+  final ValueChanged<ReaderChapterTurn>? onChapterTurnCompleted;
 
   const ReaderPagedView({
     super.key,
@@ -312,6 +312,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   /// Drives the chapter-boundary slide. Short and not interruptible: the host
   /// commits the chapter switch when it finishes.
   late final AnimationController _chapterTurnAnimation;
+  ReaderChapterTurn? _chapterTurnAnimationTurn;
+  bool _chapterTurnOverlayActive = false;
 
   /// Drives the 仿真卷页 turn. Point/keys/auto-turn animate it 0 -> 1,
   /// linear like Legado's Scroller; a drag writes the finger position into
@@ -352,15 +354,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       duration: Duration(milliseconds: _overlayDurationMs),
     )..addStatusListener(_onCurlStatus);
     _restoreChapterQueue();
+    _chapterTurnOverlayActive = widget.chapterTurn != null;
 
     // The chapter load swaps the whole content subtree, so a boundary turn
     // usually arrives as a fresh mount and never reaches didUpdateWidget.
     if (_animatesChapterTurn && !_effectiveTurnStyle.usesPageShader) {
-      _chapterTurnAnimation.forward(from: 0);
+      _startChapterTurnAnimation(widget.chapterTurn!);
     } else if (widget.chapterTurn != null) {
+      final turn = widget.chapterTurn!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_animatesChapterTurn) {
-          widget.onChapterTurnCompleted?.call();
+        if (mounted &&
+            identical(widget.chapterTurn, turn) &&
+            !_animatesChapterTurn) {
+          _completeChapterTurn(turn);
         }
       });
     }
@@ -374,9 +380,25 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   void _onChapterTurnStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed) {
-      widget.onChapterTurnCompleted?.call();
+    if (status != AnimationStatus.completed) return;
+    final turn = _chapterTurnAnimationTurn;
+    if (turn != null && identical(widget.chapterTurn, turn)) {
+      _completeChapterTurn(turn);
     }
+  }
+
+  void _startChapterTurnAnimation(ReaderChapterTurn turn, {double from = 0}) {
+    _chapterTurnOverlayActive = true;
+    _chapterTurnAnimationTurn = turn;
+    _chapterTurnAnimation.forward(from: from);
+  }
+
+  void _completeChapterTurn(ReaderChapterTurn turn) {
+    if (!mounted || !identical(widget.chapterTurn, turn)) return;
+    _chapterTurnOverlayActive = false;
+    _chapterTurnAnimationTurn = null;
+    setState(() {});
+    widget.onChapterTurnCompleted?.call(turn);
   }
 
   /// Ends an animated curl turn. The status listener runs before the
@@ -393,18 +415,22 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       // stays forward forever and a cancel `animateTo(0)` still reports
       // `completed` — jumping on status alone turned the page even when
       // the curl visibly settled back to 0.
-      if (_curlAnimation.value > 0.5) {
-        _controller.jumpToPage(turn.toIndex);
-      }
-      // Settled at 1: the jump already tells the host to rebuild;
-      // settled at 0: a cancelled drag curl, nothing else rebuilds, so
-      // the overlay is dropped here.
-      _curlTurn = null;
-      _releaseRippleWaiter();
-      _turning = false;
-      if (mounted) setState(() {});
-      _drainQueuedTurns();
+      _finishCurlTurn(turn);
     }
+  }
+
+  void _finishCurlTurn(_CurlTurn turn) {
+    if (!mounted || !identical(turn, _curlTurn) || _curlDragging) return;
+    if (_curlAnimation.value > 0.5) {
+      _controller.jumpToPage(turn.toIndex);
+    }
+    // Remove the effect before draining queued input. This also runs from the
+    // awaited animation future, so a missed terminal status cannot strand it.
+    _curlTurn = null;
+    _releaseRippleWaiter();
+    _turning = false;
+    setState(() {});
+    _drainQueuedTurns();
   }
 
   void _onEinkModeChanged() {
@@ -428,6 +454,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _curlAnimation.value = 0;
       _chapterTurnAnimation.stop(canceled: true);
       _chapterTurnAnimation.value = 0;
+      _chapterTurnAnimationTurn = null;
+      _chapterTurnOverlayActive = false;
       if (_controller.hasClients) {
         final committed = widget.pageIndex.clamp(0, _itemCount - 1);
         _controller.jumpToPage(committed);
@@ -444,17 +472,22 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (widget.chapterTurn != null &&
         !_chapterTurnAnimation.isAnimating &&
         !_effectiveTurnStyle.usesPageShader) {
-      _chapterTurnAnimation.forward(from: _chapterTurnAnimation.value);
+      _startChapterTurnAnimation(
+        widget.chapterTurn!,
+        from: _chapterTurnAnimation.value,
+      );
     }
   }
 
   void _completeChapterTurnForEink() {
     if (_einkChapterCompletionScheduled) return;
+    final turn = widget.chapterTurn;
+    if (turn == null) return;
     _einkChapterCompletionScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _einkChapterCompletionScheduled = false;
-      if (mounted && _einkMode && widget.chapterTurn != null) {
-        widget.onChapterTurnCompleted?.call();
+      if (mounted && _einkMode && identical(widget.chapterTurn, turn)) {
+        _completeChapterTurn(turn);
       }
     });
   }
@@ -485,7 +518,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   /// must not replace the layout under an in-flight PageView animation.
   bool get isTurning =>
       _turning ||
-      (_effectiveTurnStyle.usesPageShader && _animatesChapterTurn) ||
+      (_effectiveTurnStyle.usesPageShader &&
+          _animatesChapterTurn &&
+          _chapterTurnOverlayActive) ||
       _boundaryPending ||
       _pageDrag != null ||
       _queuedTurns.isNotEmpty ||
@@ -516,6 +551,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _onEinkModeChanged();
     if (!identical(oldWidget.chapterTurn, widget.chapterTurn)) {
       _rippleChapterInvalidated = false;
+      _chapterTurnAnimation.stop(canceled: true);
+      _chapterTurnAnimation.value = 0;
+      _chapterTurnAnimationTurn = null;
+      _chapterTurnOverlayActive = widget.chapterTurn != null;
     }
     if (_effectiveTurnStyle.usesPageShader &&
         widget.chapterTurn != null &&
@@ -526,10 +565,12 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       // recaptured outgoing page or stretching an obsolete texture.
       _rippleChapterInvalidated = true;
       _chapterTurnAnimation.stop(canceled: true);
-      final turn = widget.chapterTurn;
+      final turn = widget.chapterTurn!;
+      _chapterTurnAnimationTurn = null;
+      _chapterTurnOverlayActive = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && identical(widget.chapterTurn, turn)) {
-          widget.onChapterTurnCompleted?.call();
+          _completeChapterTurn(turn);
         }
       });
     }
@@ -577,17 +618,29 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     // Start the boundary slide as soon as the host hands over the outgoing
     // page; the host commits the chapter switch when it finishes.
     if (_animatesChapterTurn &&
-        oldWidget.chapterTurn == null &&
-        !_effectiveTurnStyle.usesPageShader) {
-      _chapterTurnAnimation.forward(from: 0);
+        !_effectiveTurnStyle.usesPageShader &&
+        widget.chapterTurn != null &&
+        (oldWidget.chapterTurn == null ||
+            !identical(oldWidget.chapterTurn, widget.chapterTurn) ||
+            oldWidget.turnStyle != widget.turnStyle)) {
+      _startChapterTurnAnimation(widget.chapterTurn!);
     } else if (widget.chapterTurn == null) {
       _chapterTurnAnimation.value = 0;
+      _chapterTurnAnimationTurn = null;
+      _chapterTurnOverlayActive = false;
       if (oldWidget.chapterTurn != null) _drainQueuedTurns();
-    } else if (oldWidget.chapterTurn == null) {
+    } else if (!_animatesChapterTurn &&
+        widget.chapterTurn != null &&
+        (oldWidget.chapterTurn == null ||
+            !identical(oldWidget.chapterTurn, widget.chapterTurn) ||
+            oldWidget.turnStyle != widget.turnStyle)) {
       // turnStyle is `none`: nothing is painted, so the host must not wait.
+      final turn = widget.chapterTurn!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_animatesChapterTurn) {
-          widget.onChapterTurnCompleted?.call();
+        if (mounted &&
+            identical(widget.chapterTurn, turn) &&
+            !_animatesChapterTurn) {
+          _completeChapterTurn(turn);
         }
       });
     }
@@ -651,8 +704,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         });
         final turn = _curlTurn;
         await _rippleReady?.future;
-        if (!mounted || !identical(turn, _curlTurn)) return;
+        if (!mounted || turn == null || !identical(turn, _curlTurn)) return;
         await _curlAnimation.forward(from: 0).orCancel;
+        _finishCurlTurn(turn);
       } else {
         await controller.animateToPage(
           target,
@@ -1295,6 +1349,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       await _curlAnimation
           .animateTo(target, duration: duration, curve: Curves.linear)
           .orCancel;
+      _finishCurlTurn(turn);
     } on TickerCanceled {
       // Layout/style changes and leaving the reader invalidate this surface.
     }
@@ -1315,7 +1370,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         pager,
         if (_curlTurn != null)
           Positioned.fill(child: IgnorePointer(child: _buildCurlOverlay())),
-        if (turn != null && _animatesChapterTurn)
+        if (turn != null && _chapterTurnOverlayActive && _animatesChapterTurn)
           Positioned.fill(
             child: IgnorePointer(child: _buildChapterTurnOverlay(turn)),
           ),
@@ -1631,7 +1686,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         onReady: () {
           if (mounted && identical(widget.chapterTurn, turn)) {
             // Capturing is asynchronous; the chapter stays busy until ready.
-            _chapterTurnAnimation.forward(from: _chapterTurnAnimation.value);
+            _startChapterTurnAnimation(turn, from: _chapterTurnAnimation.value);
           }
         },
       );
