@@ -180,6 +180,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   DateTime _readStart = DateTime.now();
   bool _sessionActive = false;
   bool _appActive = true;
+  // A focused system window can make the reader inactive while still visible.
+  // Keep its native window session until hidden/paused/detached, not focus loss.
+  bool _deviceActive = true;
   bool _routeCurrent = false;
   ({bool enabled, bool showStatusBar, bool showNavigationBar})?
   _lastSystemBarsRequest;
