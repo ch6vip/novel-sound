@@ -211,6 +211,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _onLocalDataChanged,
     );
     unawaited(HomeContinuePreferences.instance.load());
+    unawaited(PluginManager.instance.init());
     shellVisibleTab.addListener(_onShellVisibility);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(homeProvider.notifier).load();
@@ -504,24 +505,21 @@ class _HomePageState extends ConsumerState<HomePage> {
                         onSearch: _openSearch,
                         onCategory: _openCategory,
                       ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ValueListenableBuilder<double>(
-                            valueListenable: _tabProgress,
-                            builder: (context, progress, _) => HomeTabBar(
-                              selectedIndex: selected,
-                              onSelect: selectVisible,
-                              categories: categories,
-                              progress: progress,
-                            ),
-                          ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.only(right: 12),
-                          child: BookSourceSwitcherChip(),
-                        ),
-                      ],
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: BookSourceSwitcherChip(),
+                      ),
+                    ),
+                    ValueListenableBuilder<double>(
+                      valueListenable: _tabProgress,
+                      builder: (context, progress, _) => HomeTabBar(
+                        selectedIndex: selected,
+                        onSelect: selectVisible,
+                        categories: categories,
+                        progress: progress,
+                      ),
                     ),
                   ],
                   Expanded(

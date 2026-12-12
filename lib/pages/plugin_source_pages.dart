@@ -162,27 +162,90 @@ class _PluginSourceBanner extends StatelessWidget {
         color: cs.primaryContainer.withValues(alpha: 0.4),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            plugin.isOfficial
-                ? Icons.verified_outlined
-                : Icons.extension_outlined,
-            size: 18,
-            color: cs.primary,
+          Row(
+            children: [
+              Icon(
+                plugin.isOfficial
+                    ? Icons.verified_outlined
+                    : Icons.extension_outlined,
+                size: 18,
+                color: cs.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '当前书源：${plugin.name}（v${plugin.version}）· $caps',
+                  style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                onPressed: () => showBookSourceSwitcherSheet(context),
+                child: const Text('切换'),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '当前书源：${plugin.name}（v${plugin.version}）· $caps',
-              style: Theme.of(context).textTheme.bodySmall,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          TextButton(
-            onPressed: () => showBookSourceSwitcherSheet(context),
-            child: const Text('切换'),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ActionChip(
+                avatar: Icon(
+                  plugin.supportsSearch ? Icons.search : Icons.block,
+                  size: 16,
+                ),
+                label: Text(plugin.supportsSearch ? '搜索' : '搜索(未支持)'),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => plugin.supportsSearch
+                          ? PluginNovelSearchPage(plugin: plugin)
+                          : PluginSourceSearchDegradedPage(plugin: plugin),
+                    ),
+                  );
+                },
+              ),
+              ActionChip(
+                avatar: Icon(
+                  plugin.supportsCategories
+                      ? Icons.category_outlined
+                      : Icons.block,
+                  size: 16,
+                ),
+                label: Text(plugin.supportsCategories ? '分类' : '分类(未支持)'),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PluginSourceCategoryPage(plugin: plugin),
+                    ),
+                  );
+                },
+              ),
+              ActionChip(
+                avatar: Icon(
+                  plugin.supportsRankings
+                      ? Icons.leaderboard_outlined
+                      : Icons.block,
+                  size: 16,
+                ),
+                label: Text(plugin.supportsRankings ? '榜单' : '榜单(未支持)'),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PluginSourceRankPage(plugin: plugin),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         ],
       ),
