@@ -19,6 +19,18 @@ pub fn set_core_proxy_base_url(base_url: Option<String>) {
     *core_proxy_store().lock().unwrap() = base_url;
 }
 
+fn extract_query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key && !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
     let base = core_proxy_store()
         .lock()
@@ -34,6 +46,21 @@ fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
     let path_and_query = if let Some(idx) = upstream_url.find("/reading/bookapi/new_category/front/v") {
         let rest = &upstream_url[idx + "/reading/bookapi/new_category/front/v".len()..];
         format!("/api/v1/category{rest}")
+    } else if let Some(idx) = upstream_url.find("/reading/bookapi/search/tab/v") {
+        let rest = &upstream_url[idx + "/reading/bookapi/search/tab/v".len()..];
+        format!("/api/v1/search{rest}")
+    } else if upstream_url.contains("/reading/bookapi/detail/v") {
+        let id = extract_query_param(upstream_url, "book_id")
+            .ok_or_else(|| "missing book_id for detail".to_string())?;
+        format!("/api/v1/books/{id}/detail")
+    } else if upstream_url.contains("/reading/bookapi/directory/all_items/v") {
+        let id = extract_query_param(upstream_url, "book_id")
+            .ok_or_else(|| "missing book_id for directory".to_string())?;
+        format!("/api/v1/books/{id}/directory")
+    } else if upstream_url.contains("/reading/reader/full/v") {
+        let id = extract_query_param(upstream_url, "item_id")
+            .ok_or_else(|| "missing item_id for content".to_string())?;
+        format!("/api/v1/chapters/{id}")
     } else {
         return Err(format!("unsupported signed route: {upstream_url}"));
     };

@@ -97,6 +97,11 @@ class InstalledPlugin {
 
   bool get isOfficial => trustLevel == 'official';
   bool get supportsDiscover => capabilities.contains('discover');
+  bool get supportsNovelFullChain =>
+      capabilities.contains('search') &&
+      capabilities.contains('detail') &&
+      capabilities.contains('chapters') &&
+      capabilities.contains('content');
   bool get isRevoked => revokedReason != null && revokedReason!.isNotEmpty;
 
   InstalledPlugin copyWith({bool? enabled, String? revokedReason}) =>
@@ -199,6 +204,95 @@ class PluginDiscoverResult {
   final int fuel;
   final double elapsedMs;
   final String queryKey;
+}
+
+class PluginBookDetail {
+  const PluginBookDetail({
+    required this.bookId,
+    required this.title,
+    required this.author,
+    required this.intro,
+    required this.category,
+    required this.status,
+    required this.wordCount,
+    required this.chapterCount,
+    required this.latestChapter,
+  });
+
+  final String bookId;
+  final String title;
+  final String author;
+  final String intro;
+  final String category;
+  final String status;
+  final int wordCount;
+  final int chapterCount;
+  final String latestChapter;
+
+  static PluginBookDetail fromJson(Map<String, dynamic> j) => PluginBookDetail(
+    bookId: (j['bookId'] ?? '').toString(),
+    title: (j['title'] ?? '').toString(),
+    author: (j['author'] ?? '').toString(),
+    intro: (j['intro'] ?? '').toString(),
+    category: (j['category'] ?? '').toString(),
+    status: (j['status'] ?? 'unknown').toString(),
+    wordCount: (j['wordCount'] as num?)?.toInt() ?? 0,
+    chapterCount: (j['chapterCount'] as num?)?.toInt() ?? 0,
+    latestChapter: (j['latestChapter'] ?? '').toString(),
+  );
+}
+
+class PluginChapterItem {
+  const PluginChapterItem({
+    required this.chapterId,
+    required this.title,
+    required this.index,
+    required this.volume,
+  });
+
+  final String chapterId;
+  final String title;
+  final int index;
+  final String volume;
+
+  static PluginChapterItem fromJson(Map<String, dynamic> j) =>
+      PluginChapterItem(
+        chapterId: (j['chapterId'] ?? '').toString(),
+        title: (j['title'] ?? '').toString(),
+        index: (j['index'] as num?)?.toInt() ?? 0,
+        volume: (j['volume'] ?? '').toString(),
+      );
+}
+
+class PluginChapterContent {
+  const PluginChapterContent({
+    required this.bookId,
+    required this.chapterId,
+    required this.title,
+    required this.paragraphs,
+  });
+
+  final String bookId;
+  final String chapterId;
+  final String title;
+  final List<String> paragraphs;
+
+  static PluginChapterContent fromJson(Map<String, dynamic> j) {
+    final blocks = (j['blocks'] as List?) ?? const [];
+    final paras = <String>[];
+    for (final b in blocks) {
+      if (b is Map) {
+        final text = (b['text'] ?? '').toString().trim();
+        if (text.isNotEmpty) paras.add(text);
+      }
+    }
+    return PluginChapterContent(
+      bookId: (j['bookId'] ?? '').toString(),
+      chapterId: (j['chapterId'] ?? '').toString(),
+      title: (j['title'] ?? '').toString(),
+      paragraphs: paras,
+    );
+  }
 }
 
 class PluginManager extends ChangeNotifier {
@@ -369,6 +463,84 @@ class PluginManager extends ChangeNotifier {
       elapsedMs: (res['elapsedMs'] as num?)?.toDouble() ?? 0,
       queryKey: (data['queryKey'] ?? '').toString(),
     );
+  }
+
+  Map<String, dynamic> _invokeEnvelope(
+    InstalledPlugin plugin,
+    String op,
+    Map<String, dynamic> req,
+  ) {
+    final host = PluginHostFfi.tryOpen();
+    if (host == null) {
+      throw StateError('WASM 插件宿主库未加载');
+    }
+    final baseUrl = BackendService.instance.baseUrl;
+    if (baseUrl.isNotEmpty) {
+      host.setCoreProxy(baseUrl);
+    }
+    final loaded = host.loadPlugin(plugin.zipPath);
+    if (loaded['ok'] != true) {
+      throw StateError((loaded['error'] ?? '插件加载失败').toString());
+    }
+    final res = host.invoke(plugin.id, op, req);
+    if (res['ok'] != true) {
+      throw StateError((res['error'] ?? '插件调用失败').toString());
+    }
+    final envelope = jsonDecode((res['response'] ?? '{}').toString()) as Map;
+    if (envelope['ok'] != true) {
+      throw StateError((envelope['error'] ?? '插件返回错误').toString());
+    }
+    return (envelope['data'] as Map).cast<String, dynamic>();
+  }
+
+  Future<List<PluginDiscoverItem>> search(
+    InstalledPlugin plugin,
+    String query, {
+    int limit = 20,
+  }) async {
+    final data = _invokeEnvelope(plugin, 'search', {
+      'query': query,
+      'cursor': null,
+      'limit': limit,
+    });
+    final rawItems = (data['items'] as List?) ?? const [];
+    return rawItems
+        .whereType<Map>()
+        .map((e) => PluginDiscoverItem.fromJson(e.cast<String, dynamic>()))
+        .toList(growable: false);
+  }
+
+  Future<PluginBookDetail> detail(InstalledPlugin plugin, String bookId) async {
+    final data = _invokeEnvelope(plugin, 'detail', {'bookId': bookId});
+    return PluginBookDetail.fromJson(data);
+  }
+
+  Future<List<PluginChapterItem>> chapters(
+    InstalledPlugin plugin,
+    String bookId,
+  ) async {
+    final data = _invokeEnvelope(plugin, 'chapters', {
+      'bookId': bookId,
+      'cursor': null,
+      'limit': 500,
+    });
+    final raw = (data['chapters'] as List?) ?? const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => PluginChapterItem.fromJson(e.cast<String, dynamic>()))
+        .toList(growable: false);
+  }
+
+  Future<PluginChapterContent> content(
+    InstalledPlugin plugin,
+    String bookId,
+    String chapterId,
+  ) async {
+    final data = _invokeEnvelope(plugin, 'content', {
+      'bookId': bookId,
+      'chapterId': chapterId,
+    });
+    return PluginChapterContent.fromJson(data);
   }
 
   /// Disable any installed plugins listed in `revoked.json` and record reason.

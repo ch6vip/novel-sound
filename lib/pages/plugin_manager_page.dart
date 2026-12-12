@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../services/plugin_manager.dart';
 import 'plugin_discover_page.dart';
+import 'plugin_novel_pages.dart';
 import 'plugin_store_page.dart';
 
 class PluginManagerPage extends StatefulWidget {
@@ -317,6 +318,24 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                         );
                                       },
                                       child: const Text('打开题材发现'),
+                                    ),
+                                  if (item.enabled &&
+                                      item.supportsNovelFullChain)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 8),
+                                      child: FilledButton.tonal(
+                                        onPressed: () {
+                                          Navigator.of(ctx).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  PluginNovelSearchPage(
+                                                    plugin: item,
+                                                  ),
+                                            ),
+                                          );
+                                        },
+                                        child: const Text('打开小说搜索'),
+                                      ),
                                     ),
                                   const SizedBox(width: 4),
                                   PopupMenuButton<String>(
