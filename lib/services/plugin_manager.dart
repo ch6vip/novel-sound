@@ -496,6 +496,20 @@ class PluginManager extends ChangeNotifier {
     return null;
   }
 
+  Future<void> _configureStorageRoot() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    try {
+      final docsDir = await getApplicationDocumentsDirectory();
+      final storageRoot = Directory(
+        p.join(docsDir.path, 'plugin_isolated_storage'),
+      );
+      await storageRoot.create(recursive: true);
+      PluginHostFfi.tryOpen()?.setStorageRoot(storageRoot.path);
+    } catch (_) {
+      // Ignore if path_provider or native host is unavailable.
+    }
+  }
+
   Future<void> init() async {
     if (_initialized) return;
     _initialized = true;
@@ -519,6 +533,7 @@ class PluginManager extends ChangeNotifier {
       }
     }
     notifyListeners();
+    _configureStorageRoot();
   }
 
   Future<void> _save() async {
@@ -562,6 +577,7 @@ class PluginManager extends ChangeNotifier {
       signedRequestHosts: inspection.signedRequestHosts,
       trustLevel: inspection.trustLevel,
       enabled: true,
+      publisher: inspection.publisher,
     );
     _plugins.removeWhere((item) => item.id == installed.id);
     _plugins.add(installed);
@@ -845,5 +861,49 @@ class PluginManager extends ChangeNotifier {
     for (var i = 0; i < 12; i++) {
       host.invoke(plugin.id, 'test_signed_http', const {});
     }
+  }
+
+  /// Clear all isolated private KV storage and session data for this plugin's
+  /// `(plugin_id, publisher)` namespace.
+  bool clearPrivateData(InstalledPlugin plugin) {
+    final host = PluginHostFfi.tryOpen();
+    if (host == null) return false;
+    return host.clearPrivateData(plugin.id, plugin.publisher);
+  }
+
+  /// Run an on-device isolation check verifying that writing a probe key to
+  /// `(plugin.id, plugin.publisher)` cannot be read by another publisher of the
+  /// same plugin ID or by another plugin under the same publisher.
+  Map<String, dynamic> verifyStorageIsolation(InstalledPlugin plugin) {
+    final host = PluginHostFfi.tryOpen();
+    if (host == null) {
+      return {'ok': false, 'error': 'WASM 宿主库未加载'};
+    }
+    const probeKey = '_isolation_probe';
+    final probeVal = 'secret_${DateTime.now().millisecondsSinceEpoch}';
+    final otherPub = plugin.publisher == 'unsigned'
+        ? 'official:org.fqapp.other'
+        : 'unsigned';
+    final otherId = '${plugin.id}.peer';
+
+    final wrote = host.kvSet(plugin.id, plugin.publisher, probeKey, probeVal);
+    final selfRead = host.kvGet(plugin.id, plugin.publisher, probeKey);
+    final diffPubRead = host.kvGet(plugin.id, otherPub, probeKey);
+    final diffIdRead = host.kvGet(otherId, plugin.publisher, probeKey);
+
+    final isolated =
+        wrote &&
+        selfRead['value'] == probeVal &&
+        diffPubRead['value'] == null &&
+        diffIdRead['value'] == null;
+    return {
+      'ok': isolated,
+      'selfNamespace': selfRead['namespaceHash'] ?? '',
+      'selfValue': selfRead['value'],
+      'diffPublisherNamespace': diffPubRead['namespaceHash'] ?? '',
+      'diffPublisherValue': diffPubRead['value'],
+      'diffSourceNamespace': diffIdRead['namespaceHash'] ?? '',
+      'diffSourceValue': diffIdRead['value'],
+    };
   }
 }
