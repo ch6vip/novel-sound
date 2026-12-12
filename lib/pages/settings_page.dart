@@ -34,6 +34,7 @@ import '../widgets/settings/settings_presentation.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'core_library_page.dart';
+import 'legado_source_manager_page.dart';
 import 'plugin_manager_page.dart';
 import 'api_service_page.dart';
 import 'proxy_settings_page.dart';
@@ -363,6 +364,14 @@ class _SettingsPageState extends State<SettingsPage> {
         subtitle: '导入、启用或卸载本地 ZIP 书源插件',
         group: SettingsCategoryGroup.system,
         pageBuilder: (_) => const PluginManagerPage(),
+        items: const [],
+      ),
+      SettingsCategory(
+        icon: CupertinoIcons.doc_text_search,
+        title: 'Legado 书源',
+        subtitle: '导入社区 Legado JSON 书源、管理分组与批量校验',
+        group: SettingsCategoryGroup.system,
+        pageBuilder: (_) => const LegadoSourceManagerPage(),
         items: const [],
       ),
       SettingsCategory(

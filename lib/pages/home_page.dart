@@ -20,9 +20,11 @@ import '../services/frame_stats.dart';
 import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
+import '../services/legado_source_store.dart';
 import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
 import '../widgets/book_source_switcher.dart';
+import 'legado_book_pages.dart';
 import 'plugin_novel_pages.dart';
 import 'plugin_source_pages.dart';
 import '../widgets/home/classic_home_feed_states.dart';
@@ -212,6 +214,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     unawaited(HomeContinuePreferences.instance.load());
     unawaited(PluginManager.instance.init());
+    unawaited(LegadoSourceStore.instance.init());
     shellVisibleTab.addListener(_onShellVisibility);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(homeProvider.notifier).load();
@@ -513,9 +516,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                       ),
                     ),
                     ListenableBuilder(
-                      listenable: PluginManager.instance,
+                      listenable: Listenable.merge([
+                        PluginManager.instance,
+                        LegadoSourceStore.instance,
+                      ]),
                       builder: (context, _) {
-                        if (PluginManager.instance.activePlugin != null) {
+                        if (PluginManager.instance.activePlugin != null ||
+                            LegadoSourceStore.instance.activeSource != null) {
                           return const SizedBox.shrink();
                         }
                         return ValueListenableBuilder<double>(
@@ -534,8 +541,16 @@ class _HomePageState extends ConsumerState<HomePage> {
                     // Headers stay outside both the horizontal transform and
                     // the vertical viewport, including loading/error states.
                     child: ListenableBuilder(
-                      listenable: PluginManager.instance,
+                      listenable: Listenable.merge([
+                        PluginManager.instance,
+                        LegadoSourceStore.instance,
+                      ]),
                       builder: (context, _) {
+                        final activeLegado =
+                            LegadoSourceStore.instance.activeSource;
+                        if (activeLegado != null) {
+                          return LegadoSourceHomeBody(source: activeLegado);
+                        }
                         final activePlugin =
                             PluginManager.instance.activePlugin;
                         if (activePlugin != null) {
@@ -1019,6 +1034,16 @@ class _HomePageState extends ConsumerState<HomePage> {
       SliverToBoxAdapter(child: SizedBox(height: homeBottomClearance(context)));
 
   void _openSearch() {
+    final activeLegado = LegadoSourceStore.instance.activeSource;
+    if (activeLegado != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => LegadoSearchPage(initialSource: activeLegado),
+        ),
+      );
+      return;
+    }
     final active = PluginManager.instance.activePlugin;
     if (active != null) {
       Navigator.push(
