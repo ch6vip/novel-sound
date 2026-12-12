@@ -239,6 +239,10 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     MediaItem item, {
     required bool importedResume,
   }) async {
+    if (LegadoReaderBridge.isLegadoItem(item)) {
+      await LegadoReaderBridge.openFromShelfOrHistory(context, item);
+      return;
+    }
     if (isShuqiItem(item)) {
       if (await _openCached(item) || !mounted) return;
       if (await openRecentBook(
