@@ -21,6 +21,11 @@ on:
       - 'scripts/prepare_core.cjs'
       - 'scripts/run_rust_host_tests.ps1'
       - '.github/workflows/windows.yml'
+      - '!lib/**/*.md'
+      - '!test/**/*.md'
+      - '!native/**/*.md'
+      - '!windows/**/*.md'
+      - '!third_party/**/*.md'
   push:
     branches: [master, listen-follow, listen-follow-ex]
     # 打 tag 也出包（与 android-apk.yml 同理）：发版时 Windows 绿色包随
@@ -33,8 +38,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

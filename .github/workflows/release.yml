@@ -123,6 +123,9 @@ jobs:
               return json.loads(proc.stdout)
 
           def glob_to_regex(pattern):
+              negated = pattern.startswith('!')
+              if negated:
+                  pattern = pattern[1:]
               parts = ['^']
               i = 0
               n = len(pattern)
@@ -143,7 +146,7 @@ jobs:
                       parts.append(re.escape(pattern[i]))
                       i += 1
               parts.append('$')
-              return re.compile(''.join(parts))
+              return (negated, re.compile(''.join(parts)))
 
           # Must match each workflow's push.paths so an earlier green build is
           # reused only when zero watched files changed between plat_sha and
@@ -176,6 +179,11 @@ jobs:
                   'scripts/verify_android_apk.py',
                   'scripts/verify_audio_cenc.cjs',
                   '.github/workflows/android-apk.yml',
+                  '!lib/**/*.md',
+                  '!android/**/*.md',
+                  '!native/**/*.md',
+                  '!third_party/**/*.md',
+                  '!test/**/*.md',
               )],
               'windows': [glob_to_regex(p) for p in (
                   'lib/**',
@@ -189,6 +197,11 @@ jobs:
                   'scripts/prepare_core.cjs',
                   'scripts/run_rust_host_tests.ps1',
                   '.github/workflows/windows.yml',
+                  '!lib/**/*.md',
+                  '!test/**/*.md',
+                  '!native/**/*.md',
+                  '!windows/**/*.md',
+                  '!third_party/**/*.md',
               )],
               'linux': [glob_to_regex(p) for p in (
                   'lib/**',
@@ -203,6 +216,12 @@ jobs:
                   'packaging/arch/**',
                   'LINUX.md',
                   '.github/workflows/linux.yml',
+                  '!lib/**/*.md',
+                  '!test/**/*.md',
+                  '!native/**/*.md',
+                  '!linux/**/*.md',
+                  '!third_party/**/*.md',
+                  '!scripts/**/*.md',
               )],
           }
           # END GENERATED platform_path_regexes
@@ -271,10 +290,14 @@ jobs:
               # GitHub compare API caps files at 300; fail safe if truncated.
               if len(files) >= 300:
                   return True
-              regexes = platform_path_regexes[plat]
+              rules = platform_path_regexes[plat]
               for entry in files:
                   filename = entry.get('filename', '')
-                  if any(rx.match(filename) for rx in regexes):
+                  matched = False
+                  for negated, rx in rules:
+                      if rx.match(filename):
+                          matched = not negated
+                  if matched:
                       return True
               return False
 
@@ -431,9 +454,10 @@ jobs:
       - name: Download build artifacts
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          gh run download "${{ needs.runs.outputs.android_id }}" --dir artifacts
-          gh run download "${{ needs.runs.outputs.windows_id }}" --dir artifacts
+          rm -rf artifacts
+          mkdir -p artifacts/android artifacts/windows artifacts/linux
+          gh run download "${{ needs.runs.outputs.android_id }}" --dir artifacts/android
+          gh run download "${{ needs.runs.outputs.windows_id }}" --dir artifacts/windows
           gh run download "${{ needs.runs.outputs.linux_id }}" --dir artifacts/linux
 
       - name: Download and verify optional iOS artifacts
@@ -448,7 +472,22 @@ jobs:
           pubspec_version=$(awk '/^version:/ {print $2}' pubspec.yaml)
           ipa="fqapp-$pubspec_version-ios-unsigned.ipa"
           (cd artifacts/ios/package && sha256sum --check "$ipa.sha256")
-          test -f "artifacts/ios/package/$ipa"
+          test -s "artifacts/ios/package/$ipa"
+          python3 - "artifacts/ios/package/$ipa" <<'PY'
+          import sys
+          import zipfile
+
+          ipa = sys.argv[1]
+          with zipfile.ZipFile(ipa) as zf:
+              bad = zf.testzip()
+              if bad is not None:
+                  raise SystemExit(f'Corrupt ZIP entry in iOS IPA: {bad}')
+              names = {name.replace('\\', '/') for name in zf.namelist()}
+          required = {'Payload/Runner.app/Runner', 'Payload/Runner.app/Info.plist'}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f'iOS IPA missing required entries: {missing}')
+          PY
           jq -e --arg sha "$SHA" --arg version "$pubspec_version" '
             .app_commit == $sha and .app_version == $version and
             .handshake.backendHealthy == true and .handshake.rootShellRendered == true and
@@ -524,43 +563,246 @@ jobs:
           fi
           echo "base_version=$base_version" >> "$GITHUB_OUTPUT"
 
+          rm -rf out
           mkdir -p out
-          arm64_apk=$(find artifacts -name 'app-arm64-v8a-release.apk' | head -1)
-          armv7_apk=$(find artifacts -name 'app-armeabi-v7a-release.apk' | head -1)
-          windows_zip=$(find artifacts -name 'fqapp-windows-x64-preview.zip' | head -1)
-          [ -n "$arm64_apk" ] && [ -n "$armv7_apk" ] && [ -n "$windows_zip" ] \
-            || { echo "::error::missing build artifacts"; find artifacts -type f | head -30; exit 1; }
-          cp "$arm64_apk" out/app-arm64-v8a-release.apk
-          cp "$armv7_apk" out/app-armeabi-v7a-release.apk
-          cp "$windows_zip" "out/fqapp-windows-v$base_version.zip"
 
+          # Android: both split-ABI APKs, checksums, reports, and formal signing logs are mandatory.
+          mapfile -t android_build_infos < <(find artifacts/android -type f -name 'build-info.txt')
+          if [ "${#android_build_infos[@]}" -eq 0 ]; then
+            echo '::error::Android build-info.txt missing from artifacts/android'
+            find artifacts/android -type f | head -30
+            exit 1
+          fi
+          for info_file in "${android_build_infos[@]}"; do
+            grep -Fxq "App commit: $ANDROID_SHA" "$info_file" \
+              || { echo "::error::Android build-info.txt ($info_file) does not match selected Android commit $ANDROID_SHA"; exit 1; }
+          done
+
+          for abi in arm64-v8a armeabi-v7a; do
+            mapfile -t abi_apks < <(find artifacts/android -type f -name "app-$abi-release.apk")
+            if [ "${#abi_apks[@]}" -ne 1 ] || [ ! -s "${abi_apks[0]}" ]; then
+              echo "::error::Expected exactly one non-empty Android $abi APK (found ${#abi_apks[@]})"
+              find artifacts/android -type f | head -30
+              exit 1
+            fi
+            mapfile -t signer_logs < <(find artifacts/android -type f -path "*/verification/$abi/apksigner.log")
+            mapfile -t badging_logs < <(find artifacts/android -type f -path "*/verification/$abi/aapt-badging.log")
+            mapfile -t sha_files < <(find artifacts/android -type f -path "*/verification/$abi/app-$abi-release.apk.sha256")
+            mapfile -t report_files < <(find artifacts/android -type f -path "*/verification/$abi/report.json")
+            if [ "${#signer_logs[@]}" -ne 1 ] || [ "${#badging_logs[@]}" -ne 1 ] \
+                || [ "${#sha_files[@]}" -ne 1 ] || [ "${#report_files[@]}" -ne 1 ]; then
+              echo "::error::Android $abi verification artifacts incomplete (apksigner=${#signer_logs[@]}, badging=${#badging_logs[@]}, sha256=${#sha_files[@]}, report=${#report_files[@]})"
+              exit 1
+            fi
+            grep -q "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "${signer_logs[0]}" \
+              || { echo "::error::$abi APK is not signed with the formal certificate"; exit 1; }
+            grep -q "versionName='$base_version'" "${badging_logs[0]}" \
+              || { echo "::error::$abi APK versionName does not match pubspec $pubspec_version"; exit 1; }
+            python3 - "$abi" "${abi_apks[0]}" "${sha_files[0]}" "${report_files[0]}" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          abi, apk_path, sha_path, report_path = sys.argv[1:5]
+          apk = pathlib.Path(apk_path)
+          actual_size = apk.stat().st_size
+          if actual_size <= 0:
+              raise SystemExit(f'::error::Android {abi} APK is empty: {apk}')
+
+          digest = hashlib.sha256()
+          with apk.open('rb') as stream:
+              for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                  digest.update(chunk)
+          actual_sha = digest.hexdigest()
+
+          sha_tokens = pathlib.Path(sha_path).read_text(encoding='utf-8').strip().split()
+          if not sha_tokens or sha_tokens[0].lower() != actual_sha:
+              raise SystemExit(
+                  f'::error::Android {abi} APK SHA-256 mismatch against {sha_path}: '
+                  f'expected={sha_tokens[0] if sha_tokens else None} actual={actual_sha}'
+              )
+
+          report = json.loads(pathlib.Path(report_path).read_text(encoding='utf-8'))
+          if report.get('status') != 'passed':
+              raise SystemExit(f'::error::Android {abi} verification report status is not passed: {report.get("status")!r}')
+          apk_meta = report.get('apk') or {}
+          if apk_meta.get('sha256') != actual_sha or apk_meta.get('size_bytes') != actual_size:
+              raise SystemExit(f'::error::Android {abi} report.json metadata disagrees with APK file')
+
+          with zipfile.ZipFile(apk) as zf:
+              bad = zf.testzip()
+              if bad is not None:
+                  raise SystemExit(f'::error::Android {abi} APK has corrupt ZIP entry: {bad}')
+              infos = {info.filename.replace('\\', '/'): info for info in zf.infolist()}
+
+          required_entries = {
+              'AndroidManifest.xml',
+              f'lib/{abi}/libapp.so',
+              f'lib/{abi}/libflutter.so',
+              f'lib/{abi}/libfqapi_core.so',
+              f'lib/{abi}/libshortplay_crypto.so',
+              f'lib/{abi}/libbvc2transcode.so',
+              f'lib/{abi}/libfq_plugin_host.so',
+          }
+          missing = sorted(
+              name for name in required_entries
+              if name not in infos or infos[name].file_size <= 0
+          )
+          if missing:
+              raise SystemExit(f'::error::Android {abi} APK missing required entries: {missing}')
+          if not any(
+              name.startswith('classes') and name.endswith('.dex') and info.file_size > 0
+              for name, info in infos.items()
+          ):
+              raise SystemExit(f'::error::Android {abi} APK missing classes*.dex')
+          print(f'Verified Android {abi} APK integrity ({actual_size} bytes, sha256={actual_sha[:12]}...)')
+          PY
+            cp "${abi_apks[0]}" "out/app-$abi-release.apk"
+          done
+
+          # Windows: portable ZIP must exist once, be non-empty, and contain the core runtime bundle.
+          mapfile -t windows_zips < <(find artifacts/windows -type f -name 'fqapp-windows-x64-preview.zip')
+          if [ "${#windows_zips[@]}" -ne 1 ] || [ ! -s "${windows_zips[0]}" ]; then
+            echo "::error::Expected exactly one non-empty Windows portable ZIP (found ${#windows_zips[@]})"
+            find artifacts/windows -type f | head -30
+            exit 1
+          fi
+          python3 - "${windows_zips[0]}" <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          win_zip = pathlib.Path(sys.argv[1])
+          size = win_zip.stat().st_size
+          if size <= 0:
+              raise SystemExit(f'::error::Windows ZIP is empty: {win_zip}')
+          with zipfile.ZipFile(win_zip) as zf:
+              bad = zf.testzip()
+              if bad is not None:
+                  raise SystemExit(f'::error::Windows ZIP has corrupt entry: {bad}')
+              infos = {info.filename.replace('\\', '/'): info for info in zf.infolist()}
+          required = {
+              'fqapp.exe',
+              'fqapi_core.dll',
+              'fq_plugin_host.dll',
+              'flutter_windows.dll',
+              'libmpv-2.dll',
+              'data/app.so',
+              'data/icudtl.dat',
+              'LICENSE.txt',
+              '使用说明.md',
+          }
+          missing = sorted(
+              name for name in required
+              if name not in infos or infos[name].file_size <= 0
+          )
+          if missing:
+              raise SystemExit(f'::error::Windows portable ZIP missing required files: {missing}')
+          forbidden = [
+              name for name in infos
+              if pathlib.PurePosixPath(name).name.lower() == 'flutter_tts_plugin.dll'
+          ]
+          if forbidden:
+              raise SystemExit(f'::error::Windows portable ZIP contains forbidden file: {forbidden}')
+          print(f'Verified Windows portable ZIP integrity ({size} bytes, {len(infos)} entries)')
+          PY
+          cp "${windows_zips[0]}" "out/fqapp-windows-v$base_version.zip"
+
+          # Linux: Arch package, portable bundle, manifest, checksums, and archive members are mandatory.
           mapfile -t linux_packages < <(find artifacts/linux -type f -name 'fqapp-*-x86_64.pkg.tar.zst')
           mapfile -t linux_bundles < <(find artifacts/linux -type f -name 'fqapp-bundle.tar.zst')
-          [ "${#linux_packages[@]}" -eq 1 ] && [ "${#linux_bundles[@]}" -eq 1 ] \
-            || { echo '::error::Expected exactly one Linux Arch package and one bundle'; exit 1; }
+          if [ "${#linux_packages[@]}" -ne 1 ] || [ "${#linux_bundles[@]}" -ne 1 ] \
+              || [ ! -s "${linux_packages[0]}" ] || [ ! -s "${linux_bundles[0]}" ]; then
+            echo "::error::Expected exactly one non-empty Linux Arch package and one bundle (pkg=${#linux_packages[@]}, bundle=${#linux_bundles[@]})"
+            find artifacts/linux -type f | head -30
+            exit 1
+          fi
           linux_package="${linux_packages[0]}"
           linux_bundle="${linux_bundles[0]}"
           linux_dir=$(dirname "$linux_bundle")
           [[ "${linux_package##*/}" == fqapp-"$base_version"-*-x86_64.pkg.tar.zst ]] \
             || { echo '::error::Linux package version does not match pubspec'; exit 1; }
+          test -s "$linux_dir/build-manifest.txt" \
+            || { echo '::error::Linux build-manifest.txt is missing or empty'; exit 1; }
+          test -s "$linux_dir/SHA256SUMS" \
+            || { echo '::error::Linux SHA256SUMS is missing or empty'; exit 1; }
           grep -Fxq "source_commit=$LINUX_SHA" "$linux_dir/build-manifest.txt" \
             || { echo "::error::Linux build manifest does not match selected Linux commit $LINUX_SHA"; exit 1; }
           (cd "$linux_dir" && sha256sum --check SHA256SUMS)
+          python3 - "$linux_package" "$linux_bundle" <<'PY'
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+
+          pkg_path, bundle_path = map(pathlib.Path, sys.argv[1:3])
+
+          def list_zst_tar(archive_path):
+              if shutil.which('zstd'):
+                  proc = subprocess.run(
+                      ['tar', '--zstd', '-tf', str(archive_path)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if proc.returncode != 0:
+                      raise SystemExit(
+                          f'::error::Failed to read Linux archive {archive_path.name}: {proc.stderr.strip()}'
+                      )
+                  return {line.removeprefix('./') for line in proc.stdout.splitlines() if line.strip()}
+              try:
+                  from compression import zstd
+              except ImportError as exc:
+                  raise SystemExit(f'::error::Neither zstd CLI nor compression.zstd available: {exc}')
+              with zstd.open(archive_path, 'rb') as zf:
+                  with tarfile.open(fileobj=zf, mode='r|*') as tf:
+                      return {member.name.removeprefix('./') for member in tf}
+
+          checks = [
+              (
+                  'Linux Arch package',
+                  pkg_path,
+                  {
+                      '.PKGINFO',
+                      'usr/bin/fqapp',
+                      'usr/lib/fqapp/fqapp',
+                      'usr/lib/fqapp/lib/libfqapi_core.so',
+                      'usr/lib/fqapp/lib/libfq_plugin_host.so',
+                      'usr/lib/fqapp/lib/libapp.so',
+                      'usr/lib/fqapp/lib/libflutter_linux_gtk.so',
+                      'usr/lib/fqapp/data/icudtl.dat',
+                      'usr/share/applications/com.fqapp.fqapp.desktop',
+                  },
+              ),
+              (
+                  'Linux bundle',
+                  bundle_path,
+                  {
+                      'fqapp/LICENSE',
+                      'fqapp/LINUX.md',
+                      'fqapp/build/linux/x64/release/bundle/fqapp',
+                      'fqapp/build/linux/x64/release/bundle/lib/libfqapi_core.so',
+                      'fqapp/build/linux/x64/release/bundle/lib/libfq_plugin_host.so',
+                      'fqapp/build/linux/x64/release/bundle/lib/libapp.so',
+                      'fqapp/build/linux/x64/release/bundle/lib/libflutter_linux_gtk.so',
+                      'fqapp/build/linux/x64/release/bundle/data/icudtl.dat',
+                  },
+              ),
+          ]
+          for label, archive_path, required in checks:
+              size = archive_path.stat().st_size
+              if size <= 0:
+                  raise SystemExit(f'::error::{label} is empty: {archive_path}')
+              members = list_zst_tar(archive_path)
+              missing = sorted(required - members)
+              if missing:
+                  raise SystemExit(f'::error::{label} ({archive_path.name}) missing required entries: {missing}')
+              print(f'Verified {label} integrity ({size} bytes, {len(members)} entries)')
+          PY
           cp "$linux_package" "out/fqapp-linux-arch-v$base_version-x86_64.pkg.tar.zst"
           cp "$linux_bundle" "out/fqapp-linux-v$base_version-x86_64.tar.zst"
-
-          # Both APKs must be signed with the formal certificate and carry
-          # the pubspec versionName (from CI's own verification logs).
-          for abi in arm64-v8a armeabi-v7a; do
-            signer_log=$(find artifacts -path "*$abi/apksigner.log" | head -1)
-            badging_log=$(find artifacts -path "*$abi/aapt-badging.log" | head -1)
-            [ -n "$signer_log" ] && [ -n "$badging_log" ] \
-              || { echo "::error::verification logs missing for $abi"; exit 1; }
-            grep -q "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$signer_log" \
-              || { echo "::error::$abi APK is not signed with the formal certificate"; exit 1; }
-            grep -q "versionName='$base_version'" "$badging_log" \
-              || { echo "::error::$abi APK versionName does not match pubspec $pubspec_version"; exit 1; }
-          done
 
           if [ "$IOS_AVAILABLE" = true ]; then
             cp "artifacts/ios/package/fqapp-$pubspec_version-ios-unsigned.ipa" "out/fqapp-ios-v$base_version-unsigned.ipa"
@@ -601,6 +843,99 @@ jobs:
             cat out/SHA256SUMS
             echo '```'
           } > out/VALIDATION.md
+
+          # Final completeness check shared by both preview and formal releases.
+          python3 - "$base_version" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          base_version = sys.argv[1]
+          ios_available = os.environ['IOS_AVAILABLE']
+          if ios_available not in {'true', 'false'}:
+              raise SystemExit(f'::error::Invalid iOS availability: {ios_available!r}')
+
+          required_packages = {
+              'app-arm64-v8a-release.apk',
+              'app-armeabi-v7a-release.apk',
+              f'fqapp-windows-v{base_version}.zip',
+              f'fqapp-linux-arch-v{base_version}-x86_64.pkg.tar.zst',
+              f'fqapp-linux-v{base_version}-x86_64.tar.zst',
+          }
+          if ios_available == 'true':
+              required_packages.add(f'fqapp-ios-v{base_version}-unsigned.ipa')
+
+          expected_names = required_packages | {'SHA256SUMS', 'VALIDATION.md'}
+          out_dir = pathlib.Path('out')
+          entries = list(out_dir.iterdir())
+          actual = {}
+          for p in entries:
+              if not p.is_file():
+                  raise SystemExit(f'::error::Unexpected non-file entry in out/: {p.name}')
+              size = p.stat().st_size
+              if size <= 0:
+                  raise SystemExit(f'::error::Release asset in out/ is empty: {p.name}')
+              actual[p.name] = size
+
+          missing = sorted(expected_names - actual.keys())
+          extra = sorted(actual.keys() - expected_names)
+          if missing or extra:
+              raise SystemExit(
+                  f'::error::Release asset completeness mismatch (iOS={ios_available}): '
+                  f'missing={missing} extra={extra}'
+              )
+
+          checksums = {}
+          for raw in (out_dir / 'SHA256SUMS').read_text(encoding='utf-8').splitlines():
+              line = raw.strip()
+              if not line:
+                  continue
+              parts = line.split(None, 1)
+              if len(parts) != 2:
+                  raise SystemExit(f'::error::Malformed SHA256SUMS line: {raw!r}')
+              digest, name = parts[0].lower(), parts[1].removeprefix('*')
+              if name in checksums:
+                  raise SystemExit(f'::error::Duplicate SHA256SUMS entry for {name}')
+              checksums[name] = digest
+
+          if set(checksums.keys()) != required_packages:
+              raise SystemExit(
+                  f'::error::SHA256SUMS package coverage mismatch: '
+                  f'expected={sorted(required_packages)} actual={sorted(checksums.keys())}'
+              )
+
+          for name, expected_digest in sorted(checksums.items()):
+              h = hashlib.sha256()
+              with (out_dir / name).open('rb') as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                      h.update(chunk)
+              actual_digest = h.hexdigest()
+              if actual_digest != expected_digest:
+                  raise SystemExit(
+                      f'::error::SHA256SUMS mismatch for {name}: '
+                      f'expected={expected_digest} actual={actual_digest}'
+                  )
+
+          validation_text = (out_dir / 'VALIDATION.md').read_text(encoding='utf-8')
+          if ios_available == 'false':
+              note_text = pathlib.Path('ios-release-note.md').read_text(encoding='utf-8')
+              if '缺 IPA' not in validation_text or '原因：' not in validation_text:
+                  raise SystemExit('::error::VALIDATION.md must record the missing-IPA reason when iOS is unavailable')
+              if '缺 IPA' not in note_text or '原因：' not in note_text:
+                  raise SystemExit('::error::ios-release-note.md must record the missing-IPA reason when iOS is unavailable')
+
+          pathlib.Path('expected-release-assets.json').write_text(
+              json.dumps(actual, sort_keys=True),
+              encoding='utf-8',
+          )
+          print(
+              f'Release completeness gate passed: {len(actual)} assets '
+              f'(Android x2 + Windows + Linux x2 + metadata; iOS={ios_available})',
+              flush=True,
+          )
+          PY
           ls -la out
 
       - name: Publish the rolling preview release
@@ -675,13 +1010,14 @@ jobs:
           available = os.environ["IOS_AVAILABLE"]
           if available not in {"true", "false"}:
               raise SystemExit(f"Invalid iOS availability: {available!r}")
+          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
           files = list(Path("out").iterdir())
-          expected = {p.name: p.stat().st_size for p in files if p.is_file()}
+          actual = {p.name: p.stat().st_size for p in files if p.is_file()}
           count = 7 + (available == "true")
-          if (len(files) != len(expected) or len(expected) != count
-                  or sum(name.endswith(".ipa") for name in expected) != (available == "true")):
-              raise SystemExit(f"Expected {count} assets (iOS={available}), got {sorted(expected)}")
-          Path("expected-preview-assets.json").write_text(json.dumps(expected))
+          if (len(files) != len(actual) or len(actual) != count
+                  or actual != expected
+                  or sum(name.endswith(".ipa") for name in actual) != (available == "true")):
+              raise SystemExit(f"Expected {count} assets (iOS={available}), got {sorted(actual)}")
           print(f"Local inventory: {count} assets (iOS={available})", flush=True)
           PY
           git tag -f "$RELEASE_TAG" "$SHA"
@@ -699,7 +1035,7 @@ jobs:
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"]
-          expected = json.loads(Path("expected-preview-assets.json").read_text())
+          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
 
           def assets():
               return json.loads(subprocess.check_output(
@@ -727,8 +1063,43 @@ jobs:
 
       - name: Publish the manually selected formal release
         if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          IOS_AVAILABLE: ${{ steps.ios_status.outputs.available }}
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          available = os.environ["IOS_AVAILABLE"]
+          if available not in {"true", "false"}:
+              raise SystemExit(f"Invalid iOS availability: {available!r}")
+          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
+          files = list(Path("out").iterdir())
+          actual = {p.name: p.stat().st_size for p in files if p.is_file()}
+          count = 7 + (available == "true")
+          if (len(files) != len(actual) or len(actual) != count
+                  or actual != expected
+                  or sum(name.endswith(".ipa") for name in actual) != (available == "true")):
+              raise SystemExit(f"Expected {count} formal release assets (iOS={available}), got {sorted(actual)}")
+          print(f"Formal release local inventory verified: {count} assets (iOS={available})", flush=True)
+          PY
           gh release create "$RELEASE_TAG" out/* \
             --verify-tag --title "$RELEASE_TAG" \
             --generate-notes --notes-file out/VALIDATION.md
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
+          current = json.loads(subprocess.check_output(
+              ["gh", "release", "view", tag, "--json", "assets"], text=True))["assets"]
+          actual = {asset["name"]: asset["size"] for asset in current}
+          if (len(current) != len(expected) or actual != expected
+                  or any(asset["state"] != "uploaded" for asset in current)):
+              raise SystemExit(f"Formal release asset inventory mismatch: expected={expected}, actual={actual}")
+          for name, size in sorted(actual.items()):
+              print(f"Verified formal release asset: {name} ({size} bytes)")
+          print(f"Formal release inventory matches out/: {len(actual)} assets", flush=True)
+          PY

@@ -3,17 +3,20 @@ name: Plugin host ZIP safety
 on:
   push:
     branches: [master]
-    paths:
+    paths: &plugin_host_paths
       - 'native/plugin_host/**'
       - '.github/workflows/plugin-host.yml'
+      - '!native/plugin_host/**/*.md'
   pull_request:
-    paths:
-      - 'native/plugin_host/**'
-      - '.github/workflows/plugin-host.yml'
+    paths: *plugin_host_paths
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: plugin-host-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   zip-safety:

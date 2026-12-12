@@ -35,6 +35,13 @@ on:
       - 'scripts/verify_android_apk.py'
       - 'scripts/verify_audio_cenc.cjs'
       - '.github/workflows/android-apk.yml'
+      # Ignore non-bundled docs inside watched source trees (keep assets/**.md
+      # since pubspec.yaml bundles license/notice docs under assets/).
+      - '!lib/**/*.md'
+      - '!android/**/*.md'
+      - '!native/**/*.md'
+      - '!third_party/**/*.md'
+      - '!test/**/*.md'
   pull_request:
     # Fork PRs receive no signing secrets, so the signing step degrades to an
     # unsigned build instead of failing; the same paths filter keeps
@@ -46,8 +53,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-apk-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # pubspec.lock 与所有构建平台使用同一 Flutter 工具链，避免解析结果漂移。

@@ -15,6 +15,14 @@ on:
       - 'packaging/arch/**'
       - 'LINUX.md'
       - '.github/workflows/linux.yml'
+      # Ignore non-packaged docs inside watched trees (keep LINUX.md,
+      # packaging/arch/**, and assets/** which are packaged into artifacts).
+      - '!lib/**/*.md'
+      - '!test/**/*.md'
+      - '!native/**/*.md'
+      - '!linux/**/*.md'
+      - '!third_party/**/*.md'
+      - '!scripts/**/*.md'
   push:
     branches: [master]
     # Tag pushes bypass paths filtering and supply matching artifacts for a
@@ -25,8 +33,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: linux-${{ github.ref }}
-  cancel-in-progress: true
+  group: linux-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   arch:
     runs-on: ubuntu-24.04

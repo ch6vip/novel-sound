@@ -9,7 +9,7 @@ on:
         default: master
   push:
     branches: [master, macos]
-    paths:
+    paths: &macos_paths
       - 'lib/**'
       - 'macos/**'
       - 'prebuilt/core/**'
@@ -18,21 +18,16 @@ on:
       - 'scripts/*macos*'
       - 'scripts/prepare_core.cjs'
       - '.github/workflows/macos.yml'
+      - '!lib/**/*.md'
+      - '!macos/**/*.md'
+      - '!native/**/*.md'
   pull_request:
-    paths:
-      - 'lib/**'
-      - 'macos/**'
-      - 'prebuilt/core/**'
-      - 'native/**'
-      - 'pubspec.*'
-      - 'scripts/*macos*'
-      - 'scripts/prepare_core.cjs'
-      - '.github/workflows/macos.yml'
+    paths: *macos_paths
 permissions:
   contents: read
 concurrency:
-  group: macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: macos-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     name: Build universal app and verify on arm64
