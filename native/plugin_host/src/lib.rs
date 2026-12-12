@@ -126,10 +126,16 @@ fn forward_via_core_proxy(upstream_url: &str) -> Result<(u16, String), String> {
             format!("/api/v1/comments/{id}/replies?{query}")
         }
     } else if upstream_url.contains("/reading/bookapi/audio/v") {
-        let id = extract_query_param(upstream_url, "book_id")
+        let book_id = extract_query_param(upstream_url, "book_id")
             .filter(|v| is_safe_path_segment(v))
             .ok_or_else(|| "missing book_id for audio".to_string())?;
-        format!("/api/v1/audio/books/{id}")
+        let item_id = extract_query_param(upstream_url, "item_id")
+            .filter(|v| is_safe_path_segment(v))
+            .ok_or_else(|| "missing item_id for audio".to_string())?;
+        let tone_id = extract_query_param(upstream_url, "tone_id")
+            .filter(|v| is_safe_path_segment(v))
+            .unwrap_or_else(|| "0".to_string());
+        format!("/api/v1/audio/books/{book_id}/chapters/{item_id}?tone_id={tone_id}")
     } else if upstream_url.contains("/reading/bookapi/video/v") {
         let id = extract_query_param(upstream_url, "item_id")
             .filter(|v| is_safe_path_segment(v))
