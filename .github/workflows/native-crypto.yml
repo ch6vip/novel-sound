@@ -17,12 +17,18 @@ on:
       # without re-running the JNI tests would silently break the bridge.
       - 'android/app/src/main/kotlin/com/example/shortplay/CryptoNative.kt'
       - '.github/workflows/native-crypto.yml'
+      - '!native/**/*.md'
   pull_request:
     paths: *native_paths
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  # Cancel superseded PR runs; never cancel master or tag builds.
+  group: native-crypto-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native:

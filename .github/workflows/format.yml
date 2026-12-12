@@ -2,16 +2,32 @@ name: Source formatting
 
 on:
   pull_request:
+    paths-ignore: &format_paths_ignore
+      - '**/*.md'
+      - 'docs/**'
+      - 'website/**'
+      - 'site/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/pull_request_template.md'
+      - '.github/FUNDING.yml'
+      - '.github/contributors.svg'
+      - '.github/pr-assets/**'
+      - '.github/screenshots/**'
+      - '.github/*.png'
+      - '.github/*.jpg'
+      - 'LICENSE'
   push:
     branches: [master]
+    paths-ignore: *format_paths_ignore
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: format-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs; never cancel master or tag builds.
+  group: format-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   format:
