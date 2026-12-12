@@ -1,4 +1,5 @@
 pub mod ffi;
+pub mod storage;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -203,6 +204,8 @@ pub struct PluginManifest {
     pub description: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub publisher: String,
     pub entry: String,
     pub sha256: String,
     #[serde(default)]
@@ -248,16 +251,21 @@ impl TokenBucket {
 
 pub struct HostState {
     limiter: StoreLimits,
+    plugin_id: String,
+    publisher_key: String,
     http_hosts: HashSet<String>,
     signed_hosts: HashSet<String>,
     storage_allowed: bool,
     kv: HashMap<String, String>,
+    session: HashMap<String, String>,
     signed_bucket: TokenBucket,
     pub logs: Vec<String>,
 }
 
 pub struct LoadedPlugin {
     pub manifest: PluginManifest,
+    pub trust_level: String,
+    pub publisher_key: String,
     pub wasm_size: usize,
     store: Store<HostState>,
     instance: wasmi::Instance,
@@ -354,6 +362,18 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
         return Err(format!("UNSUPPORTED_API_VERSION: {}", manifest.api_version));
     }
 
+    let has_sig = archive.by_name("manifest.sig").is_ok();
+    let pub_trimmed = manifest.publisher.trim();
+    let (trust_level, publisher_key) = if has_sig && pub_trimmed.starts_with("official:") {
+        ("official".to_string(), pub_trimmed.to_string())
+    } else if has_sig && !pub_trimmed.is_empty() && pub_trimmed != "unsigned" {
+        ("signed_third_party".to_string(), pub_trimmed.to_string())
+    } else if pub_trimmed.starts_with("official:") {
+        ("official".to_string(), pub_trimmed.to_string())
+    } else {
+        ("unsigned_third_party".to_string(), "unsigned".to_string())
+    };
+
     let wasm_bytes = {
         let mut f = archive
             .by_name(&manifest.entry)
@@ -384,10 +404,13 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
         .build();
     let state = HostState {
         limiter,
+        plugin_id: manifest.id.clone(),
+        publisher_key: publisher_key.clone(),
         http_hosts: manifest.permissions.http_hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
         signed_hosts: manifest.permissions.signed_request_hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
         storage_allowed: manifest.permissions.storage,
         kv: HashMap::new(),
+        session: HashMap::new(),
         signed_bucket: TokenBucket::new(),
         logs: Vec::new(),
     };
@@ -479,7 +502,11 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
                 r#"{"ok":false,"data":null,"error":{"code":"PERMISSION_DENIED","message":"storage not declared","retryable":false}}"#.to_string()
             } else {
                 let key = read_from_guest(&caller, ptr, len.min(128));
-                match caller.data().kv.get(&key) {
+                let pid = caller.data().plugin_id.clone();
+                let pkey = caller.data().publisher_key.clone();
+                let found = crate::storage::kv_get(&pid, &pkey, &key)
+                    .unwrap_or_else(|| caller.data().kv.get(&key).cloned());
+                match found {
                     Some(val) => serde_json::json!({"ok": true, "data": val, "error": null}).to_string(),
                     None => r#"{"ok":true,"data":null,"error":null}"#.to_string(),
                 }
@@ -495,7 +522,52 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
             }
             let k = read_from_guest(&caller, kp, kl);
             let v = read_from_guest(&caller, vp, vl);
+            let pid = caller.data().plugin_id.clone();
+            let pkey = caller.data().publisher_key.clone();
+            if let Some(res) = crate::storage::kv_set(&pid, &pkey, &k, &v) {
+                if res.is_err() {
+                    return 2;
+                }
+            }
             caller.data_mut().kv.insert(k, v);
+            0
+        })
+        .map_err(|e| e.to_string())?;
+
+    linker
+        .func_wrap("fq_host", "session_get", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> i64 {
+            let resp = if !caller.data().storage_allowed {
+                r#"{"ok":false,"data":null,"error":{"code":"PERMISSION_DENIED","message":"storage not declared","retryable":false}}"#.to_string()
+            } else {
+                let key = read_from_guest(&caller, ptr, len.min(128));
+                let pid = caller.data().plugin_id.clone();
+                let pkey = caller.data().publisher_key.clone();
+                let found = crate::storage::session_get(&pid, &pkey, &key)
+                    .unwrap_or_else(|| caller.data().session.get(&key).cloned());
+                match found {
+                    Some(val) => serde_json::json!({"ok": true, "data": val, "error": null}).to_string(),
+                    None => r#"{"ok":true,"data":null,"error":null}"#.to_string(),
+                }
+            };
+            write_to_guest(&mut caller, resp.as_bytes())
+        })
+        .map_err(|e| e.to_string())?;
+
+    linker
+        .func_wrap("fq_host", "session_set", |mut caller: Caller<'_, HostState>, kp: i32, kl: i32, vp: i32, vl: i32| -> i32 {
+            if !caller.data().storage_allowed || kl > 128 || vl > 65536 {
+                return 1;
+            }
+            let k = read_from_guest(&caller, kp, kl);
+            let v = read_from_guest(&caller, vp, vl);
+            let pid = caller.data().plugin_id.clone();
+            let pkey = caller.data().publisher_key.clone();
+            if let Some(res) = crate::storage::session_set(&pid, &pkey, &k, &v) {
+                if res.is_err() {
+                    return 2;
+                }
+            }
+            caller.data_mut().session.insert(k, v);
             0
         })
         .map_err(|e| e.to_string())?;
@@ -508,6 +580,8 @@ pub fn load_plugin_zip(zip_path: &str) -> Result<LoadedPlugin, String> {
 
     Ok(LoadedPlugin {
         manifest,
+        trust_level,
+        publisher_key,
         wasm_size: wasm_bytes.len(),
         store,
         instance,
