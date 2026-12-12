@@ -470,6 +470,9 @@ class _ReaderPageState extends State<ReaderPage>
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _deviceActive =
+        _appActive ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
     _followPoll.sync();
     _lastEinkRefreshChapterId = _chapters.isEmpty ? null : _chapter.itemId;
     EinkRefreshService.instance.flashRequest.addListener(_onEinkFlashRequest);
@@ -659,21 +662,22 @@ class _ReaderPageState extends State<ReaderPage>
         desktopInactiveStillVisible(state)) {
       return;
     }
+    debugPrint(
+      '[reader-system-bars] lifecycle=${state.name} '
+      'focused=$_appActive windowSession=$_deviceActive',
+    );
     final resumed = state == AppLifecycleState.resumed;
+    final focusRegained = resumed && !_appActive;
     if (!resumed && _appActive) {
       _finishChapterPreview();
       _cancelVideoOpen();
       _stopAutoTurn();
-      ++_deviceGeneration;
-      unawaited(_device.suspend());
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
       unawaited(_persistProgress());
     } else if (resumed && !_appActive) {
       _appActive = true;
-      _syncSystemBars();
-      unawaited(_refreshDevice());
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;
@@ -682,6 +686,24 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
     }
+    // Android's immersive confirmation takes focus (inactive), but the reader
+    // is still visible. Suspending here restores the bars, dismisses that
+    // confirmation mid-gesture, then recreates it when focus returns.
+    if (!resumed && state != AppLifecycleState.inactive && _deviceActive) {
+      _deviceActive = false;
+      ++_deviceGeneration;
+      debugPrint('[reader-system-bars] suspend: reader hidden');
+      unawaited(_device.suspend());
+    } else if (resumed && !_deviceActive) {
+      _deviceActive = true;
+      // Actual backgrounding may restore Android's bars. Reacquire once;
+      // temporary system-window focus loss must not resend immersive mode.
+      _syncSystemBars(force: true);
+    }
+    // Status broadcasts can arrive while inactive, and Android's brightness
+    // slider lives in the notification shade. Refresh that snapshot on focus
+    // return without releasing/reacquiring the system bars.
+    if (focusRegained) unawaited(_refreshDevice());
     // 前台/后台切换不影响原生层音量键拦截（在 Activity 层，与 Flutter 生命周期
     // 无关），故此处无需重挂监听；仅同步一次状态即可。
     _followPoll.sync();

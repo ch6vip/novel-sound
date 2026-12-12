@@ -7,8 +7,10 @@ class ReaderSystemBarsSessionTest {
     private class Window(var state: ReaderSystemBarsSession.State = ReaderSystemBarsSession.State(3, 1, 0)) :
         ReaderSystemBarsSession.Window {
         var restores = 0
+        var hides = 0
         override fun snapshot() = state
         override fun hide(showStatusBar: Boolean) {
+            hides++
             state = ReaderSystemBarsSession.State(if (showStatusBar) 1 else 0, 2, state.cutoutMode?.let { 3 })
         }
         override fun restore(state: ReaderSystemBarsSession.State) {
@@ -24,8 +26,10 @@ class ReaderSystemBarsSessionTest {
         session.attach(window)
         session.open("reader")
         session.open("reader")
+        assertEquals(1, window.hides)
         window.state = original // The OS/Flutter restored bars on focus gain.
         session.reapply()
+        assertEquals(2, window.hides)
         assertEquals(0, window.state.visibleTypes)
         assertEquals(3, window.state.cutoutMode)
         session.close("reader")

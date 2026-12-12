@@ -20,7 +20,16 @@ extension _ReaderPageContent on _ReaderPageState {
       // so the boundary slides instead of flashing the loading spinner.
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: _toggleControls,
+        onTapUp: (details) {
+          if (!_preferences.pageTurnStyle.usesPageShader || _controlsVisible) {
+            _toggleControls();
+          } else {
+            _handleTapZone(
+              details.localPosition,
+              BoxConstraints.tight(chapterTurn.spec.viewport),
+            );
+          }
+        },
         child: ImageFiltered(
           key: const ValueKey('reader-negative-brightness-filter'),
           imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
@@ -89,6 +98,12 @@ extension _ReaderPageContent on _ReaderPageState {
     return LayoutBuilder(
       builder: (context, constraints) {
         final layout = _prepareLayout(constraints);
+        // A global custom palette can replace the layout's display preset.
+        // The saved e-ink choice must still suppress ripple and allow swipes.
+        final suppressRipple =
+            _preferences.pageTurnStyle.usesPageShader &&
+            (_preferences.themePreset == ReaderThemePreset.eink ||
+                preset.isEink);
         if (_nativeEpub) {
           return _buildEpubContent(layout, preset, windowPadding);
         }
@@ -191,11 +206,14 @@ extension _ReaderPageContent on _ReaderPageState {
                                 // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
                                 // turnStyle == none 时章节边界动画也随之跳过。
                                 instantSwipe: einkEffectiveInstantSwipe(
-                                  eink: einkModeNotifier.value,
+                                  eink:
+                                      einkModeNotifier.value || suppressRipple,
                                   instantSwipeTurn:
                                       _preferences.instantSwipeTurn,
                                 ),
-                                turnStyle: _preferences.instantSwipeTurn
+                                turnStyle:
+                                    _preferences.instantSwipeTurn ||
+                                        suppressRipple
                                     ? ReaderPageTurnStyle.none
                                     : _preferences.pageTurnStyle,
                                 backgroundColor: _effectiveBackgroundColor,

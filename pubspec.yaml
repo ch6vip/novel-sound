@@ -105,6 +105,11 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  shaders:
+    - assets/shaders/reader_ink_dissolve.frag
+    - assets/shaders/reader_soft_wipe.frag
+    - assets/shaders/reader_cloud_dissolve.frag
+
   assets:
     - assets/plugins/
     - assets/reader/chinese/

@@ -183,18 +183,31 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
-  void _syncSystemBars() {
+  void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
+    final request = (
+      enabled:
+          _deviceActive &&
+          (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
+          _chapters.isNotEmpty,
+      showStatusBar:
+          _preferences.showSystemStatusBar &&
+          !(readerHasConfiguredTips(_preferences.style) &&
+              _preferences.style.integer('headerMode', 2) == 1),
+      showNavigationBar: _preferences.showSystemNavigationBar,
+    );
+    if (!force && request == _lastSystemBarsRequest) return;
+    _lastSystemBarsRequest = request;
+    debugPrint(
+      '[reader-system-bars] apply enabled=${request.enabled} '
+      'status=${request.showStatusBar} navigation=${request.showNavigationBar} '
+      'afterBackground=$force',
+    );
     unawaited(
       _device.setImmersive(
-        _appActive &&
-            (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
-            _chapters.isNotEmpty,
-        showStatusBar:
-            _preferences.showSystemStatusBar &&
-            !(readerHasConfiguredTips(_preferences.style) &&
-                _preferences.style.integer('headerMode', 2) == 1),
-        showNavigationBar: _preferences.showSystemNavigationBar,
+        request.enabled,
+        showStatusBar: request.showStatusBar,
+        showNavigationBar: request.showNavigationBar,
       ),
     );
   }
@@ -244,17 +257,20 @@ extension _ReaderPagePreferences on _ReaderPageState {
     await _loadFont(preferences.fontPath);
     await _loadTitleFont(preferences.style.text('titleFont'));
     _changeMenuSettings(_menuSettings);
-    if (mounted && _appActive) unawaited(_refreshDevice());
+    if (mounted && _deviceActive) {
+      _syncSystemBars();
+      unawaited(_refreshDevice());
+    }
   }
 
   Future<void> _refreshDevice() async {
-    if (!_preferencesReady || !_appActive || _chapters.isEmpty) return;
+    if (!_preferencesReady || !_deviceActive || _chapters.isEmpty) return;
     final generation = ++_deviceGeneration;
     final status = await _device.start(
       followSystem: _preferences.followSystemBrightness,
       brightness: _preferences.brightness,
     );
-    if (!mounted || generation != _deviceGeneration || !_appActive) return;
+    if (!mounted || generation != _deviceGeneration || !_deviceActive) return;
     _setState(() {
       _deviceAvailable = status != null;
       if (status != null) _deviceStatus = status;

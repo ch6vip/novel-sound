@@ -360,33 +360,24 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 _choiceRow(
                   label: '翻页动画',
                   choices: [
-                    _Choice(
-                      '平移',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.slide,
-                    ),
-                    _Choice(
-                      '覆盖',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.cover,
-                    ),
-                    _Choice(
-                      '仿真',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.curl,
-                    ),
-                    _Choice(
-                      '无动画',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.none,
-                    ),
+                    for (final style in const [
+                      ReaderPageTurnStyle.slide,
+                      ReaderPageTurnStyle.cover,
+                      ReaderPageTurnStyle.curl,
+                      ReaderPageTurnStyle.none,
+                      ...ReaderPageTurnStyle.shaderStyles,
+                    ])
+                      _Choice(style.label, _value.pageTurnStyle == style),
                   ],
                   onSelected: (index) => _apply(
                     (value) => value.copyWith(
-                      pageTurnStyle: ReaderPageTurnStyle.values.firstWhere(
-                        (style) => switch (index) {
-                          0 => style == ReaderPageTurnStyle.slide,
-                          1 => style == ReaderPageTurnStyle.cover,
-                          2 => style == ReaderPageTurnStyle.curl,
-                          _ => style == ReaderPageTurnStyle.none,
-                        },
-                      ),
+                      pageTurnStyle: const [
+                        ReaderPageTurnStyle.slide,
+                        ReaderPageTurnStyle.cover,
+                        ReaderPageTurnStyle.curl,
+                        ReaderPageTurnStyle.none,
+                        ...ReaderPageTurnStyle.shaderStyles,
+                      ][index],
                       instantSwipeTurn: false,
                     ),
                   ),

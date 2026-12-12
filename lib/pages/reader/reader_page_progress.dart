@@ -330,6 +330,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         !_paged ||
         _autoReadCommitting ||
         einkModeNotifier.value ||
+        (_preferences.pageTurnStyle.usesPageShader &&
+            _preferences.themePreset == ReaderThemePreset.eink) ||
         _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
       return null;
     }
@@ -343,13 +345,17 @@ extension _ReaderPageProgress on _ReaderPageState {
           AppUiScope.isClassic(context) &&
           _bookmarkedPagesFor(layout).contains(_pageIndex),
       bookmarkColor: _effectivePreset.selectionAccentColor,
+      rippleOriginY: _pagedKey.currentState?.rippleOriginY ?? 0.5,
+      queuedDirections: _preferences.pageTurnStyle.usesPageShader
+          ? _pagedKey.currentState?.pendingTurnDirections ?? <int>[]
+          : <int>[],
     );
   }
 
   /// The boundary slide finished: drop the overlay so the rebuilt pagination
   /// shows through. The chapter switch itself was already committed.
-  void _onChapterTurnCompleted() {
-    if (!mounted || _chapterTurnRequest == null) return;
+  void _onChapterTurnCompleted(ReaderChapterTurn turn) {
+    if (!mounted || !identical(_chapterTurnRequest, turn)) return;
     _setState(() => _chapterTurnRequest = null);
   }
 
@@ -652,7 +658,23 @@ extension _ReaderPageProgress on _ReaderPageState {
       _autoReadManualTurns++;
     }
     try {
-      if (_loading || !_progressReady || _changingChapter) return;
+      if (_loading || !_progressReady || _changingChapter) {
+        final turn = _chapterTurnRequest;
+        if (!automatic &&
+            _paged &&
+            !einkModeNotifier.value &&
+            _preferences.pageTurnStyle.usesPageShader) {
+          if (turn != null && turn.queuedDirections.length < 3) {
+            turn.queuedDirections.add(direction.sign);
+          } else if (turn == null &&
+              (_pagedKey.currentState?.awaitingChapter ?? false)) {
+            // Progress is saved before the chapter snapshot exists. The old
+            // pager still owns accepted input until that snapshot is taken.
+            await _pagedKey.currentState?.turnPage(direction);
+          }
+        }
+        return;
+      }
       if (_nativeEpub) {
         if (!automatic) _takeOverListening();
         final position = _epubPosition;
