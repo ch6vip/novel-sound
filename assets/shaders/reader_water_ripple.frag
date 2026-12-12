@@ -32,29 +32,41 @@ void main() {
   float d = mix(0.04, reach, uProgress) - distanceToOrigin
           + bend * envelope;
   float band = exp(-d * d / 0.0032);
-  float ripple = sin(d * 90.0 - uProgress * 4.0 + uv.y * 3.0);
+  float ripple = sin(d * 55.0 - uProgress * 4.0 + uv.y * 3.0);
   vec2 normal = q / max(distanceToOrigin, 0.001);
-  normal.y *= curvature;
+  // q is measured in page-width units. Convert its vertical displacement
+  // back to UV units; multiplying by curvature folded corner text repeatedly.
+  normal.y /= uSize.y / uSize.x;
   normal.x *= mix(-1.0, 1.0, uForward);
-  vec2 displacement = normal * ripple * 0.032 * band * envelope;
+  vec2 displacement = normal * ripple * 0.014 * band * envelope;
 
   // A narrow, irregular wet edge; text outside the wave stays motionless.
   float grain = sin(uv.y * 137.0 + sin(uv.y * 51.0) * 2.0
                     + x * 43.0) * 0.006 * envelope;
   float reveal = smoothstep(-0.019, 0.019, d + grain);
-  vec2 smear = normal * 0.018 * band * envelope;
+  vec2 smear = normal * 0.008 * band * envelope;
   vec2 oldUV = uv + displacement;
   vec2 newUV = uv - displacement * 0.65;
-  vec4 oldInk = texture(uOutgoing, bounded(oldUV)) * 0.50
-              + texture(uOutgoing, bounded(oldUV + smear)) * 0.30
-              + texture(uOutgoing, bounded(oldUV - smear * 1.8)) * 0.20;
-  vec4 newInk = texture(uIncoming, bounded(newUV)) * 0.60
-              + texture(uIncoming, bounded(newUV + smear)) * 0.25
-              + texture(uIncoming, bounded(newUV - smear)) * 0.15;
+  // A symmetric binomial blur dissolves ink at the front. Three sparse,
+  // unequal samples left recognisable copies of each letter on corner arcs.
+  vec4 oldInk = texture(uOutgoing, bounded(oldUV)) * 0.3125
+              + (texture(uOutgoing, bounded(oldUV + smear))
+               + texture(uOutgoing, bounded(oldUV - smear))) * 0.234375
+              + (texture(uOutgoing, bounded(oldUV + smear * 2.0))
+               + texture(uOutgoing, bounded(oldUV - smear * 2.0))) * 0.09375
+              + (texture(uOutgoing, bounded(oldUV + smear * 3.0))
+               + texture(uOutgoing, bounded(oldUV - smear * 3.0))) * 0.015625;
+  vec4 newInk = texture(uIncoming, bounded(newUV)) * 0.3125
+              + (texture(uIncoming, bounded(newUV + smear))
+               + texture(uIncoming, bounded(newUV - smear))) * 0.234375
+              + (texture(uIncoming, bounded(newUV + smear * 2.0))
+               + texture(uIncoming, bounded(newUV - smear * 2.0))) * 0.09375
+              + (texture(uIncoming, bounded(newUV + smear * 3.0))
+               + texture(uIncoming, bounded(newUV - smear * 3.0))) * 0.015625;
   fragColor = mix(oldInk, newInk, reveal);
   // A soft wet rim remains visible between lines as in the recordings. Keep
   // it local to the front, so the page and its background never slide or fade.
-  float shadowDistance = (d + 0.018) / 0.018;
+  float shadowDistance = (d + 0.018) / 0.025;
   float lightDistance = (d - 0.014) / 0.024;
   float shadow = exp(-shadowDistance * shadowDistance);
   float light = exp(-lightDistance * lightDistance);
