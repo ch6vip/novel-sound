@@ -182,6 +182,10 @@ class LegadoJsEngine {
     // Bootstrap Legado globals (`java`, `cookie`, `cache`, `source`, `book`,
     // `chapter`, `result`, `baseUrl`, `key`, `page`) and optional `jsLib`.
     interpreter.setGlobal('result', ctx.result);
+    interpreter.setGlobal(
+      'src',
+      ctx.content.isNotEmpty ? ctx.content : ctx.result,
+    );
     interpreter.setGlobal('baseUrl', ctx.baseUrl);
     interpreter.setGlobal('key', ctx.key);
     interpreter.setGlobal('page', ctx.page);
@@ -789,6 +793,7 @@ const source = {
 };
 
 const book = {
+  get origin() { return source.getKey(); },
   get name() { return sendMessage('legado_book_op', 'get', 'name'); },
   get author() { return sendMessage('legado_book_op', 'get', 'author'); },
   get bookUrl() { return sendMessage('legado_book_op', 'get', 'bookUrl'); },

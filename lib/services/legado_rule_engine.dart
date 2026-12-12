@@ -99,36 +99,27 @@ class LegadoRuleEngine {
     }
     if (ruleBody.isEmpty) return '';
 
-    // Handle inline `{{...}}` template interpolation (e.g. `https://a.com/{{$.id}}`
-    // or `{{@get:{k}}}` or `{{@@.title@text}}` or `{{java.md5Encode(key)}}`).
-    if (ruleBody.contains('{{') &&
-        ruleBody.contains('}}') &&
-        !ruleBody.startsWith('@js:') &&
-        !ruleBody.startsWith('<js>')) {
-      final resolved = await _resolveTemplateBraces(
-        ruleBody,
-        content: content,
-        ctx: ctx,
-      );
-      return isUrl
-          ? LegadoHttpClient.resolveUrl(ctx.baseUrl, resolved)
-          : resolved;
-    }
-
     final segments = _splitJsSegments(ruleBody);
     dynamic current = content;
 
-    for (final seg in segments) {
+    for (var i = 0; i < segments.length; i++) {
+      final seg = segments[i];
       if (seg.isJs) {
         ctx.result = current;
         current = await _js.eval(seg.text, ctx);
+      } else if (seg.text.contains('{{') && seg.text.contains('}}')) {
+        current = await _resolveTemplateBraces(
+          seg.text,
+          content: current,
+          ctx: ctx,
+        );
       } else {
         final list = _evalStringListNoJs(
           seg.text,
           current,
           ctx.baseUrl,
           ctx.variables,
-          isUrl: isUrl && seg == segments.last,
+          isUrl: isUrl && i == segments.length - 1,
         );
         current = list.join('\n');
       }
@@ -735,6 +726,15 @@ class LegadoRuleEngine {
     var step = rawStep.trim();
     Set<int>? excludeIdx;
     int? singleIndex;
+    (int start, int end)? sliceRange;
+
+    final sliceMatch = RegExp(r'\[(-?\d*):(-?\d*)\]$').firstMatch(step);
+    if (sliceMatch != null) {
+      step = step.substring(0, sliceMatch.start).trim();
+      final s = int.tryParse(sliceMatch.group(1) ?? '') ?? 0;
+      final e = int.tryParse(sliceMatch.group(2) ?? '') ?? 999999;
+      sliceRange = (s, e);
+    }
 
     final exclMatch = RegExp(r'!([0-9:,-]+)$').firstMatch(step);
     if (exclMatch != null) {
@@ -796,6 +796,17 @@ class LegadoRuleEngine {
         for (var i = 0; i < len; i++)
           if (!normalizedExcl.contains(i)) matched[i],
       ];
+    }
+
+    if (sliceRange != null && matched.isNotEmpty) {
+      final len = matched.length;
+      final s = (sliceRange.$1 < 0 ? len + sliceRange.$1 : sliceRange.$1).clamp(
+        0,
+        len,
+      );
+      final e = (sliceRange.$2 < 0 ? len + sliceRange.$2 : sliceRange.$2 + 1)
+          .clamp(s, len);
+      matched = matched.sublist(s, e);
     }
 
     if (singleIndex != null) {

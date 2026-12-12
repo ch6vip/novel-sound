@@ -231,6 +231,20 @@ class LegadoBookService {
         final inner = (m.group(1) ?? '').trim();
         if (inner == 'key' || inner == 'page' || inner == 'baseUrl') {
           sb.write(m.group(0));
+        } else if (inner.startsWith('@get:')) {
+          final k = inner
+              .substring(5)
+              .trim()
+              .replaceAll('{', '')
+              .replaceAll('}', '');
+          sb.write(ctx.variables[k] ?? '');
+        } else if (inner.startsWith('@@')) {
+          final v = await _rules.evalString(
+            inner.substring(2),
+            content: ctx.content,
+            ctx: ctx,
+          );
+          sb.write(v);
         } else {
           final v = await _js.eval(inner, ctx);
           sb.write(v?.toString() ?? '');
