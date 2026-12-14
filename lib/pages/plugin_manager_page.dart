@@ -412,8 +412,21 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                     ),
                                   ),
                                 ),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
+                              if (item.isOfficialMediaSource &&
+                                  item.supportsDiscover &&
+                                  !corrupted &&
+                                  item.enabled)
+                                SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('短剧题材发现'),
+                                  value: _manager.canDiscover(item),
+                                  onChanged:
+                                      _manager.setOfficialDiscoverEnabled,
+                                ),
+                              Wrap(
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
                                 children: [
                                   if (corrupted && item.isBuiltIn)
                                     FilledButton.icon(
@@ -433,9 +446,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                       ),
                                       label: const Text('修复恢复'),
                                     ),
-                                  if (!corrupted &&
-                                      item.enabled &&
-                                      item.supportsDiscover)
+                                  if (_manager.canDiscover(item))
                                     FilledButton.tonal(
                                       onPressed: () {
                                         Navigator.of(ctx).push(
@@ -451,23 +462,19 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                   if (!corrupted &&
                                       item.enabled &&
                                       item.supportsNovelFullChain)
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 8),
-                                      child: FilledButton.tonal(
-                                        onPressed: () {
-                                          Navigator.of(ctx).push(
-                                            MaterialPageRoute<void>(
-                                              builder: (_) =>
-                                                  PluginNovelSearchPage(
-                                                    plugin: item,
-                                                  ),
-                                            ),
-                                          );
-                                        },
-                                        child: const Text('打开小说搜索'),
-                                      ),
+                                    FilledButton.tonal(
+                                      onPressed: () {
+                                        Navigator.of(ctx).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) =>
+                                                PluginNovelSearchPage(
+                                                  plugin: item,
+                                                ),
+                                          ),
+                                        );
+                                      },
+                                      child: const Text('打开小说搜索'),
                                     ),
-                                  const SizedBox(width: 4),
                                   PopupMenuButton<String>(
                                     tooltip: '更多操作',
                                     onSelected: (action) {

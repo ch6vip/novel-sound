@@ -69,32 +69,32 @@ void main() {
         publisher: 'official:org.fqapp',
       );
     }
-    if (zipPath.contains('short_drama_discover')) {
+    if (text == 'independent') {
       return const PluginInspection(
-        id: 'org.fqapp.short_drama_discover',
-        name: '短剧题材发现',
+        id: 'org.example.discover',
+        name: '第三方发现',
         version: '1.1.0',
         author: 'fqapp',
-        description: '内置官方短剧发现插件',
+        description: '第三方书源',
         apiVersion: '1.0',
         capabilities: ['discover', 'drama'],
         httpHosts: [],
         signedRequestHosts: ['api5-normal-sinfonlineb.fqnovel.com'],
         storage: true,
-        trustLevel: 'official',
+        trustLevel: 'unsigned_third_party',
         wasmSize: 1024,
-        publisher: 'official:org.fqapp',
       );
     }
     return const PluginInspection(
       id: 'org.fqapp.novel_official',
       name: '官方全媒体书源',
-      version: '1.2.3',
+      version: '1.3.0',
       author: 'fqapp',
       description: '内置官方全媒体书源',
       apiVersion: '1.0',
       capabilities: [
         'home',
+        'discover',
         'search',
         'categories',
         'rankings',
@@ -121,8 +121,22 @@ void main() {
     mgr.allowBuiltInInstallInTest = true;
     mgr.documentsDirOverride = () async => tempDir;
     mgr.assetBytesLoaderOverride = (assetPath) async =>
-        Uint8List.fromList('bundled:$assetPath:v1.2.3'.codeUnits);
+        Uint8List.fromList('bundled:$assetPath:v1.3.0'.codeUnits);
     mgr.inspectZipOverride = fakeInspect;
+  }
+
+  Future<void> waitForRepair(WidgetTester tester, Finder result) async {
+    await tester.pump();
+    final elapsed = Stopwatch()..start();
+    while (result.evaluate().isEmpty &&
+        elapsed.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(result, findsOneWidget);
+    await tester.pumpAndSettle();
   }
 
   setUp(() async {
@@ -214,12 +228,12 @@ void main() {
         '1.2.2',
       );
 
-      // Simulate restart with newer v1.2.3 bundled in APK.
       mgr.resetForTest();
       wireBundledMocks(mgr);
       await mgr.init();
       final upgraded = mgr.findById(PluginManager.defaultOfficialPluginId);
-      expect(upgraded?.version, '1.2.3');
+      expect(upgraded?.version, '1.3.0');
+      expect(upgraded?.supportsDiscover, isTrue);
       // User's disabled toggle must be preserved across auto-upgrade.
       expect(upgraded?.enabled, isFalse);
     },
@@ -300,18 +314,7 @@ void main() {
       expect(find.text('修复并恢复默认官方插件'), findsOneWidget);
 
       await tester.tap(find.text('修复并恢复默认官方插件'));
-      await tester.pump();
-      for (
-        var i = 0;
-        i < 40 && mgr.defaultOfficialPluginStatus != DefaultPluginStatus.ready;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      await tester.pumpAndSettle();
+      await waitForRepair(tester, find.text('当前未选中可用书源'));
       expect(mgr.defaultOfficialPluginStatus, DefaultPluginStatus.ready);
       expect(
         mgr.effectiveActivePlugin?.id,
@@ -425,9 +428,12 @@ void main() {
 
       // Disabling a non-default active plugin cleanly resets activeSourceId.
       await mgr.setEnabled(PluginManager.defaultOfficialPluginId, true);
-      await mgr.setActiveSource('org.fqapp.short_drama_discover');
-      expect(mgr.activeSourceId, 'org.fqapp.short_drama_discover');
-      await mgr.setEnabled('org.fqapp.short_drama_discover', false);
+      final independent = File(p.join(tempDir.path, 'independent.zip'));
+      await independent.writeAsString('independent');
+      final installed = await mgr.installZip(independent.path);
+      await mgr.setActiveSource(installed.id);
+      expect(mgr.activeSourceId, 'org.example.discover');
+      await mgr.setEnabled(installed.id, false);
       expect(mgr.activeSourceId, isNull);
       expect(
         mgr.effectiveActivePlugin?.id,
@@ -555,18 +561,7 @@ void main() {
       expect(find.text('修复恢复'), findsOneWidget);
 
       await tester.tap(find.text('修复恢复'));
-      await tester.pump();
-      for (
-        var i = 0;
-        i < 40 && mgr.defaultOfficialPluginStatus != DefaultPluginStatus.ready;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      await tester.pumpAndSettle();
+      await waitForRepair(tester, find.textContaining('已修复并恢复'));
 
       expect(mgr.defaultOfficialPluginStatus, DefaultPluginStatus.ready);
       expect(find.text('文件损坏'), findsNothing);

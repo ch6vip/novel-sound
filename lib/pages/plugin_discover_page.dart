@@ -18,6 +18,7 @@ class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
   PluginDiscoverResult? _result;
   String? _error;
   bool _loading = true;
+  int _request = 0;
 
   @override
   void initState() {
@@ -26,8 +27,10 @@ class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
   }
 
   Future<void> _load() async {
+    final request = ++_request;
     setState(() {
       _loading = true;
+      _result = null;
       _error = null;
     });
     try {
@@ -36,13 +39,13 @@ class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
         genre: _selectedGenre,
         limit: 20,
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _result = res;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -94,6 +97,8 @@ class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
                 ? Center(child: Text('加载失败：$_error'))
+                : _result!.items.isEmpty
+                ? const Center(child: Text('暂无匹配题材'))
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
                     itemCount: _result?.items.length ?? 0,

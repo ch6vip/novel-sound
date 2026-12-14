@@ -257,7 +257,7 @@ pub extern "C" fn invoke(op_ptr: i32, op_len: i32, req_ptr: i32, req_len: i32) -
     host_log(1, op);
 
     let resp: String = match op {
-        "meta" => r#"{"ok":true,"data":{"id":"org.fqapp.short_drama_discover","apiVersion":"1.0","capabilities":["discover"],"discoverChannels":[{"id":"short_drama","name":"短剧题材"}]},"error":null}"#.to_string(),
+        "meta" => r#"{"ok":true,"data":{"id":"org.example.host_fixture","apiVersion":"1.0","capabilities":["discover"],"discoverChannels":[{"id":"short_drama","name":"短剧题材"}]},"error":null}"#.to_string(),
         "discover" => handle_discover(req),
         "test_storage" => {
             let k = b"last_genre";

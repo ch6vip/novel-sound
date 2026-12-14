@@ -38,11 +38,11 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Build sample WASM plugin & package ZIP
+      - name: Build WASM host test fixture & package ZIP
         run: |
-          cd plugins/short_drama_discover
+          cd plugins/host_fixture
           cargo build --release --target wasm32-wasip1
-          WASM="target/wasm32-wasip1/release/short_drama_discover.wasm"
+          WASM="target/wasm32-wasip1/release/host_fixture.wasm"
           SHA=$(shasum -a 256 "$WASM" | awk '{print $1}')
           mkdir -p /tmp/plugin_stage
           cp "$WASM" /tmp/plugin_stage/plugin.wasm
@@ -50,10 +50,10 @@ jobs:
           {
             "manifestVersion": 1,
             "apiVersion": "1.0",
-            "id": "org.fqapp.short_drama_discover",
-            "name": "短剧题材发现",
+            "id": "org.example.host_fixture",
+            "name": "WASM 宿主测试样例",
             "version": "1.0.0",
-            "description": "短剧题材发现标准书源插件",
+            "description": "仅用于离线验证宿主，使用模拟数据，不随应用分发",
             "author": "fqapp",
             "entry": "plugin.wasm",
             "sha256": "$SHA",
@@ -65,8 +65,8 @@ jobs:
             }
           }
           EOF
-          (cd /tmp/plugin_stage && zip -q /tmp/short_drama_discover.zip manifest.json plugin.wasm)
-          ls -lh /tmp/short_drama_discover.zip
+          (cd /tmp/plugin_stage && zip -q /tmp/host_fixture.zip manifest.json plugin.wasm)
+          ls -lh /tmp/host_fixture.zip
 
       - name: Build wasmi plugin_verify for aarch64-apple-ios-sim
         run: |
@@ -93,5 +93,5 @@ jobs:
           echo "Selected simulator UDID: $UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl spawn "$UDID" "$PWD/native/plugin_host/target/aarch64-apple-ios-sim/release/plugin_verify" /tmp/short_drama_discover.zip
+          xcrun simctl spawn "$UDID" "$PWD/native/plugin_host/target/aarch64-apple-ios-sim/release/plugin_verify" /tmp/host_fixture.zip
           xcrun simctl shutdown "$UDID" || true

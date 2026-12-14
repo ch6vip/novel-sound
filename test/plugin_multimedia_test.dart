@@ -11,12 +11,13 @@ void main() {
       const fullMedia = InstalledPlugin(
         id: 'org.fqapp.novel_official',
         name: '官方全媒体书源',
-        version: '1.2.0',
+        version: '1.3.0',
         author: 'FQApp',
         description: '覆盖小说/听书/短剧/漫剧/漫画',
         zipPath: '/tmp/official.zip',
         capabilities: [
           'home',
+          'discover',
           'search',
           'categories',
           'rankings',
@@ -37,6 +38,7 @@ void main() {
       );
 
       expect(fullMedia.supportsNovelFullChain, isTrue);
+      expect(fullMedia.supportsDiscover, isTrue);
       expect(fullMedia.supportsAudio, isTrue);
       expect(fullMedia.supportsDrama, isTrue);
       expect(fullMedia.supportsMotionComic, isTrue);
@@ -49,7 +51,7 @@ void main() {
     'PluginSourceHomeBody renders all 5 media channel chips and degrades undeclared media channels',
     (tester) async {
       const dramaOnly = InstalledPlugin(
-        id: 'org.fqapp.short_drama_discover',
+        id: 'org.example.drama',
         name: '短剧题材发现',
         version: '1.0.0',
         author: 'fqapp',
@@ -58,9 +60,8 @@ void main() {
         capabilities: ['discover', 'drama'],
         httpHosts: [],
         signedRequestHosts: ['api5-normal-sinfonlineb.fqnovel.com'],
-        trustLevel: 'official',
+        trustLevel: 'unsigned_third_party',
         enabled: true,
-        publisher: 'official:org.fqapp',
       );
 
       await tester.pumpWidget(

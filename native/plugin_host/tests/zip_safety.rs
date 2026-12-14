@@ -65,6 +65,86 @@ fn valid_deflated_plugin_loads() {
 }
 
 #[test]
+fn bundled_official_zip_runs_discover_and_all_five_home_channels() {
+    use fq_plugin_host::{set_core_proxy_base_url, DEFAULT_FUEL};
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    let mut plugin = load_plugin_zip(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/plugins/novel_official.zip"
+    ))
+    .unwrap();
+    assert_eq!(plugin.manifest.id, "org.fqapp.novel_official");
+    let capabilities = json!(plugin.manifest.capabilities);
+    let mut invoke = |op: &str, request: Value| {
+        let (output, _, _) = plugin
+            .invoke(op, &request.to_string(), DEFAULT_FUEL)
+            .unwrap();
+        let result: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"].clone()
+    };
+    let meta = invoke("meta", json!({}));
+    assert_eq!(meta["capabilities"], capabilities);
+    assert_eq!(meta["discoverChannels"][0]["id"], "short_drama");
+    let channels = [
+        ("novel", 2),
+        ("audio", 5),
+        ("drama", 8),
+        ("motion_comic", 24),
+        ("comic", 9),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    set_core_proxy_base_url(Some(format!("http://{}", listener.local_addr().unwrap())));
+    let server = std::thread::spawn(move || {
+        let catalog = json!({"data": {
+            "rule": {"dim":[{"value":1,"name":"剧情"}]},
+            "down_category":[{"id":21,"dim":1,"name":"古装"},
+                {"id":"22","dim":"1","name":"都市逆袭","tag":1}]
+        }});
+        let serve = |path: &str, body: &Value| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            assert_eq!(
+                lines.next().unwrap().unwrap(),
+                format!("GET {path} HTTP/1.1")
+            );
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        serve("/api/v1/category?category_tab=5", &catalog);
+        serve("/api/v1/category?category_tab=5", &catalog);
+        for (channel, tab) in channels {
+            serve(
+                &format!("/api/v1/recommend/homepage?tab_type={tab}&offset=0"),
+                &json!({"data": [{"book_id":"123", "book_name":channel}]}),
+            );
+        }
+    });
+    let all = invoke("discover", json!({"limit":1}));
+    assert_eq!(all["items"].as_array().unwrap().len(), 1);
+    assert_eq!(all["items"][0]["title"], "古装");
+    let filtered = invoke("discover", json!({"filters":{"genre":"都市"}}));
+    assert_eq!(filtered["queryKey"], "channel=short_drama&category=all&genre=都市&region=0&year=0&status=0&sort=hot&payType=free");
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["items"][0]["bookId"], "22");
+    assert_eq!(filtered["items"][0]["tags"], json!(["剧情", "热门"]));
+    for (channel, _) in channels {
+        let home = invoke("home", json!({"channel":channel}));
+        assert_eq!(home["items"][0]["title"], channel);
+    }
+    set_core_proxy_base_url(None);
+    server.join().unwrap();
+}
+
+#[test]
 fn rejects_dual_header_filename_cloaking_even_in_unused_entry() {
     let mut bytes = package(manifest(WASM), WASM, &[("hidden.sh", b"payload", false)]);
     let header = central_header(&bytes, b"hidden.sh");

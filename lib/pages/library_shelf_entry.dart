@@ -244,7 +244,7 @@ class _ShelfEntry implements ShelfProjectable {
               ?.bookSourceName ??
           'Legado';
     }
-    final plugin = PluginManager.instance.findById(item.source);
+    final plugin = PluginManager.instance.findItemSource(item.source);
     if (plugin != null) {
       return plugin.isOfficial ? '${plugin.name} · 官方' : plugin.name;
     }

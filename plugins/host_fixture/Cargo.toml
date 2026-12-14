@@ -1,5 +1,5 @@
 [package]
-name = "short_drama_discover"
+name = "host_fixture"
 version = "1.0.0"
 edition = "2021"
 

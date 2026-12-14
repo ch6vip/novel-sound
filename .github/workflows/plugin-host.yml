@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths: &plugin_host_paths
       - 'native/plugin_host/**'
+      - 'assets/plugins/**'
       - '.github/workflows/plugin-host.yml'
       - '!native/plugin_host/**/*.md'
   pull_request:

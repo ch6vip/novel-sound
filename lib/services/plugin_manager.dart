@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/media_item.dart';
 import 'backend_service.dart';
+import 'plugin_discover_migration.dart';
 import 'plugin_host_ffi.dart';
 
 /// Official plugin bundled inside the app assets and installed automatically
@@ -27,14 +28,9 @@ class BundledOfficialPlugin {
 
 const List<BundledOfficialPlugin> kBundledOfficialPlugins = [
   BundledOfficialPlugin(
-    id: 'org.fqapp.novel_official',
+    id: PluginManager.defaultOfficialPluginId,
     assetPath: 'assets/plugins/novel_official.zip',
-    bundledVersion: '1.2.3',
-  ),
-  BundledOfficialPlugin(
-    id: 'org.fqapp.short_drama_discover',
-    assetPath: 'assets/plugins/short_drama_discover.zip',
-    bundledVersion: '1.1.0',
+    bundledVersion: '1.3.0',
   ),
 ];
 
@@ -172,6 +168,10 @@ class InstalledPlugin {
   bool get isBuiltIn => kBundledOfficialPlugins.any((b) => b.id == id);
   bool hasCapability(String cap) => capabilities.contains(cap);
   bool get supportsDiscover => hasCapability('discover');
+  bool get isOfficialMediaSource =>
+      id == PluginManager.defaultOfficialPluginId &&
+      isOfficial &&
+      publisher == officialPublisher;
   bool get supportsHome => hasCapability('home') || hasCapability('discover');
   bool get supportsSearch => hasCapability('search');
   bool get supportsCategories =>
@@ -201,6 +201,7 @@ class InstalledPlugin {
   List<String> get capabilityLabels {
     final labels = <String>[];
     if (supportsHome) labels.add('首页');
+    if (supportsDiscover) labels.add('题材发现');
     if (supportsSearch) labels.add('搜索');
     if (supportsCategories) labels.add('分类');
     if (supportsRankings) labels.add('榜单');
@@ -609,12 +610,14 @@ class PluginManager extends ChangeNotifier {
   static const _activeSourcePrefsKey = 'fq_active_book_source_id_v1';
   static const _uninstalledBuiltInPrefsKey =
       'fq_uninstalled_builtin_plugins_v1';
+  static const _discoverPrefsKey = 'fq_official_discover_enabled_v1';
 
   final List<InstalledPlugin> _plugins = [];
   final Set<String> _uninstalledBuiltInIds = {};
   final Set<String> _corruptedPluginIds = {};
   final Set<String> _loadedPluginKeys = {};
   String? _activeSourceId;
+  bool _officialDiscoverEnabled = true;
   bool _ready = false;
   Future<void>? _initFuture;
 
@@ -661,6 +664,13 @@ class PluginManager extends ChangeNotifier {
       if (item.id == id) return item;
     }
     return null;
+  }
+
+  InstalledPlugin? findItemSource(String id) {
+    final plugin = findById(id);
+    if (id != retiredDiscoverId || plugin != null) return plugin;
+    final official = findById(defaultOfficialPluginId);
+    return official?.isOfficialMediaSource == true ? official : null;
   }
 
   /// True if [plugin] is known corrupted (missing/empty ZIP file on disk or
@@ -743,7 +753,7 @@ class PluginManager extends ChangeNotifier {
     if (trimmed.isNotEmpty &&
         trimmed != 'fanqie' &&
         trimmed != defaultOfficialPluginId) {
-      final specific = findById(trimmed);
+      final specific = findItemSource(trimmed);
       if (specific != null &&
           specific.enabled &&
           !specific.isRevoked &&
@@ -817,9 +827,26 @@ class PluginManager extends ChangeNotifier {
 
   InstalledPlugin? get activeDiscoverPlugin {
     for (final item in _plugins) {
-      if (item.enabled && item.supportsDiscover) return item;
+      if (canDiscover(item)) return item;
     }
     return null;
+  }
+
+  bool canDiscover(InstalledPlugin item) =>
+      item.enabled &&
+      item.supportsDiscover &&
+      !item.isRevoked &&
+      (!item.isOfficialMediaSource || _officialDiscoverEnabled) &&
+      !isPluginCorrupted(item);
+
+  Future<void> setOfficialDiscoverEnabled(bool enabled) async {
+    await init();
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(_discoverPrefsKey, enabled)) {
+      throw StateError('保存题材发现开关失败');
+    }
+    _officialDiscoverEnabled = enabled;
+    notifyListeners();
   }
 
   Future<Directory> _resolveDocsDir() async {
@@ -862,6 +889,7 @@ class PluginManager extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefsKey);
       _activeSourceId = prefs.getString(_activeSourcePrefsKey);
+      _officialDiscoverEnabled = prefs.getBool(_discoverPrefsKey) ?? true;
       _uninstalledBuiltInIds
         ..clear()
         ..addAll(prefs.getStringList(_uninstalledBuiltInPrefsKey) ?? const []);
@@ -897,35 +925,85 @@ class PluginManager extends ChangeNotifier {
         !allowBuiltInInstallInTest) {
       return;
     }
-    var changed = false;
     for (final bundled in kBundledOfficialPlugins) {
       if (_uninstalledBuiltInIds.contains(bundled.id)) continue;
       final existing = findById(bundled.id);
-      if (existing != null) {
-        if (isPluginCorrupted(existing) ||
-            !_isOlderSemver(existing.version, bundled.bundledVersion)) {
-          continue;
-        }
-        try {
-          await _installBundledAsset(
-            bundled,
-            preserveEnabled: existing.enabled,
-          );
-          changed = true;
-        } catch (_) {
-          // Non-fatal if native host or asset is unavailable on current runner.
-        }
+      if (existing != null &&
+          (!existing.isOfficialMediaSource ||
+              !_isOlderSemver(existing.version, bundled.bundledVersion))) {
         continue;
       }
       try {
-        await _installBundledAsset(bundled);
-        changed = true;
-      } catch (_) {
-        // Non-fatal if native host or asset is unavailable on current runner.
+        await _installBundledAsset(bundled, preserveEnabled: existing?.enabled);
+      } catch (error) {
+        debugPrint('内置书源安装失败，保留原插件：$error');
+        continue;
       }
-    }
-    if (changed) {
       await _save();
+    }
+    await _migrateDiscover();
+  }
+
+  Future<void> _migrateDiscover() async {
+    final old = findById(retiredDiscoverId);
+    if (old != null &&
+        (!old.isOfficial || old.publisher != officialPublisher)) {
+      return;
+    }
+    final media = findById(defaultOfficialPluginId);
+    final removed = _uninstalledBuiltInIds.contains(defaultOfficialPluginId);
+    if (media == null
+        ? !removed
+        : !media.isOfficialMediaSource ||
+              !media.supportsDiscover ||
+              isPluginCorrupted(media)) {
+      return;
+    }
+    try {
+      final migration = DiscoverMigration(
+        await _resolveDocsDir(),
+        defaultOfficialPluginId,
+      );
+      final optedOut = _uninstalledBuiltInIds.contains(retiredDiscoverId);
+      final selected = _activeSourceId == retiredDiscoverId;
+      final prefs = await SharedPreferences.getInstance();
+      final obsoleteCache = prefs.getKeys().where(
+        (key) =>
+            key.startsWith('fq_plugin_home_cache_v1_${retiredDiscoverId}_'),
+      );
+      if (old == null &&
+          !optedOut &&
+          !selected &&
+          obsoleteCache.isEmpty &&
+          !await migration.hasLeftovers()) {
+        return;
+      }
+
+      if (old != null || optedOut) {
+        final enabled = !optedOut && old?.enabled == true;
+        if (!await prefs.setBool(_discoverPrefsKey, enabled)) return;
+        _officialDiscoverEnabled = enabled;
+      }
+      await migration.mergeStorage();
+      if (selected) {
+        final saved = media == null
+            ? await prefs.remove(_activeSourcePrefsKey)
+            : await prefs.setString(_activeSourcePrefsKey, media.id);
+        if (!saved) return;
+        _activeSourceId = media?.id;
+      }
+      for (final key in obsoleteCache) {
+        if (!await prefs.remove(key)) return;
+      }
+      PluginHostFfi.tryOpen()?.unloadPlugin(retiredDiscoverId);
+      _invalidateLoadedPlugin(retiredDiscoverId);
+      _corruptedPluginIds.remove(retiredDiscoverId);
+      _plugins.removeWhere((item) => item.id == retiredDiscoverId);
+      _uninstalledBuiltInIds.remove(retiredDiscoverId);
+      await _save();
+      await migration.cleanUp();
+    } catch (error) {
+      debugPrint('题材发现迁移未完成，下次启动重试：${error.runtimeType}');
     }
   }
 
@@ -933,16 +1011,29 @@ class PluginManager extends ChangeNotifier {
     BundledOfficialPlugin bundled, {
     bool? preserveEnabled,
   }) async {
-    PluginHostFfi.tryOpen()?.unloadPlugin(bundled.id);
-    _invalidateLoadedPlugin(bundled.id);
     final docsDir = await _resolveDocsDir();
     final pluginDir = Directory(p.join(docsDir.path, 'plugins', bundled.id));
     await pluginDir.create(recursive: true);
     final targetZip = p.join(pluginDir.path, 'plugin.zip');
     final bytes = await _loadAssetBytes(bundled.assetPath);
-    await File(targetZip).writeAsBytes(bytes, flush: true);
-
-    final inspection = inspectZip(targetZip);
+    final staged = File('$targetZip.installing');
+    final PluginInspection inspection;
+    try {
+      await staged.writeAsBytes(bytes, flush: true);
+      inspection = inspectZip(staged.path);
+      if (inspection.id != bundled.id ||
+          inspection.version != bundled.bundledVersion ||
+          !inspection.isOfficial ||
+          inspection.publisher != officialPublisher ||
+          !inspection.capabilities.contains('discover')) {
+        throw StateError('内置书源与打包清单不匹配');
+      }
+      PluginHostFfi.tryOpen()?.unloadPlugin(bundled.id);
+      _invalidateLoadedPlugin(bundled.id);
+      await staged.rename(targetZip);
+    } finally {
+      if (await staged.exists()) await staged.delete();
+    }
     final installed = InstalledPlugin(
       id: inspection.id,
       name: inspection.name,
@@ -971,36 +1062,37 @@ class PluginManager extends ChangeNotifier {
     await init();
     final restored = <InstalledPlugin>[];
     for (final bundled in kBundledOfficialPlugins) {
-      _uninstalledBuiltInIds.remove(bundled.id);
       final existing = findById(bundled.id);
       final needsRepair =
           existing != null &&
           forceReplaceCorrupted &&
           isPluginCorrupted(existing);
       if (existing != null && !needsRepair) continue;
-      if (needsRepair) {
-        PluginHostFfi.tryOpen()?.unloadPlugin(bundled.id);
-        _invalidateLoadedPlugin(bundled.id);
-      }
-      final item = await _installBundledAsset(bundled);
+      final item = await _installBundledAsset(
+        bundled,
+        preserveEnabled: existing?.enabled,
+      );
+      _uninstalledBuiltInIds.remove(bundled.id);
       _corruptedPluginIds.remove(bundled.id);
       restored.add(item);
     }
     await _save();
+    await _migrateDiscover();
     notifyListeners();
     return restored;
   }
 
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       _prefsKey,
       jsonEncode(_plugins.map((e) => e.toJson()).toList(growable: false)),
     );
-    await prefs.setStringList(
+    final savedRemoved = await prefs.setStringList(
       _uninstalledBuiltInPrefsKey,
       _uninstalledBuiltInIds.toList(growable: false),
     );
+    if (!saved || !savedRemoved) throw StateError('保存插件设置失败');
   }
 
   PluginInspection inspectZip(String zipPath) {
@@ -1023,6 +1115,10 @@ class PluginManager extends ChangeNotifier {
   Future<InstalledPlugin> installZip(String sourceZipPath) async {
     await init();
     final inspection = inspectZip(sourceZipPath);
+    if (inspection.id == retiredDiscoverId &&
+        inspection.publisher == officialPublisher) {
+      throw StateError('短剧题材发现已并入官方全媒体书源，请使用「恢复默认」');
+    }
     final existing = findById(inspection.id);
 
     // Unload any previously loaded WASM instance before replacing plugin.zip.
@@ -1066,6 +1162,7 @@ class PluginManager extends ChangeNotifier {
     _uninstalledBuiltInIds.remove(installed.id);
     _corruptedPluginIds.remove(installed.id);
     await _save();
+    if (installed.isOfficialMediaSource) await _migrateDiscover();
     notifyListeners();
     return installed;
   }
@@ -1082,8 +1179,6 @@ class PluginManager extends ChangeNotifier {
     }
     if (target == null) return null;
     final existing = findById(id);
-    PluginHostFfi.tryOpen()?.unloadPlugin(id);
-    _invalidateLoadedPlugin(id);
     final repaired = await _installBundledAsset(
       target,
       preserveEnabled: existing?.enabled ?? true,
@@ -1091,6 +1186,7 @@ class PluginManager extends ChangeNotifier {
     _uninstalledBuiltInIds.remove(id);
     _corruptedPluginIds.remove(id);
     await _save();
+    await _migrateDiscover();
     notifyListeners();
     return repaired;
   }
@@ -1145,6 +1241,7 @@ class PluginManager extends ChangeNotifier {
     _corruptedPluginIds.clear();
     _loadedPluginKeys.clear();
     _activeSourceId = null;
+    _officialDiscoverEnabled = true;
     _ready = false;
     _initFuture = null;
     sourceSeparationOverride = null;
@@ -1159,6 +1256,7 @@ class PluginManager extends ChangeNotifier {
     String genre = '全部',
     int limit = 20,
   }) async {
+    if (!canDiscover(plugin)) throw StateError('题材发现未启用或不可用');
     final res = await _invokeRaw(plugin, 'discover', {
       'channel': 'short_drama',
       'category': 'all',
