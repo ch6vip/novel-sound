@@ -448,6 +448,171 @@ void main() {
     expect(find.text('高分作品'), findsOneWidget);
   });
 
+  testWidgets('classic initial search collapses filters into one sheet', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _host(
+        AppThemeStyle.classic,
+        SearchPage(
+          historyStore: _MemoryHistory(['修仙', '夜行司']),
+          hotSearchLoader: () async =>
+              const HotSearch(entries: [HotSearchEntry(title: '热搜词')]),
+          searchLoader: _loader((query, {required tabType, required offset}) {
+            return [
+              SearchTab(
+                title: '综合',
+                items: [
+                  _item(
+                    'good',
+                    '命中作品',
+                    score: 9.3,
+                    creationStatus: 1,
+                    wordNumber: 600000,
+                  ),
+                  _item(
+                    'low',
+                    '低分作品',
+                    score: 8.2,
+                    creationStatus: 1,
+                    wordNumber: 600000,
+                  ),
+                  _item(
+                    'done',
+                    '完结作品',
+                    score: 9.2,
+                    creationStatus: 0,
+                    wordNumber: 600000,
+                  ),
+                  _item(
+                    'short',
+                    '短篇作品',
+                    score: 9.4,
+                    creationStatus: 1,
+                    wordNumber: 100000,
+                  ),
+                ],
+                hasMore: false,
+              ),
+            ];
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('search-filter-button')), findsOneWidget);
+    expect(find.byKey(const Key('search-filter-count')), findsNothing);
+    expect(find.byKey(const Key('search-filter-summary')), findsNothing);
+    final semanticsHandle = tester.ensureSemantics();
+    try {
+      expect(
+        tester
+            .getSemantics(find.bySemanticsLabel('筛选'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+    } finally {
+      semanticsHandle.dispose();
+    }
+    expect(find.text('评分不限'), findsNothing);
+    expect(find.text('状态不限'), findsNothing);
+    expect(find.text('字数不限'), findsNothing);
+    expect(find.text('搜索历史'), findsOneWidget);
+    expect(find.text('热搜榜'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('search-filter-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-filter-sheet')), findsOneWidget);
+    expect(find.text('评分'), findsOneWidget);
+    expect(find.text('状态'), findsOneWidget);
+    expect(find.text('字数'), findsOneWidget);
+
+    Future<void> pick(Key key) async {
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+    }
+
+    await pick(const ValueKey('search-filter-score-9'));
+    await pick(const ValueKey('search-filter-status-1'));
+    await pick(const ValueKey('search-filter-word-count-2'));
+    await tester.ensureVisible(find.byKey(const Key('search-filter-apply')));
+    await tester.tap(find.byKey(const Key('search-filter-apply')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('search-filter-count')),
+        matching: find.text('3'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<Text>(find.byKey(const Key('search-filter-summary'))).data,
+      '9 分及以上 · 连载中 · 30–100 万字',
+    );
+    expect(find.text('搜索历史'), findsOneWidget);
+    expect(find.text('热搜榜'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('search-input')), '筛选');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('命中作品'), findsOneWidget);
+    expect(find.text('低分作品'), findsNothing);
+    expect(find.text('完结作品'), findsNothing);
+    expect(find.text('短篇作品'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('search-filter-button')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('search-filter-reset')));
+    await tester.tap(find.byKey(const Key('search-filter-reset')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search-filter-apply')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('search-filter-count')), findsNothing);
+    expect(find.byKey(const Key('search-filter-summary')), findsNothing);
+    expect(find.text('命中作品'), findsOneWidget);
+    expect(find.text('低分作品'), findsOneWidget);
+    expect(find.text('完结作品'), findsOneWidget);
+    expect(find.text('短篇作品'), findsOneWidget);
+  });
+
+  testWidgets('classic initial category scrolls beside the source switch', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _host(
+        AppThemeStyle.classic,
+        SearchPage(
+          initialCategory: SearchCategory.audio,
+          searchLoader: _loader(
+            (query, {required tabType, required offset}) => const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final channel = find.text('听书');
+    final source = find.byKey(const Key('search-source-fanqie'));
+    expect(channel, findsOneWidget);
+    expect(source, findsOneWidget);
+    final channelRect = tester.getRect(channel);
+    final sourceRect = tester.getRect(source);
+    expect(channelRect.left, greaterThanOrEqualTo(0));
+    expect(channelRect.right, lessThanOrEqualTo(sourceRect.left));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('classic ID lookup keeps the hint and keyword fallback', (
     tester,
   ) async {
@@ -760,9 +925,12 @@ Widget _hostStore(AppThemeStyleStore store, Widget home) =>
     AppUiHost(store: store, home: home);
 
 Future<void> _selectClassicScore(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const Key('search-minimum-score')));
+  final score = const {'评分不限': 0, '8 分及以上': 8, '9 分及以上': 9}[label]!;
+  await tester.tap(find.byKey(const Key('search-filter-button')));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label).last);
+  await tester.tap(find.byKey(ValueKey('search-filter-score-$score')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('search-filter-apply')));
   await tester.pumpAndSettle();
 }
 
@@ -777,7 +945,13 @@ SearchPageLoader _loader(
     (query, {required int tabType, required int offset}) async =>
         body(query, tabType: tabType, offset: offset);
 
-MediaItem _item(String id, String title, {double? score}) => MediaItem(
+MediaItem _item(
+  String id,
+  String title, {
+  double? score,
+  int creationStatus = -1,
+  int wordNumber = 0,
+}) => MediaItem(
   id: id,
   title: title,
   cover: '',
@@ -786,6 +960,8 @@ MediaItem _item(String id, String title, {double? score}) => MediaItem(
   ep: '',
   kind: 'book',
   score: score,
+  creationStatus: creationStatus,
+  wordNumber: wordNumber,
 );
 
 Map<String, dynamic> _shuqiPayload(String title) => {

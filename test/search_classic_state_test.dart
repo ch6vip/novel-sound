@@ -617,9 +617,12 @@ bool _isOnScreen(WidgetTester tester, String text) {
 }
 
 Future<void> _selectClassicScore(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const Key('search-minimum-score')));
+  final score = const {'评分不限': 0, '8 分及以上': 8, '9 分及以上': 9}[label]!;
+  await tester.tap(find.byKey(const Key('search-filter-button')));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label).last);
+  await tester.tap(find.byKey(ValueKey('search-filter-score-$score')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('search-filter-apply')));
   await tester.pumpAndSettle();
 }
 

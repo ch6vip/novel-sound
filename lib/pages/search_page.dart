@@ -28,6 +28,7 @@ import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
 import '../widgets/search/classic_search_discovery.dart';
+import '../widgets/search/classic_search_filter_sheet.dart';
 import '../widgets/search/classic_search_result_row.dart';
 import '../widgets/search/classic_search_scope_bar.dart';
 import '../widgets/search/search_author_tile.dart';
@@ -1514,21 +1515,6 @@ class _SearchPageState extends State<SearchPage> {
     },
   );
 
-  static const _statusLabels = <int, String>{
-    -1: '状态不限',
-    0: '已完结',
-    1: '连载中',
-    4: '已停更',
-  };
-
-  static const _wordLabels = <int, String>{
-    0: '字数不限',
-    1: '30 万字以下',
-    2: '30–100 万字',
-    3: '100–300 万字',
-    4: '300 万字以上',
-  };
-
   /// 分类词 + 状态 + 字数 的二次筛选条。任一筛选把结果筛空时,这一行仍然留在
   /// 空态上方,保证还能原地改条件或一键清除。
   Widget _filterBar(BuildContext context) => Padding(
@@ -1548,17 +1534,19 @@ class _SearchPageState extends State<SearchPage> {
           ),
         _filterMenu(
           context,
-          _statusLabels[_filters.status] ?? _statusLabels[-1]!,
+          classicSearchStatusLabels[_filters.status] ??
+              classicSearchStatusLabels[-1]!,
           active: _filters.status >= 0,
-          values: _statusLabels,
+          values: classicSearchStatusLabels,
           current: _filters.status,
           onSelected: (value) => _setFilters(_filters.copyWith(status: value)),
         ),
         _filterMenu(
           context,
-          _wordLabels[_filters.wordCount] ?? _wordLabels[0]!,
+          classicSearchWordCountLabels[_filters.wordCount] ??
+              classicSearchWordCountLabels[0]!,
           active: _filters.wordCount > 0,
-          values: _wordLabels,
+          values: classicSearchWordCountLabels,
           current: _filters.wordCount,
           onSelected: (value) =>
               _setFilters(_filters.copyWith(wordCount: value)),
@@ -1963,14 +1951,51 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _classicToolbar(BuildContext context) => ClassicSearchContentToolbar(
     shuqi: _shuqiSource,
-    scoreEnabled: _idQuery == null,
-    minimumScore: _minimumScore,
-    onMinimumScore: _selectMinimumScore,
+    filtersEnabled: _filtersEnabled,
+    activeFilterCount: _classicActiveFilterCount,
+    filterSummary: _classicFilterSummary,
+    onOpenFilters: _openClassicFilters,
     listView: _listView,
     onToggleLayout: _toggleLayout,
-    showRatingHint: _idQuery == null && !_shuqiSource && _minimumScore > 0,
-    filters: _idQuery == null && !_shuqiSource ? _filterBar(context) : null,
   );
+
+  int get _classicActiveFilterCount =>
+      (_minimumScore > 0 ? 1 : 0) +
+      (_filters.status >= 0 ? 1 : 0) +
+      (_filters.wordCount > 0 ? 1 : 0) +
+      (_filters.tag != null && _filters.tag!.isNotEmpty ? 1 : 0);
+
+  String? get _classicFilterSummary {
+    final parts = <String>[
+      if (_filters.tag != null && _filters.tag!.isNotEmpty)
+        '分类：${_filters.tag}',
+      if (_minimumScore > 0)
+        classicSearchScoreLabels[_minimumScore.toInt()] ??
+            '$_minimumScore 分及以上',
+      if (_filters.status >= 0)
+        classicSearchStatusLabels[_filters.status] ?? '',
+      if (_filters.wordCount > 0)
+        classicSearchWordCountLabels[_filters.wordCount] ?? '',
+    ]..removeWhere((part) => part.isEmpty);
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  Future<void> _openClassicFilters() async {
+    if (!_filtersEnabled) return;
+    final selection = await showClassicSearchFilterSheet(
+      context,
+      minimumScore: _minimumScore,
+      filters: _filters,
+    );
+    if (!mounted || selection == null) return;
+    final scoreChanged = selection.minimumScore != _minimumScore;
+    final filtersChanged =
+        selection.filters.status != _filters.status ||
+        selection.filters.wordCount != _filters.wordCount ||
+        selection.filters.tag != _filters.tag;
+    if (scoreChanged) _selectMinimumScore(selection.minimumScore);
+    if (filtersChanged) _setFilters(selection.filters);
+  }
 
   Widget _classicIdHint(BuildContext context) => ClassicSearchIdLookupHint(
     onKeywordSearch: () => _search(_ctrl.text, asKeyword: true),

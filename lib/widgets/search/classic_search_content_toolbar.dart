@@ -1,143 +1,179 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:math' as math;
+
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 
-/// 经典搜索内容区的第一行工具条：评分筛选 + 视图切换。
+/// 经典搜索内容区第一行：单一筛选入口、当前条件摘要与视图切换。
 ///
-/// 它属于内容区而不是固定顶栏，所以会跟发现区 / 结果一起滚走。书旗来源没有
-/// 上游评分，左边换成一行 12sp 的说明文字。
+/// 评分、状态、字数和分类词都收进筛选面板；这里只保留一个低干扰入口，
+/// 有筛选时显示数量和摘要，不再把多个下拉框横铺在页面上。
 class ClassicSearchContentToolbar extends StatelessWidget {
   static const double height = 44;
 
   final bool shuqi;
-  final bool scoreEnabled;
-  final double minimumScore;
-  final ValueChanged<double> onMinimumScore;
+  final bool filtersEnabled;
+  final int activeFilterCount;
+  final String? filterSummary;
+  final VoidCallback? onOpenFilters;
   final bool listView;
   final VoidCallback onToggleLayout;
-
-  /// 「筛选已加载结果…」提示只在评分阈值生效时跟在工具条下面。
-  final bool showRatingHint;
-
-  /// 二次筛选条(分类词 / 完结状态 / 字数档位),由搜索页提供,跟随工具条
-  /// 一起滚动。书旗来源和 ID 直查没有它。
-  final Widget? filters;
 
   const ClassicSearchContentToolbar({
     super.key,
     required this.shuqi,
-    required this.scoreEnabled,
-    required this.minimumScore,
-    required this.onMinimumScore,
+    required this.filtersEnabled,
+    required this.activeFilterCount,
+    required this.filterSummary,
+    required this.onOpenFilters,
     required this.listView,
     required this.onToggleLayout,
-    this.showRatingHint = false,
-    this.filters,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(
-            left: homeGutter,
-            right: homeGutter - 8,
-          ),
-          child: SizedBox(
-            height: height,
-            child: Row(
-              children: [
-                if (shuqi)
-                  Text(
+    final rowHeight = math.max(
+      height,
+      MediaQuery.textScalerOf(context).scale(13) * 1.4 + 18,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(
+        left: homeGutter - 10,
+        right: homeGutter - 8,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: rowHeight),
+        child: Row(
+          children: [
+            if (shuqi)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Text(
                     '书旗来源暂不提供评分',
                     style: TextStyle(
                       fontSize: 12,
-                      height: 1.2,
+                      height: 1.3,
                       color: palette.muted,
                     ),
-                  )
-                else
-                  _scoreDropdown(palette),
-                const Spacer(),
-                IconButton(
-                  key: const Key('search-layout-toggle'),
-                  tooltip: listView ? '切换为封面视图' : '切换为无封面列表',
-                  onPressed: onToggleLayout,
-                  padding: EdgeInsets.zero,
-                  iconSize: 19,
-                  color: palette.ink,
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(height, height),
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: Icon(
-                    listView ? LucideIcons.layout_grid : LucideIcons.list,
                   ),
                 ),
+              )
+            else if (filtersEnabled) ...[
+              _filterButton(palette),
+              if (filterSummary != null && filterSummary!.isNotEmpty)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Text(
+                      filterSummary!,
+                      key: const Key('search-filter-summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        color: palette.muted,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                const Spacer(),
+            ] else
+              const Spacer(),
+            IconButton(
+              key: const Key('search-layout-toggle'),
+              tooltip: listView ? '切换为封面视图' : '切换为无封面列表',
+              onPressed: onToggleLayout,
+              padding: EdgeInsets.zero,
+              iconSize: 19,
+              color: palette.ink,
+              style: IconButton.styleFrom(
+                minimumSize: const Size(height, height),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(listView ? LucideIcons.layout_grid : LucideIcons.list),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _filterButton(HomePalette palette) {
+    final active = activeFilterCount > 0;
+    final foreground = active ? palette.accentText : palette.ink;
+    final label = active ? '筛选，已选 $activeFilterCount 项' : '筛选';
+    return Semantics(
+      button: true,
+      enabled: onOpenFilters != null,
+      label: label,
+      onTap: onOpenFilters,
+      excludeSemantics: true,
+      child: InkWell(
+        key: const Key('search-filter-button'),
+        onTap: onOpenFilters,
+        borderRadius: BorderRadius.circular(12),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: height,
+            minHeight: height,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  LucideIcons.sliders_horizontal,
+                  size: 15,
+                  color: foreground,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '筛选',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.2,
+                    fontWeight: FontWeight.w600,
+                    color: foreground,
+                  ),
+                ),
+                if (active) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    key: const Key('search-filter-count'),
+                    constraints: const BoxConstraints(
+                      minWidth: 18,
+                      minHeight: 18,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.accentFill,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      '$activeFilterCount',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        height: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: palette.onAccent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
-        if (filters != null)
-          Padding(
-            padding: const EdgeInsets.only(
-              left: homeGutter,
-              right: homeGutter - 4,
-              bottom: 4,
-            ),
-            child: filters,
-          ),
-        if (showRatingHint)
-          Padding(
-            padding: const EdgeInsets.only(left: homeGutter, bottom: 8),
-            child: Text(
-              '筛选已加载结果，未评分作品不计入；可继续加载更多。',
-              style: TextStyle(fontSize: 11.5, color: palette.muted),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _scoreDropdown(HomePalette palette) {
-    final active = scoreEnabled && minimumScore > 0;
-    return DropdownButtonHideUnderline(
-      child: DropdownButton<double>(
-        key: const Key('search-minimum-score'),
-        value: scoreEnabled ? minimumScore : 0,
-        isDense: true,
-        borderRadius: BorderRadius.circular(14),
-        dropdownColor: palette.surface,
-        icon: Padding(
-          padding: const EdgeInsets.only(left: 2),
-          child: Icon(
-            LucideIcons.chevron_down,
-            size: 14,
-            color: active ? palette.accentText : palette.muted,
-          ),
-        ),
-        style: TextStyle(
-          fontSize: 13,
-          height: 1.2,
-          fontWeight: FontWeight.w600,
-          color: active ? palette.accentText : palette.muted,
-        ),
-        items: const [
-          DropdownMenuItem(value: 0, child: Text('评分不限')),
-          DropdownMenuItem(value: 8, child: Text('8 分及以上')),
-          DropdownMenuItem(value: 9, child: Text('9 分及以上')),
-        ],
-        onChanged: scoreEnabled
-            ? (value) {
-                if (value != null) onMinimumScore(value);
-              }
-            : null,
       ),
     );
   }
