@@ -253,6 +253,31 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   double _pageDragAnchorDx = 0;
   double _pageDragStartPixels = 0;
 
+  /// 连点追赶（#764）：正在跑的翻页动画被新输入压缩剩余时长。
+  /// PageView 的 `animateToPage` 可被替换（旧 activity 被 dispose 时它的 future
+  /// 立即完成），所以这里追踪“最新”那个 future，并靠 [_awaitActiveTurn] 循环
+  /// 等到真正最新的动画跑完，避免提前清掉 `_turning`。
+  Future<void>? _activeTurnFuture;
+  int? _pageTurnTo;
+  int _turnSerial = 0;
+
+  /// 覆盖层（卷页 / 水墨类）动画的完成信号。压缩只是换一个更短的
+  /// `animateTo`，完成仍然由状态监听 [_finishCurlTurn] 发出。
+  Completer<void>? _curlDone;
+
+  /// 一次正常翻页的基准时长，与 PageView 历史 300ms 保持一致。
+  static const int _pageTurnMs = 300;
+
+  /// 连点追赶：把当前动画剩余时长压缩到该比例。
+  static const double _catchUpFactor = 0.35;
+
+  /// 队列里的后续翻页本身也压缩，避免连点最后一下仍等满 300ms。
+  static const double _queuedTurnFactor = 0.4;
+  static const int _minTurnMs = 60;
+
+  /// 下一个排到的翻页是否来自连点队列。
+  bool _compressNextTurn = false;
+
   late bool _motionDisabled;
   bool _motionChapterCompletionScheduled = false;
   bool _rippleChapterInvalidated = false;
@@ -450,9 +475,17 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     // awaited animation future, so a missed terminal status cannot strand it.
     _curlTurn = null;
     _releaseRippleWaiter();
+    _completeCurlWait();
     _turning = false;
     setState(() {});
     _drainQueuedTurns();
+  }
+
+  /// 结束当前覆盖层翻页的等待（无论正常完成、取消还是被新回合替换）。
+  void _completeCurlWait() {
+    final done = _curlDone;
+    _curlDone = null;
+    if (done != null && !done.isCompleted) done.complete();
   }
 
   void _onMotionPolicyChanged() {
@@ -485,6 +518,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _curlSwipePointer = null;
       _curlTurn = null;
       _releaseRippleWaiter();
+      _completeCurlWait();
       _curlDragging = false;
       _turning = false;
       _curlAnimation.stop(canceled: true);
@@ -639,6 +673,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       // A chapter rebuild invalidates the curl overlay's pages.
       _curlTurn = null;
       _releaseRippleWaiter();
+      _completeCurlWait();
       _curlDragging = false;
       _curlAnimation.reset();
       oldController.dispose();
@@ -693,6 +728,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _chapterTurnAnimation.dispose();
     _curlAnimation.dispose();
     _controller.dispose();
+    _completeCurlWait();
     super.dispose();
   }
 
@@ -703,7 +739,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       return;
     }
     if (_turning) {
-      if (!_curlDragging) _queueTurn(direction, animate: animate);
+      if (!_curlDragging) {
+        _queueTurn(direction, animate: animate);
+        _catchUpActiveTurn();
+      }
       return;
     }
     if (_boundaryPending || _pageDrag != null || !_controller.hasClients) {
@@ -740,27 +779,78 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           );
         });
         final turn = _curlTurn;
-        await _rippleReady?.future;
-        if (!mounted || turn == null || !identical(turn, _curlTurn)) return;
-        await _curlAnimation
-            .animateTo(1, curve: ReaderPageRipple.tapCurve(style))
-            .orCancel;
-        _finishCurlTurn(turn);
+        final done = _curlDone = Completer<void>();
+        final turnDuration = _durationForTurn(
+          _overlayDurationMs,
+          compress: _compressNextTurn,
+        );
+        _compressNextTurn = false;
+        // 等待纹理就绪（水墨类）后才启动动画；压缩只是换一个更短的
+        // animateTo，旧 Future 以 TickerCanceled 结束，新动画的完成由
+        // 状态监听 [_onCurlStatus] 收尾。
+        unawaited(() async {
+          await _rippleReady?.future;
+          if (!mounted || turn == null || !identical(turn, _curlTurn)) return;
+          try {
+            await _curlAnimation
+                .animateTo(
+                  1,
+                  duration: turnDuration,
+                  curve: ReaderPageRipple.tapCurve(style),
+                )
+                .orCancel;
+            _finishCurlTurn(turn);
+          } on TickerCanceled {
+            // 连点追赶或样式切换替换了这次动画；新动画完成时状态监听收尾。
+          }
+        }());
+        _activeTurnFuture = done.future;
+        await done.future;
       } else {
-        await controller.animateToPage(
+        final duration = _durationForTurn(
+          _pageTurnMs,
+          compress: _compressNextTurn,
+        );
+        _compressNextTurn = false;
+        _pageTurnTo = target;
+        final serial = ++_turnSerial;
+        _activeTurnFuture = controller.animateToPage(
           target,
-          duration: const Duration(milliseconds: 300),
+          duration: duration,
           curve: Curves.easeOutCubic,
         );
+        await _awaitActiveTurn(controller, serial);
       }
     } on TickerCanceled {
       // Changing the turn style or leaving the reader cancels the old curl.
       // Complete its caller instead of leaving an awaited TickerFuture pending.
     } finally {
       if (identical(controller, _controller)) {
+        _activeTurnFuture = null;
+        _pageTurnTo = null;
         _turning = false;
         _drainQueuedTurns();
       }
+    }
+  }
+
+  /// 等到“最新”的动画真的跑完。连点追赶会用更短的动画替换当前动画，
+  /// 旧 Future 会被 Flutter 立即完成，所以这里必须追踪最新那一份。
+  Future<void> _awaitActiveTurn(PageController controller, int serial) async {
+    while (mounted && identical(controller, _controller)) {
+      final future = _activeTurnFuture;
+      if (future == null) return;
+      try {
+        await future;
+      } on TickerCanceled {
+        return;
+      }
+      // 被追赶替换过：等新动画的那一份。
+      if (serial != _turnSerial) {
+        serial = _turnSerial;
+        continue;
+      }
+      return;
     }
   }
 
@@ -771,6 +861,60 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _queuedTurns.add(_QueuedPageTurn(normalized, animate: animate));
     }
   }
+
+  /// 连点追赶（#764）：新翻页输入到来时，不把剩余动画等满，而是把当前动画
+  /// 的剩余时长压缩到 [_catchUpFactor]，让连点“追得上”。
+  /// 只压缩真正在跑的动画，队列与手势语义保持不变。
+  void _catchUpActiveTurn() {
+    if (!_turning) return;
+    final curlTurn = _curlTurn;
+    if (curlTurn != null) {
+      if (!_curlAnimation.isAnimating || _curlDragging) return;
+      final value = _curlAnimation.value;
+      if (value >= 1) return;
+      final remaining = (1 - value) * _overlayDurationMs * _catchUpFactor;
+      _compressNextTurn = true;
+      // 替换动画：状态监听仍由 _finishCurlTurn 收尾，_curlDone 不重建。
+      unawaited(
+        _curlAnimation
+            .animateTo(
+              1,
+              duration: Duration(
+                milliseconds: remaining.round().clamp(_minTurnMs, _pageTurnMs),
+              ),
+              curve: Curves.linear,
+            )
+            .orCancel
+            .catchError((_) {}),
+      );
+      return;
+    }
+    final to = _pageTurnTo;
+    final position = _attachedPosition;
+    if (to == null || position == null) return;
+    if (!position.haveDimensions || !position.isScrollingNotifier.value) {
+      return;
+    }
+    final page = _attachedPage;
+    if (page == null) return;
+    final remaining = (to - page).abs() * _pageTurnMs * _catchUpFactor;
+    if (remaining <= 0) return;
+    _turnSerial++;
+    _compressNextTurn = true;
+    _activeTurnFuture = _controller.animateToPage(
+      to,
+      duration: Duration(
+        milliseconds: remaining.round().clamp(_minTurnMs, _pageTurnMs),
+      ),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Duration _durationForTurn(int baseMs, {required bool compress}) => Duration(
+    milliseconds: compress
+        ? (baseMs * _queuedTurnFactor).round().clamp(_minTurnMs, baseMs)
+        : baseMs,
+  );
 
   void _drainQueuedTurns() {
     if (!mounted ||
@@ -811,6 +955,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         return;
       }
       _queuedTurns.removeAt(0);
+      _compressNextTurn = true;
       unawaited(turnPage(turn.direction, animate: turn.animate));
     });
     // A held swipe can finish after the previous animation stopped producing
