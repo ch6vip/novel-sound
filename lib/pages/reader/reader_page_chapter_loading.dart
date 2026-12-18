@@ -460,7 +460,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         return;
       }
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
-      final cachedIdeas = _ideasCache[cacheKey];
+      final cachedIdeas = _paragraphCommentsEnabled
+          ? _ideasCache[cacheKey]
+          : null;
       final cachedUnderlines = _underlineCache[cacheKey];
       final ideas = cachedIdeas?.version == chapter.version
           ? cachedIdeas!.ideas
@@ -497,7 +499,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         _showMessage('本章替换失败，已显示原文：${replacement.error}');
       }
       unawaited(_prefetchAround(_index));
-      unawaited(_loadIdeas(chapter, generation));
+      if (_paragraphCommentsEnabled) {
+        unawaited(_loadIdeas(chapter, generation));
+      }
       unawaited(_loadUnderlines());
       if (!loaded.fetched && content.needsRefresh()) {
         unawaited(
@@ -1173,6 +1177,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   Future<void> _prefetchChapterIdeas(Chapter chapter, int generation) async {
     // Joined scrolling loads adjacent ideas itself; do not fetch twice.
     if (_joined) return;
+    if (!_paragraphCommentsEnabled) return;
     if (widget.localOnly) return;
     final loader = widget.ideasLoader;
     if (loader == null && !_usesCore) return;
@@ -1182,6 +1187,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         chapter.itemId,
       ).timeout(const Duration(seconds: 2));
       if (!mounted || generation != _chapterPrefetchGeneration) return;
+      if (!_paragraphCommentsEnabled) return;
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
       final previous = _ideasCache[cacheKey];
       if (previous?.version == chapter.version &&
@@ -1377,9 +1383,13 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     }
     if (!mounted || _preparedLayoutJob != null) return;
     // A viewport/font change while the text was loading invalidates the spec.
-    if (_chapterLayout?.spec != spec) return;
+    // The 段评 switch may also have flipped while this pre-build was waiting.
+    if (_chapterLayout?.spec != spec ||
+        _preferences.showParagraphBubbles != bubblesVisible) {
+      return;
+    }
     final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
-    final cachedIdeas = _ideasCache[cacheKey];
+    final cachedIdeas = bubblesVisible ? _ideasCache[cacheKey] : null;
     final ideas = cachedIdeas?.version == chapter.version
         ? cachedIdeas!.ideas
         : ChapterIdeas.empty;
