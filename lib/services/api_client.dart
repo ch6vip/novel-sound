@@ -123,6 +123,7 @@ class ApiClient {
   /// Per-instance gate: coalescing must not reach across test instances, and
   /// a restarted backend service gets a fresh flight table.
   final RequestGate _gate = RequestGate();
+  bool _portableSearchStarted = false;
 
   /// Zone key carrying the [BackendRequest] a call belongs to.
   static final Object _requestZoneKey = Object();
@@ -426,7 +427,27 @@ class ApiClient {
       'offset': '${searchOffset < 0 ? 0 : searchOffset}',
       'count': '10',
     });
-    final r = await _get(url);
+    // A new portable profile starts with an empty device pool.
+    // Allow one bounded retry of its first keyword search only. The same
+    // cancellation handle stays attached if the user changes tabs or exits.
+    const portable = bool.fromEnvironment('FQAPP_WINDOWS_PORTABLE');
+    final first = portable && !_portableSearchStarted && searchOffset <= 0;
+    if (first) _portableSearchStarted = true;
+    http.Response r;
+    try {
+      r = await _get(url);
+    } on Exception catch (error) {
+      final timedOut =
+          error is TimeoutException ||
+          (error is BackendRequestAborted && error.timedOut && !error.fatal);
+      final owner = Zone.current[_requestZoneKey];
+      if (!first ||
+          !timedOut ||
+          (owner is BackendRequest && owner.isCancelled)) {
+        rethrow;
+      }
+      r = await _get(url, timeout: const Duration(seconds: 12));
+    }
     final statusCode = r.statusCode;
     final bodyBytes = r.bodyBytes;
     return Isolate.run(

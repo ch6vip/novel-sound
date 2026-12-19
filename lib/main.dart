@@ -93,6 +93,7 @@ import 'services/secure_key_provider.dart';
 import 'services/startup_failure.dart';
 import 'services/startup_preferences.dart';
 import 'services/windows_hive_data_migration.dart';
+import 'services/windows_portable_profile.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
 import 'widgets/lazy_indexed_stack.dart';
@@ -107,6 +108,7 @@ import 'widgets/home/home_skeleton.dart';
 import 'widgets/home/classic_home_skeleton.dart';
 
 Future<void> main() async {
+  if (WindowsPortableProfile.enabled) WindowsPortableProfile.install();
   // 绑定初始化与 runApp 必须处在同一个 Zone：此前 `ensureInitialized` 在
   // Zone 外、`runApp` 在 `runZonedGuarded` 里，Flutter 每次冷启动都会断言
   // 「Zone mismatch」并把它当成框架异常抛出来（真机 app.log 每次启动一条
@@ -234,7 +236,12 @@ Future<void> _initializeLocalData() {
 
 Future<void> _loadLocalData() async {
   await StartupFailure.run(StartupStage.hive, _initializeHive);
-  await StartupFailure.run(StartupStage.hive, LegacyEncryptedHiveMigration.run);
+  if (!WindowsPortableProfile.enabled) {
+    await StartupFailure.run(
+      StartupStage.hive,
+      LegacyEncryptedHiveMigration.run,
+    );
+  }
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
   // （书架/历史）失败仍使启动失败，可选项各自吞错退化。
@@ -401,6 +408,10 @@ Future<void> _loadLocalData() async {
 }
 
 Future<void> _initializeHive() async {
+  if (WindowsPortableProfile.enabled) {
+    await Hive.initFlutter(WindowsPortableProfile.current.hive);
+    return;
+  }
   if (!Platform.isWindows) {
     await Hive.initFlutter();
     return;
@@ -1200,6 +1211,17 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
+      if (WindowsPortableProfile.enabled) {
+        await WidgetsBinding.instance.endOfFrame;
+        await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+        if (!mounted ||
+            !BackendService.instance.isRunning ||
+            !LibraryStore.instance.isInitialized ||
+            !ShelfStore.instance.isReady) {
+          throw StateError('便携版启动检查未完成');
+        }
+        WindowsPortableProfile.current.confirm();
+      }
       // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
       if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {

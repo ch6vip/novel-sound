@@ -71,6 +71,15 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Analyze application
         run: flutter analyze --no-pub
+      - name: Test portable update signatures and interrupted restarts
+        shell: pwsh
+        run: |
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          ./windows/portable/package_test.ps1
+          ./windows/portable/release_test.ps1
+          ./windows/portable/launcher_test.ps1 -Base $env:RUNNER_TEMP
+          flutter test --no-pub --dart-define=FQAPP_WINDOWS_PORTABLE=true test/windows_portable_profile_test.dart test/windows_portable_update_test.dart test/windows_portable_search_test.dart
+          if ($LASTEXITCODE) { throw 'Portable Windows regressions failed' }
       - name: Verify old-user Hive relocation on Windows paths
         shell: pwsh
         env:
@@ -94,6 +103,8 @@ jobs:
           $testFiles = @(
             'test/about_page_test.dart', 'test/about_version_test.dart',
             'test/windows_update_check_test.dart',
+            'test/windows_portable_search_test.dart',
+            'test/startup_prefs_failure_test.dart',
             'test/desktop_detail_layout_test.dart', 'test/desktop_platform_test.dart',
             'test/desktop_video_layout_test.dart', 'test/player_page_test.dart',
             'test/drama_download_store_test.dart', 'test/player_connectivity_fallback_test.dart',
