@@ -885,7 +885,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return _chapterText(chapter, readDiskCache: false);
   }
 
-  Future<String> _fetchChapter(Chapter chapter) async {
+  Future<String> _fetchChapter(
+    Chapter chapter, {
+    bool forDownload = false,
+  }) async {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
@@ -914,7 +917,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         try {
           content = await ApiClient.instance.withCancellation(
             request,
-            () => ApiClient.instance.chapterContent(chapter.itemId),
+            () => ApiClient.instance.chapterContent(
+              chapter.itemId,
+              allowPlainTextFallback: !forDownload,
+            ),
           );
         } finally {
           _chapterRequestHandles.finish(chapter.itemId, request);
@@ -927,7 +933,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           : ChapterContent.fromPlainText(text, illustrationsChecked: true);
     }
     if (content.withoutLeadingTitle(chapter.title).isEmpty) {
-      throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
+      throw const EmptyChapterException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
     }
     return content.toCacheText();
   }
