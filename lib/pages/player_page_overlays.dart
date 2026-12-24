@@ -206,6 +206,7 @@ extension _PlayerPageOverlays on _PlayerPageState {
     ++_loadGeneration;
     _pendingAutoplay = null;
     _prefetchTimer?.cancel();
+    _preloader?.stop();
     _progressTimer?.cancel();
     _dropWarm();
     _watchTime.stop();
