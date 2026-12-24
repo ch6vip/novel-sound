@@ -248,6 +248,10 @@ class ReaderPage extends StatefulWidget {
   /// driving its own data).
   final ChapterIdeasLoader? ideasLoader;
 
+  /// Text-only sources have no upstream `<p idx>` paragraph ids; when true,
+  /// paragraph comment buckets are keyed by the body paragraph ordinal.
+  final bool ordinalParagraphIdeas;
+
   /// Resolves one paragraph's comment bodies. See [ParagraphCommentResolver].
   final ParagraphCommentResolver? commentResolver;
 
@@ -274,6 +278,7 @@ class ReaderPage extends StatefulWidget {
     this.readerDevice,
     this.imageProviderFactory,
     this.ideasLoader,
+    this.ordinalParagraphIdeas = false,
     this.commentResolver,
     this.shelfItem,
     this.bookDetail,

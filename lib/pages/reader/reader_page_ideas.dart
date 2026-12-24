@@ -38,7 +38,7 @@ class _DesktopComments {
   ReaderContentBlock? blockIn(ReaderChapterLayout? layout) {
     if (layout == null || paraIndex == null) return null;
     for (final block in layout.blocks) {
-      if (!block.isImage && block.paraIndex == paraIndex) return block;
+      if (!block.isImage && block.commentParaIndex == paraIndex) return block;
     }
     return null;
   }
@@ -53,7 +53,10 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Whether this book can load paragraph ideas at all (the same guards as
   /// [_loadIdeas]). Used to keep the toolbar toggle reachable while it is off.
   bool get _paragraphCommentsAvailable {
-    if (widget.localOnly) return false;
+    // A local-only reader normally has no upstream comment service, but an
+    // injected loader (e.g. a Legado source with `ruleComment`) supplies its
+    // own data, so keep the paragraph-comment UI reachable.
+    if (widget.localOnly && widget.ideasLoader == null) return false;
     final loader = widget.ideasLoader;
     if (loader == null && !_usesCore) return false;
     if (loader == null && widget.chapterCache != null) return false;
@@ -79,7 +82,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Loads the chapter's paragraph ideas. Decoration only: a failure leaves the
   /// reader fully usable with the段评 action hidden.
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
-    if (!_paragraphCommentsEnabled || widget.localOnly) return;
+    if (!_paragraphCommentsEnabled) return;
+    if (widget.localOnly && widget.ideasLoader == null) return;
     final loader = widget.ideasLoader;
     if (loader == null && !_usesCore) {
       return;

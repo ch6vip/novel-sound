@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/book_comment.dart';
+import '../models/chapter_ideas.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../pages/legado_book_pages.dart';
@@ -151,6 +153,23 @@ class LegadoReaderBridge {
     final safeIndex = readerChapters.isEmpty
         ? 0
         : startIndex.clamp(0, readerChapters.length - 1);
+    final service = LegadoBookService.instance;
+    final hasCommentRules =
+        source.ruleComment != null &&
+        (source.ruleComment!.hasIdeas || source.ruleComment!.hasComments);
+    // Keep the last decoded chapter text per item so the paragraph-comment
+    // loaders can align the source's paragraph keys without refetching.
+    final rawByItem = <String, String>{};
+
+    Future<String> rawTextFor(String itemId) async {
+      final cached = rawByItem[itemId];
+      if (cached != null && cached.trim().isNotEmpty) return cached;
+      final target = byId[itemId];
+      if (target == null) return '';
+      final loaded = await service.content(source, book, target);
+      rawByItem[itemId] = loaded.rawText;
+      return loaded.rawText;
+    }
 
     if (!context.mounted) return;
     final route = MaterialPageRoute<void>(
@@ -163,21 +182,51 @@ class LegadoReaderBridge {
         localOnly: true,
         canRefreshChapter: true,
         shelfItem: shelfItem,
+        ordinalParagraphIdeas: hasCommentRules,
         chapterLoader: (Chapter ch) async {
           final target = byId[ch.itemId];
           if (target == null) {
             throw StateError('未找到章节链接：${ch.title}');
           }
-          final loaded = await LegadoBookService.instance.content(
-            source,
-            book,
-            target,
-          );
+          final loaded = await service.content(source, book, target);
           if (loaded.rawText.trim().isEmpty) {
             throw StateError('该章节正文为空（${ch.title}）');
           }
+          rawByItem[ch.itemId] = loaded.rawText;
           return loaded.rawText;
         },
+        ideasLoader: hasCommentRules
+            ? (String itemId) async {
+                final target = byId[itemId];
+                if (target == null) return ChapterIdeas.empty;
+                try {
+                  final raw = await rawTextFor(itemId);
+                  if (raw.trim().isEmpty) return ChapterIdeas.empty;
+                  return await service.chapterIdeas(source, book, target, raw);
+                } catch (_) {
+                  return ChapterIdeas.empty;
+                }
+              }
+            : null,
+        commentResolver: hasCommentRules
+            ? (String itemId, ParagraphIdeas paragraph, String? cursor) async {
+                final target = byId[itemId];
+                if (target == null) return const BookCommentPage();
+                try {
+                  final raw = await rawTextFor(itemId);
+                  return await service.paragraphComments(
+                    source,
+                    book,
+                    target,
+                    raw,
+                    paragraph.paraIndex,
+                    cursor,
+                  );
+                } catch (_) {
+                  return const BookCommentPage();
+                }
+              }
+            : null,
       ),
     );
     if (resume) {

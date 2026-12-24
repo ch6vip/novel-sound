@@ -370,6 +370,11 @@ class ReaderContentBlock {
   /// highlighting resolves through it rather than through [index].
   final int? paraIndex;
 
+  /// Paragraph key used by paragraph-comment bubbles. Equal to [paraIndex]
+  /// when the source carried an explicit id, or the body ordinal for
+  /// text-only sources when the reader opted into ordinal buckets.
+  final int? bubbleParaIndex;
+
   /// Inline `<blk>` boundaries of this paragraph, in reading order.
   ///
   /// `positionV2` from the audio timeline addresses text as
@@ -426,6 +431,7 @@ class ReaderContentBlock {
     this.ruleMatches = const [],
     this.illustrationScope,
     this.paraIndex,
+    this.bubbleParaIndex,
     this.textId,
     this.startMs,
     this.bubbleCount,
@@ -443,6 +449,9 @@ class ReaderContentBlock {
   bool get isTable => table != null;
   bool get isProse => !isImage && !isCode && !isTable;
   bool get hasBubble => bubbleCount != null;
+
+  /// Paragraph-comment bucket this block belongs to, if any.
+  int? get commentParaIndex => bubbleParaIndex ?? paraIndex;
 }
 
 /// Translates a TTS sentence range into layout display-text coordinates.
@@ -694,6 +703,7 @@ class ReaderChapterLayoutBuilder {
     this.inlineImages = const {},
     this.inlineImageHeight = .65,
     this.bubbleBuilder,
+    this.ordinalParagraphIdeas = false,
   }) {
     final source = replacement?.source ?? content;
     final removeSameTitle = spec.preferences.style.flag(
@@ -788,6 +798,10 @@ class ReaderChapterLayoutBuilder {
   )?
   bubbleBuilder;
 
+  /// Whether paragraphs without an upstream `<p idx>` may be addressed by
+  /// their body ordinal for paragraph-comment bubbles (text-only sources).
+  final bool ordinalParagraphIdeas;
+
   late final Map<ChapterBlock, int> _sourceIndices;
   final List<_SourceBlock> _sourceBlocks = <_SourceBlock>[];
   late final String _legacyText;
@@ -871,19 +885,27 @@ class ReaderChapterLayoutBuilder {
         );
       }
       final paraIndex = element is ChapterParagraph ? element.paraIndex : null;
+      final bubbleParaIndex =
+          paraIndex ??
+          (ordinalParagraphIdeas &&
+                  element is ChapterParagraph &&
+                  elementIndex > 0
+              ? elementIndex - 1
+              : null);
       final startMs = element is ChapterParagraph ? element.startMs : null;
       final blkSpans = element is ChapterParagraph
           ? element.blkSpans
           : const <ChapterBlkSpan>[];
-      final bubbleCount = paraIndex == null
+      final bubbleCount = bubbleParaIndex == null
           ? null
-          : paragraphBubbles[paraIndex];
-      final bubbleVariant = paraIndex == null
+          : paragraphBubbles[bubbleParaIndex];
+      final bubbleVariant = bubbleParaIndex == null
           ? ParagraphBubbleVariant.plain
-          : paragraphBubbleVariants[paraIndex] ?? ParagraphBubbleVariant.plain;
+          : paragraphBubbleVariants[bubbleParaIndex] ??
+                ParagraphBubbleVariant.plain;
       final bubble = bubbleCount == null || bubbleBuilder == null
           ? null
-          : bubbleBuilder!(paraIndex!, bubbleCount, bubbleVariant);
+          : bubbleBuilder!(bubbleParaIndex!, bubbleCount, bubbleVariant);
       final blockIndex = _blocks.length;
       if (elementIndex == _snapshotTitleElementIndex) {
         _snapshotTitleBlockIndex = blockIndex;
@@ -948,6 +970,7 @@ class ReaderChapterLayoutBuilder {
               top: _top,
               spec: spec,
               paraIndex: paraIndex,
+              bubbleParaIndex: bubbleParaIndex,
               textId: textId,
               startMs: startMs,
               blkSpans: blkSpans,
@@ -1093,6 +1116,7 @@ ReaderContentBlock _restyleReaderBlock(
       documentText: block.documentText,
       ruleContextStart: block.ruleContextStart,
       paraIndex: block.paraIndex,
+      bubbleParaIndex: block.bubbleParaIndex,
       textId: block.textId,
       startMs: block.startMs,
       blkSpans: block.blkSpans,
@@ -1175,11 +1199,11 @@ ReaderContentBlock _restyleReaderBlock(
       ),
       if (bubbleBuilder != null &&
           block.bubbleCount != null &&
-          block.paraIndex != null)
+          block.commentParaIndex != null)
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: bubbleBuilder(
-            block.paraIndex!,
+            block.commentParaIndex!,
             block.bubbleCount!,
             block.bubbleVariant ?? ParagraphBubbleVariant.plain,
           ),
@@ -1204,6 +1228,7 @@ ReaderContentBlock _restyleReaderBlock(
     ruleMatches: ruleMatches,
     illustrationScope: block.illustrationScope,
     paraIndex: block.paraIndex,
+    bubbleParaIndex: block.bubbleParaIndex,
     textId: block.textId,
     startMs: block.startMs,
     bubbleCount: block.bubbleCount,
@@ -1305,6 +1330,7 @@ class ReaderChapterLayout {
     double inlineImageHeight = .65,
     Widget Function(int paraIndex, int count, ParagraphBubbleVariant variant)?
     bubbleBuilder,
+    bool ordinalParagraphIdeas = false,
   }) {
     final builder = ReaderChapterLayoutBuilder(
       title: title,
@@ -1320,6 +1346,7 @@ class ReaderChapterLayout {
       inlineImages: inlineImages,
       inlineImageHeight: inlineImageHeight,
       bubbleBuilder: bubbleBuilder,
+      ordinalParagraphIdeas: ordinalParagraphIdeas,
     );
     builder.measureAll();
     return builder.result!;
@@ -1930,6 +1957,7 @@ class ReaderChapterLayout {
     required double top,
     required ReaderLayoutSpec spec,
     int? paraIndex,
+    int? bubbleParaIndex,
     int? textId,
     int? startMs,
     List<ChapterBlkSpan> blkSpans = const [],
@@ -2063,6 +2091,7 @@ class ReaderChapterLayout {
         align: align,
         lines: immutableLines,
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,
@@ -2089,6 +2118,7 @@ class ReaderChapterLayout {
         align: align,
         lines: const [],
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,
@@ -2192,6 +2222,7 @@ class ReaderChapterLayout {
             ),
         ]),
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,

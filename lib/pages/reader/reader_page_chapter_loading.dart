@@ -1390,7 +1390,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     // Joined scrolling loads adjacent ideas itself; do not fetch twice.
     if (_joined) return;
     if (!_paragraphCommentsEnabled) return;
-    if (widget.localOnly) return;
+    if (widget.localOnly && widget.ideasLoader == null) return;
     final loader = widget.ideasLoader;
     if (loader == null && !_usesCore) return;
     if (loader == null && widget.chapterCache != null) return;
@@ -1535,6 +1535,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     inlineImages: _readerSceneImages(chapter.itemId),
     inlineImageHeight: _readerSceneHeight,
     illustrationScope: _illustrationScopeFor(chapter),
+    ordinalParagraphIdeas: widget.ordinalParagraphIdeas,
     paragraphBubbles: bubblesVisible ? ideas.bubbleCounts : const {},
     paragraphBubbleVariants: bubblesVisible ? ideas.bubbleVariants : const {},
     underlinedParagraphs: underlines,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/book_comment.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/legado_book_service.dart';
@@ -1054,6 +1055,86 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
     ).showSnackBar(SnackBar(content: Text(added ? '已加入书架（支持离线重开）' : '已移出书架')));
   }
 
+  Future<void> _openReviews() async {
+    final service = widget.service ?? LegadoBookService.instance;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(sheetContext).height * 0.75,
+          child: FutureBuilder<BookCommentPage>(
+            future: service.bookReviews(widget.source, _book),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final page = snapshot.data ?? const BookCommentPage();
+              if (page.comments.isEmpty) {
+                return const Center(child: Text('暂无书评'));
+              }
+              final theme = Theme.of(context);
+              return ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                itemCount: page.comments.length + 1,
+                separatorBuilder: (context, index) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        page.totalCount > 0 ? '书评 · ${page.totalCount}' : '书评',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    );
+                  }
+                  final comment = page.comments[index - 1];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                comment.userName.isEmpty
+                                    ? '书友'
+                                    : comment.userName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelLarge,
+                              ),
+                            ),
+                            if (comment.diggCount > 0)
+                              Text(
+                                '赞 ${comment.diggCount}',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(comment.text),
+                        if (comment.dateSuffixText.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            comment.dateSuffixText,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openChapter(int index) async {
     await LegadoReaderBridge.openInMainReader(
       context,
@@ -1139,6 +1220,13 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                             ),
                             label: Text(_inShelf ? '已在书架' : '加入书架'),
                           ),
+                          if (widget.source.ruleComment?.hasReviews ?? false)
+                            OutlinedButton.icon(
+                              key: const Key('legado_detail_reviews'),
+                              onPressed: _openReviews,
+                              icon: const Icon(Icons.chat_bubble_outline),
+                              label: const Text('书评'),
+                            ),
                           if (_chapters.isNotEmpty)
                             OutlinedButton.icon(
                               key: const Key('detail_action_export'),

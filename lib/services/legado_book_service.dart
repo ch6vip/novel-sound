@@ -4,7 +4,10 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
+import '../models/book_comment.dart';
+import '../models/chapter_ideas.dart';
 import '../models/legado_book_source.dart';
+import 'chapter_text_formatter.dart';
 import 'legado_http_client.dart';
 import 'legado_js_engine.dart';
 import 'legado_rule_engine.dart';
@@ -720,6 +723,175 @@ class LegadoBookService {
     );
   }
 
+  /// Evaluate a `ruleComment` script with the reader's usual Legado globals.
+  Future<String> _evalCommentRule(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem? chapter,
+    String rule, {
+    String content = '',
+    String key = '',
+    int page = 1,
+  }) async {
+    final ctx = LegadoJsContext(
+      source: source,
+      baseUrl: chapter?.url ?? book.bookUrl,
+      book: {'name': book.name, 'author': book.author, 'bookUrl': book.bookUrl},
+      chapter: chapter == null
+          ? null
+          : {
+              'title': chapter.title,
+              'url': chapter.url,
+              'index': chapter.index,
+            },
+      key: key,
+      page: page,
+    );
+    return _rules.evalString(rule, content: content, ctx: ctx);
+  }
+
+  /// Paragraph comment counts for a text chapter (bubble badges).
+  ///
+  /// The source returns bubbles keyed by the first 8 hex chars of the
+  /// paragraph's MD5 (the 七猫 convention) or by paragraph ordinal. Buckets are
+  /// matched against the same paragraph split the reader uses, so the text
+  /// hash is computed here and [ParagraphIdeas.paraIndex] is the body ordinal
+  /// the layout looks up.
+  Future<ChapterIdeas> chapterIdeas(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+    String rawText,
+  ) async {
+    final rule = source.ruleComment;
+    if (rule == null || !rule.hasIdeas) return ChapterIdeas.empty;
+    dynamic decoded;
+    try {
+      final raw = await _evalCommentRule(
+        source,
+        book,
+        chapter,
+        rule.ideas,
+        content: rawText,
+      );
+      if (raw.trim().isEmpty) return ChapterIdeas.empty;
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return ChapterIdeas.empty;
+    }
+    if (decoded is! Map) return ChapterIdeas.empty;
+
+    final counts = <String, int>{};
+    final bubbles = decoded['bubbles'] ?? decoded['paragraphs'];
+    if (bubbles is List) {
+      for (final item in bubbles) {
+        if (item is! Map) continue;
+        final key = (item['key'] ?? item['p'] ?? item['id'] ?? '')
+            .toString()
+            .toLowerCase();
+        final count = _legadoInt(item['count'] ?? item['c'] ?? item['n']);
+        if (key.isNotEmpty && count > 0) counts[key] = count;
+      }
+    } else if (bubbles is Map) {
+      for (final entry in bubbles.entries) {
+        final key = entry.key.toString().toLowerCase();
+        final value = entry.value;
+        final count = value is Map
+            ? _legadoInt(value['count'] ?? value['c'] ?? value['n'])
+            : _legadoInt(value);
+        if (key.isNotEmpty && count > 0) counts[key] = count;
+      }
+    }
+
+    final texts = _legadoParagraphTexts(rawText, chapter.title);
+    final paragraphs = <ParagraphIdeas>[];
+    for (var i = 0; i < texts.length; i++) {
+      final count = counts[_legadoParagraphKey(texts[i])];
+      if (count != null && count > 0) {
+        paragraphs.add(ParagraphIdeas(paraIndex: i, count: count));
+      }
+    }
+    final chapterCount = _legadoInt(
+      decoded['chapterCount'] ?? decoded['chapter_count'],
+    );
+    if (chapterCount > 0) {
+      paragraphs.add(
+        ParagraphIdeas(
+          paraIndex: legadoChapterEndParaIndex,
+          count: chapterCount,
+        ),
+      );
+    }
+    if (paragraphs.isEmpty) return ChapterIdeas.empty;
+    return ChapterIdeas(
+      itemVersion: (decoded['version'] ?? '').toString(),
+      paragraphs: List.unmodifiable(paragraphs),
+    );
+  }
+
+  /// One paragraph's comments (or the chapter-end bucket when [paraIndex] is
+  /// [legadoChapterEndParaIndex]).
+  Future<BookCommentPage> paragraphComments(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+    String rawText,
+    int paraIndex,
+    String? cursor,
+  ) async {
+    final rule = source.ruleComment;
+    if (rule == null) return const BookCommentPage();
+    final isChapter = paraIndex == legadoChapterEndParaIndex;
+    final script = isChapter ? rule.chapterComments : rule.comments;
+    if (script.trim().isEmpty) return const BookCommentPage();
+    var key = '';
+    if (!isChapter) {
+      final texts = _legadoParagraphTexts(rawText, chapter.title);
+      if (paraIndex < 0 || paraIndex >= texts.length) {
+        return const BookCommentPage();
+      }
+      key = _legadoParagraphKey(texts[paraIndex]);
+    }
+    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
+    try {
+      final raw = await _evalCommentRule(
+        source,
+        book,
+        chapter,
+        script,
+        content: rawText,
+        key: key,
+        page: page < 1 ? 1 : page,
+      );
+      return _parseLegadoCommentPage(raw);
+    } catch (_) {
+      return const BookCommentPage();
+    }
+  }
+
+  /// Book reviews from an optional `ruleComment.reviews` script.
+  Future<BookCommentPage> bookReviews(
+    LegadoBookSource source,
+    LegadoBookItem book, {
+    String? cursor,
+  }) async {
+    final rule = source.ruleComment;
+    if (rule == null || !rule.hasReviews) return const BookCommentPage();
+    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
+    try {
+      final raw = await _evalCommentRule(
+        source,
+        book,
+        null,
+        rule.reviews,
+        page: page < 1 ? 1 : page,
+      );
+      return _parseLegadoCommentPage(raw);
+    } catch (_) {
+      return const BookCommentPage();
+    }
+  }
+
   /// Real end-to-end source validation: Search/Explore → Detail → TOC → Content.
   Future<LegadoSourceCheckResult> validateSource(
     LegadoBookSource source, {
@@ -848,4 +1020,78 @@ class LegadoBookService {
     }
     return out;
   }
+}
+
+/// Pseudo paragraph index used for chapter-end comments in text-indexed ideas.
+///
+/// Larger than any real paragraph ordinal so it never collides with an inline
+/// bubble, and it stays last in ascending order for the "本章评论" entry.
+const int legadoChapterEndParaIndex = 1000000;
+
+String _legadoParagraphKey(String text) =>
+    md5.convert(utf8.encode(text)).toString().substring(0, 8);
+
+List<String> _legadoParagraphTexts(String rawText, String chapterTitle) {
+  final content = ChapterContent.fromPlainText(
+    rawText,
+  ).withoutLeadingTitle(chapterTitle);
+  return [
+    for (final block in content.blocks)
+      if (block is ChapterParagraph) block.text,
+  ];
+}
+
+int _legadoInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? 0;
+  return 0;
+}
+
+BookCommentPage _parseLegadoCommentPage(String raw) {
+  dynamic decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    return const BookCommentPage();
+  }
+  if (decoded is! Map) return const BookCommentPage();
+  final list = decoded['comments'] ?? decoded['list'] ?? decoded['data'];
+  final comments = <BookComment>[];
+  if (list is List) {
+    for (final item in list) {
+      if (item is! Map) continue;
+      final text = (item['text'] ?? item['content'] ?? '').toString().trim();
+      if (text.isEmpty) continue;
+      comments.add(
+        BookComment(
+          id: (item['id'] ?? item['comment_id'] ?? '').toString(),
+          text: text,
+          userName:
+              (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
+                  .toString(),
+          diggCount: _legadoInt(
+            item['likes'] ?? item['diggCount'] ?? item['like_count'],
+          ),
+          replyCount: _legadoInt(
+            item['replies'] ?? item['replyCount'] ?? item['reply_count'],
+          ),
+          dateSuffixText:
+              (item['time'] ?? item['date'] ?? item['comment_time'] ?? '')
+                  .toString(),
+          score: _legadoInt(item['score'] ?? item['eval_rating']),
+        ),
+      );
+    }
+  }
+  final total = _legadoInt(
+    decoded['total'] ?? decoded['totalCount'] ?? decoded['count'],
+  );
+  final next = _legadoInt(decoded['next'] ?? decoded['nextOffset']);
+  return BookCommentPage(
+    comments: List.unmodifiable(comments),
+    totalCount: total > 0 ? total : comments.length,
+    hasMore: decoded['hasMore'] == true,
+    nextOffset: next,
+  );
 }
