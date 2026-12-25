@@ -119,6 +119,61 @@ void main() {
       expect(entry.channelCounts, isEmpty);
       expect(entry.commentIds, isEmpty);
     });
+
+    test('resolves the chapter-end bucket without falling back to body', () {
+      const withEnd = ChapterIdeas(
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 2, count: 32),
+          ParagraphIdeas(paraIndex: 10000, count: 5),
+        ],
+      );
+      expect(chapterEndIdeaParaIndex(withEnd), 10000);
+      expect(chapterEndIdeaCount(withEnd), 5);
+
+      const noEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+      );
+      expect(chapterEndIdeaParaIndex(noEnd), isNull);
+      expect(chapterEndIdeaCount(noEnd), 0);
+
+      const emptyEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 10000, count: 0)],
+      );
+      expect(chapterEndIdeaParaIndex(emptyEnd), isNull);
+      expect(chapterEndIdeaCount(emptyEnd), 0);
+
+      const legadoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1000000, count: 9)],
+      );
+      expect(chapterEndIdeaParaIndex(legadoEnd), 1000000);
+      expect(chapterEndIdeaCount(legadoEnd), 9);
+    });
+
+    test('chapter-end target keeps the source index when no bucket exists', () {
+      const noEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+      );
+      expect(chapterEndIdeaTargetIndex(noEnd), 10000);
+      expect(chapterEndIdeaParaIndex(noEnd), isNull);
+
+      const layerNoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+        chapterEndParaIndex: 1000000,
+      );
+      expect(chapterEndIdeaTargetIndex(layerNoEnd), 1000000);
+
+      const legadoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1000000, count: 9)],
+        chapterEndParaIndex: 1000000,
+      );
+      expect(chapterEndIdeaTargetIndex(legadoEnd), 1000000);
+
+      expect(isChapterEndIdeaParaIndex(9999), isFalse);
+      expect(isChapterEndIdeaParaIndex(10000), isTrue);
+      expect(isChapterEndIdeaParaIndex(1000000), isTrue);
+      expect(isChapterEndIdeaParaIndex(null), isFalse);
+    });
   });
 
   group('parseParagraphComments', () {

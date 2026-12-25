@@ -321,14 +321,14 @@ extension _ReaderPageIdeas on _ReaderPageState {
   void _resolveDesktopDiscussion(ChapterIdeas ideas, {bool failed = false}) {
     final dock = _desktopComments;
     if (dock?.status == null || dock!.chapter.itemId != _chapter.itemId) return;
-    // Follow the chapter's own end bucket, never an ordinal from the old text.
-    final paragraph = ideas.withIdeas.lastOrNull;
+    // Pinned rail follows the chapter's latest paragraph with ideas.
+    final paragraphIndex = ideas.withIdeas.lastOrNull?.paraIndex;
     _desktopComments = _DesktopComments(
       _chapter,
       ideas,
-      paragraph?.paraIndex,
+      paragraphIndex,
       _chapterLayout,
-      status: paragraph != null
+      status: paragraphIndex != null
           ? null
           : failed
           ? _DockLoad.failed
@@ -526,9 +526,11 @@ extension _ReaderPageIdeas on _ReaderPageState {
     String? bottomQuote;
     if (isMediaDesktop) {
       // Match the sheet's fallback before deriving the quote, reply loader
-      // and discussion cache key. A chapter-end bucket may have zero ideas.
-      if (focusParaIndex == null ||
-          ideaSnapshot.forParagraph(focusParaIndex)?.hasIdeas != true) {
+      // and discussion cache key. A chapter-end request keeps its chapter-end
+      // index even without a bucket so it never lands on a body paragraph.
+      if (!isChapterEndIdeaParaIndex(focusParaIndex) &&
+          (focusParaIndex == null ||
+              ideaSnapshot.forParagraph(focusParaIndex)?.hasIdeas != true)) {
         focusParaIndex = ideaSnapshot.withIdeas.firstOrNull?.paraIndex;
       }
       final discussion = _desktopDiscussion(
@@ -654,6 +656,15 @@ extension _ReaderPageIdeas on _ReaderPageState {
     required int? paraIndex,
     required String itemVersion,
   }) {
+    final replyResolver = widget.replyResolver;
+    if (replyResolver != null) {
+      return (comment, cursor) {
+        if (paraIndex == null || comment.id.isEmpty) {
+          return Future.value(CommentReplyPage.empty);
+        }
+        return replyResolver(chapter.itemId, paraIndex, comment.id, cursor);
+      };
+    }
     if (widget.commentResolver != null ||
         widget.ideasLoader != null ||
         widget.chapterCache != null) {
@@ -678,6 +689,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
 bool _sameChapterIdeas(ChapterIdeas a, ChapterIdeas b) {
   if (identical(a, b)) return true;
   if (a.itemVersion != b.itemVersion ||
+      a.chapterEndParaIndex != b.chapterEndParaIndex ||
       a.paragraphs.length != b.paragraphs.length) {
     return false;
   }

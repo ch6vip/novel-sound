@@ -816,7 +816,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       return;
     }
     if (LegadoReaderBridge.isLegadoItem(item)) {
-      await LegadoReaderBridge.openFromShelfOrHistory(context, item);
+      await openBookDetail(context, item, entry: BookOpenEntry.shelf);
       return;
     }
     final preferences = BookOpenPreferences.instance;

@@ -209,6 +209,16 @@ typedef ParagraphCommentResolver =
       String? cursor,
     );
 
+/// Resolves the reply page for one comment in a paragraph's idea sheet when
+/// the source supplies its own reply rule (Legado `ruleComment.replies`).
+typedef ParagraphReplyResolver =
+    Future<CommentReplyPage> Function(
+      String itemId,
+      int paraIndex,
+      String commentId,
+      String? cursor,
+    );
+
 class ReaderPage extends StatefulWidget {
   final String bookId;
   final String title;
@@ -255,6 +265,10 @@ class ReaderPage extends StatefulWidget {
   /// Resolves one paragraph's comment bodies. See [ParagraphCommentResolver].
   final ParagraphCommentResolver? commentResolver;
 
+  /// Resolves one comment's replies for injected comment data. See
+  /// [ParagraphReplyResolver].
+  final ParagraphReplyResolver? replyResolver;
+
   /// 加入书架时用的条目（issue #103）。详情页传入原 `MediaItem`，书架卡片因此
   /// 保留作者/徽标等字段；其他入口省略，按 [bookId]/[title]/[cover] 兜底成小说。
   final MediaItem? shelfItem;
@@ -280,6 +294,7 @@ class ReaderPage extends StatefulWidget {
     this.ideasLoader,
     this.ordinalParagraphIdeas = false,
     this.commentResolver,
+    this.replyResolver,
     this.shelfItem,
     this.bookDetail,
     this.bookDetailLoader,

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/book_comment.dart';
 import '../models/chapter_ideas.dart';
+import '../models/comment_reply.dart';
 import '../models/legado_book_source.dart';
 import 'chapter_text_formatter.dart';
 import 'legado_http_client.dart';
@@ -732,6 +733,7 @@ class LegadoBookService {
     String content = '',
     String key = '',
     int page = 1,
+    String commentId = '',
   }) async {
     final ctx = LegadoJsContext(
       source: source,
@@ -746,6 +748,7 @@ class LegadoBookService {
             },
       key: key,
       page: page,
+      commentId: commentId,
     );
     return _rules.evalString(rule, content: content, ctx: ctx);
   }
@@ -826,6 +829,7 @@ class LegadoBookService {
     return ChapterIdeas(
       itemVersion: (decoded['version'] ?? '').toString(),
       paragraphs: List.unmodifiable(paragraphs),
+      chapterEndParaIndex: legadoChapterEndParaIndex,
     );
   }
 
@@ -866,6 +870,51 @@ class LegadoBookService {
       return _parseLegadoCommentPage(raw);
     } catch (_) {
       return const BookCommentPage();
+    }
+  }
+
+  /// One comment's replies for a paragraph, from an optional
+  /// `ruleComment.replies` script. [cursor] is the opaque next-page cursor
+  /// returned by the client's previous page (a decimal page number here).
+  Future<CommentReplyPage> paragraphReplies(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+    String rawText,
+    int paraIndex,
+    String commentId,
+    String? cursor,
+  ) async {
+    final rule = source.ruleComment;
+    if (rule == null || !rule.hasReplies || commentId.isEmpty) {
+      return CommentReplyPage.empty;
+    }
+    // Chapter-end comments (paraIndex == legadoChapterEndParaIndex) have no
+    // body paragraph key; pass an empty key so the source can route replies to
+    // its chapter-comment endpoint.
+    var key = '';
+    if (paraIndex != legadoChapterEndParaIndex) {
+      final texts = _legadoParagraphTexts(rawText, chapter.title);
+      if (paraIndex < 0 || paraIndex >= texts.length) {
+        return CommentReplyPage.empty;
+      }
+      key = _legadoParagraphKey(texts[paraIndex]);
+    }
+    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
+    try {
+      final raw = await _evalCommentRule(
+        source,
+        book,
+        chapter,
+        rule.replies,
+        content: rawText,
+        key: key,
+        page: page < 1 ? 1 : page,
+        commentId: commentId,
+      );
+      return _parseLegadoReplyPage(raw);
+    } catch (_) {
+      return CommentReplyPage.empty;
     }
   }
 
@@ -1093,5 +1142,67 @@ BookCommentPage _parseLegadoCommentPage(String raw) {
     totalCount: total > 0 ? total : comments.length,
     hasMore: decoded['hasMore'] == true,
     nextOffset: next,
+  );
+}
+
+CommentReplyPage _parseLegadoReplyPage(String raw) {
+  dynamic decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    return CommentReplyPage.empty;
+  }
+  if (decoded is! Map) return CommentReplyPage.empty;
+  final list =
+      decoded['replies'] ??
+      decoded['comments'] ??
+      decoded['list'] ??
+      decoded['data'];
+  final replies = <CommentReply>[];
+  if (list is List) {
+    for (final item in list) {
+      if (item is! Map) continue;
+      final text = (item['text'] ?? item['content'] ?? '').toString().trim();
+      if (text.isEmpty) continue;
+      final timeRaw = (item['time'] ?? item['createdAt'] ?? '')
+          .toString()
+          .trim();
+      final replyTo = (item['replyTo'] ?? item['replyToUserName'] ?? '')
+          .toString()
+          .trim();
+      final replyToId = (item['replyToId'] ?? item['replyToReplyId'] ?? '')
+          .toString()
+          .trim();
+      replies.add(
+        CommentReply(
+          id: (item['id'] ?? item['comment_id'] ?? '').toString(),
+          text: text,
+          userName:
+              (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
+                  .toString(),
+          userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
+          userAvatar: (item['avatar'] ?? item['userAvatar'] ?? '').toString(),
+          diggCount: _legadoInt(
+            item['likes'] ?? item['like_count'] ?? item['diggCount'],
+          ),
+          createdAt: timeRaw.isEmpty ? null : DateTime.tryParse(timeRaw),
+          replyToUserName: replyTo,
+          replyToReplyId: replyToId,
+          replyToUserId: (item['replyToUserId'] ?? '').toString(),
+          hasReplyTarget: replyTo.isNotEmpty || replyToId.isNotEmpty,
+        ),
+      );
+    }
+  }
+  final total = _legadoInt(
+    decoded['total'] ?? decoded['totalCount'] ?? decoded['count'],
+  );
+  final next = _legadoInt(decoded['next'] ?? decoded['nextOffset']);
+  final hasMore = decoded['hasMore'] == true;
+  return CommentReplyPage(
+    replies: List.unmodifiable(replies),
+    totalCount: total > 0 ? total : replies.length,
+    hasMore: hasMore,
+    cursor: hasMore && next > 0 ? '$next' : '',
   );
 }

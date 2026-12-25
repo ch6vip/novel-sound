@@ -134,11 +134,21 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       keepScrollOffset: memory == null,
     );
     final paragraphs = widget.ideas.withIdeas;
-    if (paragraphs.isEmpty) return;
-    _paragraph = paragraphs.firstWhere(
-      (paragraph) => paragraph.paraIndex == widget.initialParaIndex,
-      orElse: () => paragraphs.first,
-    );
+    final initial = widget.initialParaIndex;
+    if (isChapterEndIdeaParaIndex(initial)) {
+      // 章末章评 entry: use the real chapter-end bucket when the payload has
+      // one; otherwise open an empty chapter-end bucket. Never fall back to a
+      // body paragraph (that was the "本章评论 opens the last paragraph" bug).
+      _paragraph =
+          widget.ideas.forParagraph(initial!) ??
+          ParagraphIdeas(paraIndex: initial);
+    } else {
+      if (paragraphs.isEmpty) return;
+      _paragraph = paragraphs.firstWhere(
+        (paragraph) => paragraph.paraIndex == initial,
+        orElse: () => paragraphs.first,
+      );
+    }
     _page = memory?._page;
     if (memory != null) {
       _anchor = ReaderPanelScrollAnchor(_scroll, memory: memory._position);

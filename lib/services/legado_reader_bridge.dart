@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book_comment.dart';
 import '../models/chapter_ideas.dart';
+import '../models/comment_reply.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../pages/legado_book_pages.dart';
@@ -28,6 +29,32 @@ class LegadoReaderBridge {
 
   static Future<SharedPreferences> _getPrefs() =>
       (preferencesProviderForTest ?? SharedPreferences.getInstance)();
+
+  /// Reader-facing chapter list for a Legado directory. Chapter IDs are
+  /// content-addressed from chapter URLs, so they stay stable across cold
+  /// restarts and let [ReaderHistory] resolve the saved reading position.
+  static List<Chapter> readerChaptersOf(List<LegadoChapterItem> chapters) =>
+      chapters
+          .map(
+            (c) => Chapter(itemId: c.chapterId, title: c.title, volumeName: ''),
+          )
+          .toList(growable: false);
+
+  /// Saved chapter index for [scopedBookId], or null when unread/unavailable.
+  static Future<int?> savedChapterIndex(
+    String scopedBookId,
+    List<LegadoChapterItem> chapters,
+  ) async {
+    if (chapters.isEmpty) return null;
+    try {
+      final saved = await ReaderHistory(
+        LibraryStore.instance,
+      ).bookResume(scopedBookId, readerChaptersOf(chapters));
+      return saved?.index;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static bool isLegadoBookId(String id) => id.startsWith('legado:');
 
@@ -125,38 +152,29 @@ class LegadoReaderBridge {
     required List<LegadoChapterItem> chapters,
     int startIndex = 0,
     bool resume = false,
+    LegadoBookService? service,
   }) async {
     await rememberBook(source, book);
 
     final byId = <String, LegadoChapterItem>{
       for (final c in chapters) c.chapterId: c,
     };
-    final readerChapters = chapters
-        .map(
-          (c) => Chapter(itemId: c.chapterId, title: c.title, volumeName: ''),
-        )
-        .toList(growable: false);
+    final readerChapters = readerChaptersOf(chapters);
 
     if (resume) {
-      try {
-        final saved = await ReaderHistory(
-          LibraryStore.instance,
-        ).bookResume(book.scopedBookId, readerChapters);
-        if (saved == null) return;
-        startIndex = saved.index;
-      } catch (_) {
-        // History can be unavailable. Leave the loaded directory usable.
-        return;
-      }
+      final savedIndex = await savedChapterIndex(book.scopedBookId, chapters);
+      if (savedIndex != null) startIndex = savedIndex;
     }
     final shelfItem = toShelfMediaItem(source, book);
     final safeIndex = readerChapters.isEmpty
         ? 0
         : startIndex.clamp(0, readerChapters.length - 1);
-    final service = LegadoBookService.instance;
+    final bookService = service ?? LegadoBookService.instance;
     final hasCommentRules =
         source.ruleComment != null &&
-        (source.ruleComment!.hasIdeas || source.ruleComment!.hasComments);
+        (source.ruleComment!.hasIdeas ||
+            source.ruleComment!.hasComments ||
+            source.ruleComment!.hasReplies);
     // Keep the last decoded chapter text per item so the paragraph-comment
     // loaders can align the source's paragraph keys without refetching.
     final rawByItem = <String, String>{};
@@ -166,7 +184,7 @@ class LegadoReaderBridge {
       if (cached != null && cached.trim().isNotEmpty) return cached;
       final target = byId[itemId];
       if (target == null) return '';
-      final loaded = await service.content(source, book, target);
+      final loaded = await bookService.content(source, book, target);
       rawByItem[itemId] = loaded.rawText;
       return loaded.rawText;
     }
@@ -188,7 +206,7 @@ class LegadoReaderBridge {
           if (target == null) {
             throw StateError('未找到章节链接：${ch.title}');
           }
-          final loaded = await service.content(source, book, target);
+          final loaded = await bookService.content(source, book, target);
           if (loaded.rawText.trim().isEmpty) {
             throw StateError('该章节正文为空（${ch.title}）');
           }
@@ -202,7 +220,12 @@ class LegadoReaderBridge {
                 try {
                   final raw = await rawTextFor(itemId);
                   if (raw.trim().isEmpty) return ChapterIdeas.empty;
-                  return await service.chapterIdeas(source, book, target, raw);
+                  return await bookService.chapterIdeas(
+                    source,
+                    book,
+                    target,
+                    raw,
+                  );
                 } catch (_) {
                   return ChapterIdeas.empty;
                 }
@@ -214,7 +237,7 @@ class LegadoReaderBridge {
                 if (target == null) return const BookCommentPage();
                 try {
                   final raw = await rawTextFor(itemId);
-                  return await service.paragraphComments(
+                  return await bookService.paragraphComments(
                     source,
                     book,
                     target,
@@ -224,6 +247,31 @@ class LegadoReaderBridge {
                   );
                 } catch (_) {
                   return const BookCommentPage();
+                }
+              }
+            : null,
+        replyResolver: hasCommentRules && source.ruleComment!.hasReplies
+            ? (
+                String itemId,
+                int paraIndex,
+                String commentId,
+                String? cursor,
+              ) async {
+                final target = byId[itemId];
+                if (target == null) return CommentReplyPage.empty;
+                try {
+                  final raw = await rawTextFor(itemId);
+                  return await bookService.paragraphReplies(
+                    source,
+                    book,
+                    target,
+                    raw,
+                    paraIndex,
+                    commentId,
+                    cursor,
+                  );
+                } catch (_) {
+                  return CommentReplyPage.empty;
                 }
               }
             : null,
@@ -242,6 +290,7 @@ class LegadoReaderBridge {
     BuildContext context,
     MediaItem item, {
     bool resume = false,
+    LegadoBookService? service,
   }) async {
     if (!isLegadoItem(item)) return false;
     await LegadoSourceStore.instance.init();
@@ -273,6 +322,7 @@ class LegadoReaderBridge {
           source: source,
           book: remembered,
           autoOpenReader: resume,
+          service: service,
         ),
       ),
     );

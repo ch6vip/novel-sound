@@ -1000,6 +1000,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
   bool _inShelf = false;
   bool _openingExport = false;
   String? _error;
+  int? _resumeIndex;
 
   @override
   void initState() {
@@ -1025,15 +1026,28 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
           source: widget.source,
           book: info,
           chapters: ch,
+          service: service,
           resume: true,
         );
-      } else {
-        await LegadoReaderBridge.rememberBook(widget.source, info);
+        if (!mounted) return;
+        setState(() {
+          _book = info;
+          _chapters = ch;
+          _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
+          _loading = false;
+        });
+        return;
       }
+      await LegadoReaderBridge.rememberBook(widget.source, info);
+      final resumeIndex = await LegadoReaderBridge.savedChapterIndex(
+        info.scopedBookId,
+        ch,
+      );
       if (!mounted) return;
       setState(() {
         _book = info;
         _chapters = ch;
+        _resumeIndex = resumeIndex;
         _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
         _loading = false;
       });
@@ -1142,12 +1156,18 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
       book: _book,
       chapters: _chapters,
       startIndex: index,
+      service: widget.service,
     );
-    if (mounted) {
-      setState(() {
-        _inShelf = LegadoReaderBridge.isInShelf(widget.source, _book);
-      });
-    }
+    if (!mounted) return;
+    final resumeIndex = await LegadoReaderBridge.savedChapterIndex(
+      _book.scopedBookId,
+      _chapters,
+    );
+    if (!mounted) return;
+    setState(() {
+      _inShelf = LegadoReaderBridge.isInShelf(widget.source, _book);
+      _resumeIndex = resumeIndex;
+    });
   }
 
   @override
@@ -1209,9 +1229,13 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                         children: [
                           if (_chapters.isNotEmpty)
                             FilledButton.icon(
-                              onPressed: () => _openChapter(0),
+                              onPressed: () => _openChapter(_resumeIndex ?? 0),
                               icon: const Icon(Icons.menu_book),
-                              label: const Text('开始阅读'),
+                              label: Text(
+                                _resumeIndex == null
+                                    ? '开始阅读'
+                                    : '继续阅读 · 第${_resumeIndex! + 1}章',
+                              ),
                             ),
                           OutlinedButton.icon(
                             onPressed: _toggleShelf,
@@ -1285,6 +1309,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                       final ch = _chapters[i];
                       return ListTile(
                         dense: true,
+                        selected: i == _resumeIndex,
                         title: Text(
                           ch.title,
                           maxLines: 1,

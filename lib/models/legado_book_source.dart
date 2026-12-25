@@ -650,23 +650,30 @@ class LegadoSourceCheckResult {
 ///   "likes":3,"time":"…"}],"total":12}`; `key` is the paragraph's md5 prefix.
 /// * [chapterComments] -> same shape as [comments] for chapter-end comments.
 /// * [reviews] -> same shape as [comments] for book reviews.
+/// * [replies] -> `{"replies":[{"id":"…","user":"…","text":"…",
+///   "likes":3,"time":"2026-01-01"}],"total":12,"hasMore":true,"next":2}`;
+///   `key` is the paragraph's md5 prefix and `commentId` is the parent comment
+///   whose replies are being paged.
 class LegadoCommentRule {
   const LegadoCommentRule({
     this.ideas = '',
     this.comments = '',
     this.chapterComments = '',
     this.reviews = '',
+    this.replies = '',
   });
 
   final String ideas;
   final String comments;
   final String chapterComments;
   final String reviews;
+  final String replies;
 
   bool get hasIdeas => ideas.trim().isNotEmpty;
   bool get hasComments =>
       comments.trim().isNotEmpty || chapterComments.trim().isNotEmpty;
   bool get hasReviews => reviews.trim().isNotEmpty;
+  bool get hasReplies => replies.trim().isNotEmpty;
 
   static String _s(dynamic v) => v == null ? '' : v.toString();
 
@@ -676,6 +683,7 @@ class LegadoCommentRule {
         comments: _s(j['comments']),
         chapterComments: _s(j['chapterComments']),
         reviews: _s(j['reviews']),
+        replies: _s(j['replies']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -683,5 +691,6 @@ class LegadoCommentRule {
     if (comments.isNotEmpty) 'comments': comments,
     if (chapterComments.isNotEmpty) 'chapterComments': chapterComments,
     if (reviews.isNotEmpty) 'reviews': reviews,
+    if (replies.isNotEmpty) 'replies': replies,
   };
 }

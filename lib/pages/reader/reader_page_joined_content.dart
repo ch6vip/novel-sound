@@ -450,7 +450,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
       marksRefresher: _refreshJoinedChapterMarks,
       onChapterComments: (index, chapter) => unawaited(
         _showIdeas(
-          focusParaIndex: chapter.ideas.paragraphs.last.paraIndex,
+          focusParaIndex: chapterEndIdeaTargetIndex(chapter.ideas),
           sourceChapter: _chapters[index],
           sourceIdeas: chapter.ideas,
         ),
