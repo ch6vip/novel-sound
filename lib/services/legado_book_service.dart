@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/book_comment.dart';
 import '../models/chapter_ideas.dart';
+import '../models/comment_image.dart';
 import '../models/comment_reply.dart';
 import '../models/legado_book_source.dart';
 import 'chapter_text_formatter.dart';
@@ -1119,6 +1120,10 @@ BookCommentPage _parseLegadoCommentPage(String raw) {
           userName:
               (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
                   .toString(),
+          userAvatar: parseCommentAvatarUrl(
+            item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
+          ),
+          userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
           diggCount: _legadoInt(
             item['likes'] ?? item['diggCount'] ?? item['like_count'],
           ),
@@ -1181,7 +1186,9 @@ CommentReplyPage _parseLegadoReplyPage(String raw) {
               (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
                   .toString(),
           userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
-          userAvatar: (item['avatar'] ?? item['userAvatar'] ?? '').toString(),
+          userAvatar: parseCommentAvatarUrl(
+            item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
+          ),
           diggCount: _legadoInt(
             item['likes'] ?? item['like_count'] ?? item['diggCount'],
           ),

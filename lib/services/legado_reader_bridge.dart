@@ -162,8 +162,16 @@ class LegadoReaderBridge {
     final readerChapters = readerChaptersOf(chapters);
 
     if (resume) {
-      final savedIndex = await savedChapterIndex(book.scopedBookId, chapters);
-      if (savedIndex != null) startIndex = savedIndex;
+      try {
+        final saved = await ReaderHistory(
+          LibraryStore.instance,
+        ).bookResume(book.scopedBookId, readerChapters);
+        if (saved == null) return;
+        startIndex = saved.index;
+      } catch (_) {
+        // History can be unavailable. Leave the loaded directory usable.
+        return;
+      }
     }
     final shelfItem = toShelfMediaItem(source, book);
     final safeIndex = readerChapters.isEmpty
