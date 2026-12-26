@@ -103,6 +103,10 @@ void main() {
   testWidgets('preview and restore show group and assignment counts', (
     tester,
   ) async {
+    // 让备份总数与实际新增数不同，避免完成提示误用预览数字。
+    await tester.runAsync(
+      () => groups.importGroups(names: ['想读'], assignments: {'book:1': '想读'}),
+    );
     mockChannel(tester, open: _groupedBackupBytes());
     await pumpPage(tester);
 
@@ -117,9 +121,13 @@ void main() {
       expect(
         find.descendant(of: cell, matching: find.text(count)),
         findsOneWidget,
+        reason: '$label 应显示 $count',
       );
     }
 
+    expectCount('收藏', '1');
+    expectCount('进度', '1');
+    expectCount('已看剧集', '0');
     expectCount('分组', '2');
     expectCount('归属', '3');
     expect(find.textContaining('只补充缺失的收藏、进度与分组'), findsOneWidget);
@@ -127,7 +135,9 @@ void main() {
 
     await tapAndWait(tester, find.text('确认恢复到本机'), find.textContaining('个分组（'));
 
-    expect(find.textContaining('2 个分组（3 条分类归属）'), findsOneWidget);
+    expect(find.textContaining('、1 个分组（2 条分类归属）'), findsOneWidget);
+    expect(groups.nameOf(groups.groupOfKey('book:2')), '想读');
+    expect(groups.nameOf(groups.groupOfKey('book:3')), '在读');
   });
 
   testWidgets('preview counts only new reading marks without writing them', (
