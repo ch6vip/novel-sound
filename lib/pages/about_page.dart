@@ -7,12 +7,15 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../services/android_update_check.dart';
 import '../services/app_build_info.dart';
-import '../services/desktop_platform.dart' show isWindowsDesktop;
+import '../services/desktop_platform.dart'
+    show isAndroidPlatform, isWindowsDesktop;
 import '../services/windows_portable_update.dart';
 import '../services/windows_update_check.dart';
+import '../widgets/settings/android_update_settings.dart';
+import '../widgets/external_url.dart';
 import '../widgets/windows_portable_update_dialog.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
@@ -27,7 +30,13 @@ import '../widgets/wenku/wenku_ui.dart';
 /// intro paragraph, then the version / updates / licences / source / feedback
 /// rows and the support card.
 class AboutPage extends StatelessWidget {
-  const AboutPage({super.key, this.windowsUpdate = const WindowsUpdateCheck()});
+  const AboutPage({
+    super.key,
+    this.windowsUpdate = const WindowsUpdateCheck(),
+    this.androidUpdate,
+  });
+
+  final AndroidUpdateCheck? androidUpdate;
 
   final WindowsUpdateCheck windowsUpdate;
 
@@ -85,6 +94,10 @@ class AboutPage extends StatelessWidget {
           const SizedBox(height: 14),
         ],
         _AboutInfoCard(windowsUpdate),
+        if (isAndroidPlatform) ...[
+          const SizedBox(height: 20),
+          AndroidUpdateSettings(check: androidUpdate),
+        ],
         const SizedBox(height: 20),
         const _SupportCard(),
         const SizedBox(height: 24),
@@ -217,6 +230,12 @@ class _AboutInfoCard extends StatelessWidget {
           size: mobile ? 16 : 15,
           color: classic ? palette.muted : scheme.onSurfaceVariant,
         );
+        final android = isAndroidPlatform;
+        var updateLabel = '前往 GitHub 发布页查看新版本';
+        if (isWindowsDesktop && windowsUpdate.supported) {
+          updateLabel =
+              '检查 Windows ${AppBuildInfo.channelLabelFor(windowsUpdate.channel)}更新';
+        }
         final rows = <Widget>[
           _InfoRow(
             icon: LucideIcons.badge_check,
@@ -237,19 +256,22 @@ class _AboutInfoCard extends StatelessWidget {
                 : copyIcon,
             onTap: () => AboutPage._copyVersion(context),
           ),
-          _InfoRow(
-            icon: LucideIcons.square_arrow_out_up_right,
-            title: '检查更新',
-            subtitle: isWindowsDesktop && windowsUpdate.supported
-                ? '检查 Windows ${AppBuildInfo.channelLabelFor(windowsUpdate.channel)}更新'
-                : '前往 GitHub 发布页查看新版本',
-            onTap: isWindowsDesktop
-                ? () => _checkWindowsUpdate(context, windowsUpdate)
-                : () => _launchExternalUrl(
-                    context,
-                    'https://github.com/ch6vip/novel-sound/releases',
-                  ),
-          ),
+          if (!android)
+            _InfoRow(
+              icon: LucideIcons.square_arrow_out_up_right,
+              title: '检查更新',
+              subtitle: updateLabel,
+              onTap: () async {
+                if (isWindowsDesktop) {
+                  await _checkWindowsUpdate(context, windowsUpdate);
+                  return;
+                }
+                await launchExternalUrl(
+                  context,
+                  'https://github.com/ch6vip/novel-sound/releases',
+                );
+              },
+            ),
           _InfoRow(
             icon: LucideIcons.scale,
             title: '开源许可',
@@ -267,7 +289,7 @@ class _AboutInfoCard extends StatelessWidget {
             icon: LucideIcons.code_xml,
             title: '源代码',
             subtitle: 'github.com/ch6vip/novel-sound',
-            onTap: () => _launchExternalUrl(
+            onTap: () => launchExternalUrl(
               context,
               'https://github.com/ch6vip/novel-sound',
             ),
@@ -276,7 +298,7 @@ class _AboutInfoCard extends StatelessWidget {
             icon: LucideIcons.message_square,
             title: '问题反馈',
             subtitle: '前往 GitHub Issues 提交',
-            onTap: () => _launchExternalUrl(
+            onTap: () => launchExternalUrl(
               context,
               'https://github.com/ch6vip/novel-sound/issues',
             ),
@@ -479,24 +501,7 @@ Future<void> _checkWindowsUpdate(
     builder: (_) => WindowsUpdateDialog(check: update, portable: portable),
   );
   if (openPage == true && context.mounted) {
-    await _launchExternalUrl(context, update.releasePage);
-  }
-}
-
-/// 用外部应用打开 [url]。Android 的包可见性可能让浏览器对 canLaunchUrl
-/// 不可见，但仍能处理 ACTION_VIEW，所以这里不做预检查，失败统一走可见提示。
-Future<void> _launchExternalUrl(BuildContext context, String url) async {
-  final uri = Uri.parse(url);
-  var launched = false;
-  try {
-    launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-  } catch (_) {
-    // Report launch failures through the same visible fallback.
-  }
-  if (!launched && context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('无法打开链接')));
+    await launchExternalUrl(context, update.releasePage);
   }
 }
 
@@ -545,7 +550,7 @@ class _SupportCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: () => _launchExternalUrl(context, _sponsorUrl),
+                onPressed: () => launchExternalUrl(context, _sponsorUrl),
                 icon: Icon(LucideIcons.heart, size: mobile ? 20 : 18),
                 label: const Text('前往爱发电'),
                 style: FilledButton.styleFrom(

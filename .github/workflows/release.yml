@@ -2,7 +2,7 @@ name: Release
 
 # Rolling preview release: every push to master refreshes the single
 # "preview" prerelease to that latest commit (docs-only pushes are ignored,
-# and a newer push cancels an older in-flight preview assembly). The job
+# and a newer push replaces the queued run). The job
 # waits for that commit's Android, Windows, and Linux builds; a platform
 # whose watched paths did not change reuses its latest green master build,
 # with per-platform commit provenance recorded in the release notes and
@@ -14,7 +14,8 @@ name: Release
 # failure is reported in the release notes and validation without blocking the
 # other platforms.
 #
-# Re-running is safe: the preview release is rebuilt from scratch.
+# For interrupted swaps use recover_only on master (no platform builds).
+# See scripts/publish_release.py for journal names and manual review steps.
 
 on:
   push:
@@ -26,6 +27,14 @@ on:
       - '.github/pr-assets/**'
   workflow_dispatch:
     inputs:
+      recover_only:
+        description: '仅恢复中断的预览发布（master，不构建或发布新版本）'
+        type: boolean
+        default: false
+      restore_missing_tag:
+        description: '仅恢复模式：确认允许根据唯一恢复记录重建缺失的 preview 标签'
+        type: boolean
+        default: false
       tag:
         description: '正式版的已有版本 tag（v<major>.<minor>.<patch>）；留空则手动刷预览版'
         required: false
@@ -33,16 +42,54 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
-concurrency:
-  group: release-${{ inputs.tag || 'preview' }}
-  cancel-in-progress: ${{ inputs.tag == '' }}
-
 jobs:
+  reject-invalid-dispatch:
+    if: >-
+      github.event_name == 'workflow_dispatch' && (github.ref != 'refs/heads/master' ||
+      (inputs.recover_only && inputs.tag != '') || (inputs.restore_missing_tag && !inputs.recover_only))
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '::error::Dispatch from master. Recovery requires a blank tag. restore_missing_tag requires recover_only.'
+          exit 1
+
+  recover-preview:
+    permissions:
+      contents: write
+    if: github.event_name == 'workflow_dispatch' && inputs.recover_only && github.ref == 'refs/heads/master' && inputs.tag == ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-assets-preview
+      queue: max
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Reconcile interrupted preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESTORE_MISSING_TAG: ${{ inputs.restore_missing_tag }}
+        run: python3 scripts/publish_release.py recover-only
+
+  contracts:
+    if: github.event_name == 'push' || (!inputs.recover_only && !inputs.restore_missing_tag && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s test -p '*release*_test.py'
+
   runs:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # Supersede build waits, never an in-progress release swap or rollback.
+    concurrency:
+      group: release-resolve-${{ inputs.tag || 'preview' }}
+      cancel-in-progress: ${{ inputs.tag == '' }}
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.recover_only && !inputs.restore_missing_tag)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -70,12 +117,12 @@ jobs:
             [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
               || { echo '::error::A v<major>.<minor>.<patch> tag is required'; exit 1; }
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$INPUT_TAG" --silent
-            SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$INPUT_TAG" --jq '.sha')
+            SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$INPUT_TAG" --jq '.sha')
             resolve_run() {
               gh run list --workflow "$1" --commit "$SHA" --event push \
                 --branch "$INPUT_TAG" --limit 30 \
                 --json databaseId,headSha,status,conclusion \
-                --jq "[.[] | select(.headSha == \"$SHA\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty"
+                --jq "[.[] | select(.headSha == \"$SHA\")][0] | select(.status == \"completed\" and .conclusion == \"success\") | .databaseId // empty"
             }
             android_id=$(resolve_run android-apk.yml)
             windows_id=$(resolve_run windows.yml)
@@ -171,6 +218,7 @@ jobs:
                   'pubspec.lock',
                   'analysis_options.yaml',
                   'test/**',
+                  'integration_test/**',
                   'scripts/run_rust_host_tests.sh',
                   'scripts/run_rust_host_tests.ps1',
                   'scripts/check_native_alignment.cjs',
@@ -181,6 +229,7 @@ jobs:
                   'scripts/generate_app_icons.py',
                   'scripts/make_test_media.py',
                   'scripts/verify_android_apk.py',
+                  'scripts/android_update_metadata.py',
                   'scripts/verify_audio_cenc.cjs',
                   '.github/workflows/android-apk.yml',
                   '!lib/**/*.md',
@@ -238,8 +287,7 @@ jobs:
           }
           # Fetch all statuses (not just success) so a failure, cancellation,
           # or in-progress run on a newer commit blocks falling back past it.
-          latest_runs = {}
-          for key, workflow in workflows.items():
+          def fetch_runs(workflow):
               data = gh_api(
                   f'repos/{repo}/actions/workflows/{workflow}/runs'
                   '?branch=master&event=push&per_page=100'
@@ -254,7 +302,9 @@ jobs:
                           prev['id'],
                       ):
                           by_sha[sha] = run
-              latest_runs[key] = by_sha
+              return by_sha
+
+          latest_runs = {key: fetch_runs(workflow) for key, workflow in workflows.items()}
 
           # Build the linear first-parent master commit chain so interior
           # feature-branch commits from merge PRs are never misread as master tips.
@@ -290,21 +340,25 @@ jobs:
               cmp_data = compare_cache[pair]
               if not cmp_data or cmp_data.get('status') not in ('ahead', 'identical'):
                   return True
-              files = cmp_data.get('files') or []
-              # GitHub compare API caps files at 300; fail safe if truncated.
-              if len(files) >= 300:
+              files = cmp_data.get('files')
+              # No reuse on missing or truncated data. A rename also removes
+              # the old path, even when its destination is outside the build.
+              if not isinstance(files, list) or len(files) >= 300:
                   return True
-              rules = platform_path_regexes[plat]
               for entry in files:
-                  filename = entry.get('filename', '')
-                  matched = False
-                  for negated, rx in rules:
-                      if rx.match(filename):
-                          matched = not negated
-                  if matched:
-                      return True
+                  paths = [entry.get('filename')]
+                  if entry.get('status') == 'renamed' or 'previous_filename' in entry:
+                      paths.append(entry.get('previous_filename'))
+                  for filename in paths:
+                      if not isinstance(filename, str) or not filename:
+                          return True
+                      matched = False
+                      for negated, rx in platform_path_regexes[plat]:
+                          if rx.match(filename):
+                              matched = not negated
+                      if matched:
+                          return True
               return False
-
 
           # On push, preview always targets the pushed (latest) commit: wait
           # for its platform builds to finish instead of falling back to an
@@ -317,23 +371,15 @@ jobs:
               while True:
                   pending = []
                   for plat in ('android', 'windows', 'linux'):
-                      run = latest_runs[plat].get(latest_master_sha)
-                      if run is None:
-                          # No run at the tip (paths unchanged there): the
-                          # nearest earlier run is the one we will reuse, so
-                          # wait for it if it is still building.
-                          for sha_j in chain:
-                              if sha_j in latest_runs[plat]:
-                                  run = latest_runs[plat][sha_j]
-                                  break
-                      if run is not None:
-                          if run.get('status') != 'completed':
-                              pending.append(plat)
-                      elif time.time() < appear_deadline and platform_paths_changed(
-                          plat, chain[1] if len(chain) > 1 else latest_master_sha,
-                          latest_master_sha,
-                      ):
-                          pending.append(plat + '(awaiting run)')
+                      prior = next((sha for sha in chain if sha in latest_runs[plat]), None)
+                      # GitHub may list the previous success before registering the
+                      # new run. Only consider it if the entire gap is reusable.
+                      if prior is None or (prior != latest_master_sha and
+                              platform_paths_changed(plat, prior, latest_master_sha)):
+                          if time.time() < appear_deadline:
+                              pending.append(plat + '(awaiting run)')
+                      elif latest_runs[plat][prior].get('status') != 'completed':
+                          pending.append(plat)
                   if not pending:
                       break
                   if time.time() > deadline:
@@ -341,21 +387,7 @@ jobs:
                       raise SystemExit(1)
                   print(f'Waiting for {latest_master_sha[:7]} builds: {pending}')
                   time.sleep(30)
-                  for key, workflow in workflows.items():
-                      data = gh_api(
-                          f'repos/{repo}/actions/workflows/{workflow}/runs'
-                          '?branch=master&event=push&per_page=100'
-                      )
-                      by_sha = {}
-                      for run in data.get('workflow_runs', []):
-                          if run.get('head_branch') == 'master' and run.get('event') == 'push':
-                              sha = run['head_sha']
-                              prev = by_sha.get(sha)
-                              if prev is None or (run.get('created_at', ''), run['id']) > (
-                                  prev.get('created_at', ''), prev['id'],
-                              ):
-                                  by_sha[sha] = run
-                      latest_runs[key] = by_sha
+                  latest_runs = {key: fetch_runs(workflow) for key, workflow in workflows.items()}
 
           required = ('android', 'windows', 'linux')
           selected = None
@@ -426,26 +458,6 @@ jobs:
               raise SystemExit(0)
 
 
-          if event_name == 'push':
-              existing_release = gh_api(
-                  f'repos/{repo}/releases/tags/preview', allow_not_found=True
-              )
-              existing_commit = (
-                  gh_api(f'repos/{repo}/commits/refs/tags/preview', allow_not_found=True)
-                  if existing_release is not None
-                  else None
-              )
-              current_preview_sha = (
-                  existing_commit.get('sha') if existing_commit is not None else None
-              )
-              if current_preview_sha == selected['sha']:
-                  print(
-                      f"Preview release already points to latest master commit {selected['sha']}; skipping."
-                  )
-                  with open(output_path, 'a', encoding='utf-8') as out:
-                      out.write('ready=false\n')
-                  raise SystemExit(0)
-
           print(
               f"Selected master commit {selected['sha']} "
               f"(android={selected['android_id']}@{selected['android_sha'][:7]} "
@@ -476,15 +488,21 @@ jobs:
       build_channel: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && 'release' || 'preview' }}
 
   release:
-    needs: [runs, ios]
-    # Serialize preview recreation with the short post-review ZIP upload.
-    concurrency: release-assets-${{ inputs.tag || 'preview' }}
+    permissions:
+      contents: write
+      actions: read
+    needs: [runs, ios, contracts]
+    # An older iOS fallback can finish after a newer build. Keep all writers
+    # queued and let prepare compare against the public tag under the lock.
+    concurrency:
+      group: release-assets-${{ inputs.tag || 'preview' }}
+      queue: max
     outputs:
       new_windows_sha256: ${{ steps.preview.outputs.new_windows_sha256 }}
       base_version: ${{ steps.assemble.outputs.base_version }}
     # A failed or skipped (reused) optional iOS job must not skip assembly of
     # the three required platforms, for either preview or formal releases.
-    if: always() && !cancelled() && needs.runs.result == 'success' && needs.runs.outputs.ready == 'true'
+    if: always() && !cancelled() && needs.contracts.result == 'success' && needs.runs.result == 'success' && needs.runs.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -492,6 +510,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       SHA: ${{ needs.runs.outputs.sha }}
       ANDROID_SHA: ${{ needs.runs.outputs.android_sha }}
+      ANDROID_RUN: ${{ needs.runs.outputs.android_id }}
       WINDOWS_SHA: ${{ needs.runs.outputs.windows_sha }}
       LINUX_SHA: ${{ needs.runs.outputs.linux_sha }}
       IOS_REUSED_ID: ${{ needs.runs.outputs.ios_id }}
@@ -500,15 +519,21 @@ jobs:
       # preview build installs over the formal one and vice versa.
       EXPECTED_CERT: e8471cd8a935fd71fd8197355b5558d245449d5bc8294f60f88616f60451c550
     steps:
-      - name: Check out the commit
+      - name: Check out the publishing tools from the workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SHA }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Download build artifacts
         run: |
           set -euo pipefail
+          # Only read version data from the selected build. Never execute a
+          # historical tag's tests or publisher with the release write token.
+          git show "$SHA:pubspec.yaml" > release-pubspec.yaml
+          version=$(awk '/^version:/ {print $2}' release-pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || exit 1
+          echo "PUBSPEC_VERSION=$version" >> "$GITHUB_ENV"
           rm -rf artifacts
           mkdir -p artifacts/android artifacts/windows artifacts/linux
           gh run download "${{ needs.runs.outputs.android_id }}" --dir artifacts/android
@@ -523,9 +548,9 @@ jobs:
           set -euo pipefail
           ios_run_id="${IOS_REUSED_ID:-$GITHUB_RUN_ID}"
           gh run download "$ios_run_id" --name novel-sound-ios-unsigned --dir artifacts/ios/package
-          pubspec_version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          pubspec_version=$PUBSPEC_VERSION
           ipa="fqapp-$pubspec_version-ios-unsigned.ipa"
-          (cd artifacts/ios/package && sha256sum --check "$ipa.sha256")
+          (cd artifacts/ios/package && sha256sum -- "$ipa" | diff - "$ipa.sha256")
           test -s "artifacts/ios/package/$ipa"
           python3 - "artifacts/ios/package/$ipa" "$pubspec_version" <<'PY'
           import plistlib
@@ -554,7 +579,7 @@ jobs:
           IOS_ASSETS_OUTCOME: ${{ steps.ios_assets.outcome }}
         run: |
           set -euo pipefail
-          pubspec_version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          pubspec_version=$PUBSPEC_VERSION
           base_version="${pubspec_version%%+*}"
           release_kind='正式版'
           if [ "$RELEASE_TAG" = preview ]; then
@@ -604,7 +629,7 @@ jobs:
           IOS_AVAILABLE: ${{ steps.ios_status.outputs.available }}
         run: |
           set -euo pipefail
-          pubspec_version=$(grep -E '^version:' pubspec.yaml | awk '{print $2}')
+          pubspec_version=$PUBSPEC_VERSION
           base_version="${pubspec_version%%+*}"
           if [ "$RELEASE_TAG" != preview ] && [ "$RELEASE_TAG" != "v$base_version" ]; then
             echo "::error::Tag $RELEASE_TAG does not match pubspec $pubspec_version"
@@ -647,14 +672,15 @@ jobs:
               || { echo "::error::$abi APK is not signed with the formal certificate"; exit 1; }
             grep -q "versionName='$base_version'" "${badging_logs[0]}" \
               || { echo "::error::$abi APK versionName does not match pubspec $pubspec_version"; exit 1; }
-            python3 - "$abi" "${abi_apks[0]}" "${sha_files[0]}" "${report_files[0]}" <<'PY'
+          python3 - "$abi" "${abi_apks[0]}" "${sha_files[0]}" "${report_files[0]}" "$base_version" <<'PY'
           import hashlib
           import json
+          import os
           import pathlib
           import sys
           import zipfile
 
-          abi, apk_path, sha_path, report_path = sys.argv[1:5]
+          abi, apk_path, sha_path, report_path, base_version = sys.argv[1:6]
           apk = pathlib.Path(apk_path)
           actual_size = apk.stat().st_size
           if actual_size <= 0:
@@ -674,6 +700,15 @@ jobs:
               )
 
           report = json.loads(pathlib.Path(report_path).read_text(encoding='utf-8'))
+          if (os.environ['GITHUB_REPOSITORY'] == 'ch6vip/novel-sound'
+                  and report.get('checks', {}).get('android_updates') != 'enabled'):
+              raise SystemExit(f'Android update capabilities not verified for {abi}')
+          app = report.get('application') or {}
+          code = app.get('version_code')
+          if (app.get('package_name') != 'com.fqapp.fqapp' or type(code) is not int
+                  or not 0 < code <= 2100000000 or app.get('version_name') != base_version):
+              raise SystemExit(f'Invalid Android update metadata for {abi}')
+          pathlib.Path(f'android-code-{abi}').write_text(str(app['version_code']), encoding='ascii')
           if report.get('status') != 'passed':
               raise SystemExit(f'::error::Android {abi} verification report status is not passed: {report.get("status")!r}')
           apk_meta = report.get('apk') or {}
@@ -779,7 +814,16 @@ jobs:
             || { echo '::error::Linux SHA256SUMS is missing or empty'; exit 1; }
           grep -Fxq "source_commit=$LINUX_SHA" "$linux_dir/build-manifest.txt" \
             || { echo "::error::Linux build manifest does not match selected Linux commit $LINUX_SHA"; exit 1; }
-          (cd "$linux_dir" && sha256sum --check SHA256SUMS)
+          # Recompute the exact upstream inventory. --check alone accepts a
+          # manifest omitting the package we are about to publish.
+          [ "$(dirname "$linux_package")" = "$linux_dir" ] \
+            || { echo '::error::Linux package and checksums must share a directory'; exit 1; }
+          (
+            cd "$linux_dir" || exit 1
+            export LC_ALL=C
+            sha256sum -- fqapp-source.tar.zst fqapp-bundle.tar.zst "${linux_package##*/}" build-manifest.txt \
+              | sort | diff - <(sort SHA256SUMS)
+          ) || { echo '::error::Linux SHA256SUMS incomplete or incorrect'; exit 1; }
           python3 - "$linux_package" "$linux_bundle" <<'PY'
           import pathlib
           import shutil
@@ -892,6 +936,10 @@ jobs:
             cat out/SHA256SUMS
             echo '```'
           } > out/VALIDATION.md
+          # Keep the Android build identity independent of the rolling preview title.
+          python3 scripts/android_update_metadata.py "$base_version" "$RELEASE_TAG" \
+            "$ANDROID_SHA" '${{ needs.runs.outputs.android_id }}' > android-update.txt
+          cat android-update.txt >> out/VALIDATION.md
 
           # Final completeness check shared by both preview and formal releases.
           python3 - "$base_version" <<'PY'
@@ -976,7 +1024,9 @@ jobs:
                   raise SystemExit('::error::ios-release-note.md must record the missing-IPA reason when iOS is unavailable')
 
           pathlib.Path('expected-release-assets.json').write_text(
-              json.dumps(actual, sort_keys=True),
+              json.dumps({name: {'size': size, 'sha256': checksums.get(name) or
+                          hashlib.sha256((out_dir / name).read_bytes()).hexdigest()}
+                          for name, size in actual.items()}, sort_keys=True),
               encoding='utf-8',
           )
           print(
@@ -1035,24 +1085,24 @@ jobs:
             echo "### 自上个正式版以来的变更"
             echo
           } > notes.md
-          prev_tag=$(git tag -l 'v*' | sort -V | tail -1 || true)
-          if [ -n "$prev_tag" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-              -f tag_name="$RELEASE_TAG" -f target_commitish="$SHA" \
-              -f previous_tag_name="$prev_tag" \
-              --jq '.body' >> notes.md 2>/dev/null \
-              || git log --oneline "$prev_tag..$SHA" | sed 's/^/- /' >> notes.md
+          cat android-update.txt >> notes.md
+          # GitHub ignores target_commitish when the requested tag exists.
+          # Generate against this build without moving the live preview tag.
+          prev_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          if [[ "$prev_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && git rev-parse --verify -q "refs/tags/$prev_tag" >/dev/null; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="preview-$SHA" -f target_commitish="$SHA" \
+                -f previous_tag_name="$prev_tag" --jq '.body' > generated-notes.md; then
+              sed "s/\.\.\.preview-$SHA/...$SHA/g" generated-notes.md >> notes.md
+            else
+              git log --oneline "refs/tags/$prev_tag..$SHA" | sed 's/^/- /' >> notes.md
+            fi
           else
             git log --oneline -20 "$SHA" | sed 's/^/- /' >> notes.md
           fi
 
-          # Keep the release available while moving its tag. The pushes
-          # below use GITHUB_TOKEN, which does not
-          # retrigger workflows, and "preview" does not match the v* build
-          # triggers either — no release loop.
-          # Uploads are not atomic: failure can leave mixed or missing assets.
-          # Re-run release.yml with an empty tag to repair via --clobber;
-          # keep the old title/notes until every asset has been verified.
+          # Stage a private draft before touching the current preview or its
+          # optional Windows assets. Only the verified draft is published.
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -1065,18 +1115,20 @@ jobs:
           actual = {p.name: p.stat().st_size for p in files if p.is_file()}
           count = 7 + (available == "true")
           if (len(files) != len(actual) or len(actual) != count
-                  or actual != expected
+                  or actual != {name: item["size"] for name, item in expected.items()}
                   or sum(name.endswith(".ipa") for name in actual) != (available == "true")):
               raise SystemExit(f"Expected {count} assets (iOS={available}), got {sorted(actual)}")
           print(f"Local inventory: {count} assets (iOS={available})", flush=True)
           PY
-          git tag -f "$RELEASE_TAG" "$SHA"
-          git push -f origin "refs/tags/$RELEASE_TAG"
-          # Recreate the release each refresh so its published date is the
-          # refresh time, not the first creation time. The tag is kept.
-          # Optional assets stay outside out/ and the required inventory.
+          export RELEASE_TITLE="最新预览版（$base_version @ $short_sha）"
+          export BASE_VERSION="$base_version"
+          rm -f previous-id.txt preview-state.json
+          python3 scripts/publish_release.py prepare
+          if [ ! -f preview-state.json ]; then exit 0; fi
+          python3 scripts/publish_release.py stage
           reuse=""
-          if gh release view "$RELEASE_TAG" --json id >/dev/null 2>&1; then
+          if [ -f previous-id.txt ]; then
+            export PREVIOUS_RELEASE_ID="$(cat previous-id.txt)"
             if [ "$GITHUB_REPOSITORY" = ch6vip/novel-sound ]; then
               if ! reuse=$(mktemp -d) || ! timeout 120s pwsh -NoProfile -File windows/portable/preview_reuse.ps1 \
                   save "$base_version" "$reuse"; then
@@ -1084,41 +1136,9 @@ jobs:
                 reuse=""
               fi
             fi
-            gh release delete "$RELEASE_TAG" --yes
           fi
-          gh release create "$RELEASE_TAG" out/* \
-            --title "最新预览版（$base_version @ $short_sha）" \
-            --notes-file notes.md \
-            --prerelease
-          python3 - <<'PY'
-          import json, os, subprocess
-          from pathlib import Path
-
-          tag = os.environ["RELEASE_TAG"]
-          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
-
-          def assets():
-              return json.loads(subprocess.check_output(
-                  ["gh", "release", "view", tag, "--json", "assets"], text=True))["assets"]
-
-          for asset in assets():
-              if asset["name"] not in expected:
-                  print(f"Deleting stale asset: {asset['name']} ({asset['size']} bytes)", flush=True)
-                  subprocess.run(["gh", "release", "delete-asset", tag,
-                                  asset["name"], "--yes"], check=True)
-          current = assets()
-          actual = {asset["name"]: asset["size"] for asset in current}
-          if (len(current) != len(expected) or actual != expected
-                  or any(asset["state"] != "uploaded" for asset in current)):
-              raise SystemExit(f"Asset inventory mismatch: expected={expected}, actual={actual}")
-          for name, size in sorted(actual.items()):
-              print(f"Verified asset: {name} ({size} bytes)")
-          print(f"Release inventory matches out/: {len(actual)} assets", flush=True)
-          PY
-          gh release edit "$RELEASE_TAG" --target "$SHA" \
-            --title "最新预览版（$base_version @ $short_sha）" \
-            --notes-file notes.md \
-            --prerelease
+          python3 scripts/publish_release.py publish
+          export REPLACEMENT_ID="$(cut -d/ -f2 verified-draft.txt)"
           echo "Preview refreshed at $SHA."
           if [ -n "$reuse" ] && [ -f "$reuse/verified.json" ]; then
             timeout 120s pwsh -NoProfile -File windows/portable/preview_reuse.ps1 \
@@ -1127,6 +1147,7 @@ jobs:
           elif [ -n "$reuse" ] && [ -f "$reuse/new-windows.sha256" ]; then
             echo "new_windows_sha256=$(cat "$reuse/new-windows.sha256")" >> "$GITHUB_OUTPUT"
           fi
+          python3 scripts/publish_release.py finish
 
       - name: Publish the manually selected formal release
         if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
@@ -1146,30 +1167,15 @@ jobs:
           actual = {p.name: p.stat().st_size for p in files if p.is_file()}
           count = 7 + (available == "true")
           if (len(files) != len(actual) or len(actual) != count
-                  or actual != expected
+                  or actual != {name: item["size"] for name, item in expected.items()}
                   or sum(name.endswith(".ipa") for name in actual) != (available == "true")):
               raise SystemExit(f"Expected {count} formal release assets (iOS={available}), got {sorted(actual)}")
           print(f"Formal release local inventory verified: {count} assets (iOS={available})", flush=True)
           PY
-          gh release create "$RELEASE_TAG" out/* \
-            --verify-tag --title "$RELEASE_TAG" \
-            --generate-notes --notes-file out/VALIDATION.md
-          python3 - <<'PY'
-          import json, os, subprocess
-          from pathlib import Path
-
-          tag = os.environ["RELEASE_TAG"]
-          expected = json.loads(Path("expected-release-assets.json").read_text(encoding="utf-8"))
-          current = json.loads(subprocess.check_output(
-              ["gh", "release", "view", tag, "--json", "assets"], text=True))["assets"]
-          actual = {asset["name"]: asset["size"] for asset in current}
-          if (len(current) != len(expected) or actual != expected
-                  or any(asset["state"] != "uploaded" for asset in current)):
-              raise SystemExit(f"Formal release asset inventory mismatch: expected={expected}, actual={actual}")
-          for name, size in sorted(actual.items()):
-              print(f"Verified formal release asset: {name} ({size} bytes)")
-          print(f"Formal release inventory matches out/: {len(actual)} assets", flush=True)
-          PY
+          export BASE_VERSION="${{ steps.assemble.outputs.base_version }}"
+          export RELEASE_TITLE="$RELEASE_TAG"
+          python3 scripts/publish_release.py stage
+          python3 scripts/publish_release.py publish
 
   request-preview-pack:
     needs: [runs, release]
@@ -1191,7 +1197,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: windows/portable/preview_pack.ps1
           sparse-checkout-cone-mode: false
-      - name: Request manual review of the new Windows preview build
+      - name: Request automatic packaging of the new Windows preview build
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
