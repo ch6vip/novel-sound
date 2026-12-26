@@ -569,26 +569,27 @@ void main() {
 
     for (final (layout, mode, cardType, phone, wide, short) in [
       (BookshelfLayout.grid, 'grid', BookshelfGridCard, 3, 8, 7),
-      (BookshelfLayout.doubleColumn, 'double', BookshelfDoubleCard, 2, 5, 6),
+      (BookshelfLayout.doubleColumn, 'double', BookshelfDoubleCard, 2, 5, 3),
     ]) {
       testWidgets('经典历史 $mode 跟随窗口重排，书名和进度避开底栏', (tester) async {
         tester.view
           ..devicePixelRatio = 1
           ..physicalSize = const Size(400, 900)
-          ..viewPadding = const FakeViewPadding(bottom: 24)
-          ..padding = const FakeViewPadding(bottom: 24);
+          ..viewPadding = const FakeViewPadding(top: 24, bottom: 24)
+          ..padding = const FakeViewPadding(top: 24, bottom: 24);
         addTearDown(tester.view.reset);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
         await tester.runAsync(() async {
           await ClassicShelfLayout.instance.setLayout(layout);
-          for (var i = 0; i < 17; i++) {
+          for (var i = 0; i < 100; i++) {
             await LibraryStore.instance.addHistory({
               'id': 'history-$i',
               'title': '历史条目$i',
               'kind': 'book',
               'episode': i,
-              'chapterCount': 20,
+              'chapterCount': 120,
+              'time': 1750000000000 - i,
             });
           }
         });
@@ -626,10 +627,38 @@ void main() {
         double tabGap() =>
             tester.getTopLeft(history).dx - tester.getTopRight(shelf).dx;
         final phoneGap = tabGap();
+        final position = Scrollable.of(tester.element(cards.first)).position;
+        final phoneDelegate =
+            tester.widget<GridView>(grid).gridDelegate
+                as SliverGridDelegateWithFixedCrossAxisCount;
+        final stride =
+            phoneDelegate.mainAxisExtent! + phoneDelegate.mainAxisSpacing;
+        position.jumpTo(stride * 8);
+        await pumpReaderAndSettle(tester);
+        // A row change can move the anchored book away from the left edge.
+        final book = find.ancestor(
+          of: find.text('历史条目${phone * 8}'),
+          matching: find.byType(cardType),
+        );
+        for (final size in [const Size(1080, 608), const Size(400, 900)]) {
+          tester.view.physicalSize = size;
+          await pumpReaderAndSettle(tester);
+          expect(
+            tester.getTopLeft(book).dy,
+            closeTo(tester.getTopLeft(grid).dy + ShelfTokens.spaceXS, .5),
+          );
+        }
+        position.jumpTo(0);
+        await pumpReaderAndSettle(tester);
+
         for (final (size, count, scale) in [
           (const Size(1080, 608), wide, 1.0),
           (const Size(1080, 608), wide, 2.0),
           (const Size(800, 390), short, 1.0),
+          (const Size(800, 390), layout == BookshelfLayout.grid ? 7 : 2, 2.0),
+          (const Size(390, 480), phone, 1.0),
+          (const Size(390, 479), phone, 1.0),
+          (const Size(400, 479), phone, 1.0),
           (const Size(400, 900), phone, 1.0),
         ]) {
           tester.view.physicalSize = size;
@@ -661,11 +690,16 @@ void main() {
               lessThanOrEqualTo(tester.getBottomLeft(cards.first).dy),
             );
           }
+          if (layout == BookshelfLayout.doubleColumn) {
+            expect(
+              tester.widget<BookshelfDoubleCard>(cards.first).horizontal,
+              size.width == 800,
+            );
+          }
           expect(ClassicShelfLayout.instance.value, layout);
           expect(tester.takeException(), isNull);
         }
 
-        final position = Scrollable.of(tester.element(cards.first)).position;
         position.jumpTo(position.maxScrollExtent);
         await pumpReaderAndSettle(tester);
         expect(
@@ -950,6 +984,10 @@ void main() {
         await pumpReaderAndSettle(tester);
         expect(find.text('已选择 1 本'), findsOneWidget);
         expect(tester.widget<BookshelfGridCard>(second).selected, isFalse);
+        final editingGrid = tester.widget<GridView>(
+          find.ancestor(of: first, matching: find.byType(GridView)).first,
+        );
+        expect((editingGrid.padding! as EdgeInsets).bottom, 16);
         expect(
           find.byKey(const Key('shelf-move-category-action')),
           findsOneWidget,
