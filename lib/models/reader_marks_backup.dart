@@ -1,6 +1,12 @@
 import '../services/reader_bookmark_store.dart';
 import '../services/reader_underline_store.dart';
 
+typedef LocalChapterFingerprint = ({
+  String title,
+  String volumeName,
+  String textSha256,
+});
+
 /// Identifying summary of a locally imported book carried alongside its
 /// bookmarks and underlines so another device can recognize and rebind them.
 class LocalBookMarksInfo {
@@ -10,6 +16,7 @@ class LocalBookMarksInfo {
     this.author = '',
     this.format = '',
     this.chapterCount = 0,
+    this.chapterFingerprints,
   });
 
   final String sourceBookId;
@@ -18,13 +25,49 @@ class LocalBookMarksInfo {
   final String format;
   final int chapterCount;
 
+  /// Only legacy backups omit this field. Missing entries in a newer backup
+  /// are unverifiable and must never fall back to a chapter number.
+  final Map<String, LocalChapterFingerprint>? chapterFingerprints;
+
+  static Map<String, LocalChapterFingerprint>? mergeFingerprints(
+    LocalBookMarksInfo? first,
+    LocalBookMarksInfo? other, {
+    required Set<String> chapterIds,
+    required Set<String> otherIds,
+  }) {
+    final current = first?.chapterFingerprints;
+    final older = other?.chapterFingerprints;
+    if (current == null && older == null) return null;
+    // If both backups hold marks from a chapter, both must verify its text.
+    // This also keeps unresolved conflicts unresolved across repeated merges.
+    final merged = <String, LocalChapterFingerprint>{
+      for (final id in chapterIds) id: ?current?[id],
+      for (final id in otherIds) id: ?older?[id],
+    };
+    for (final id in chapterIds.intersection(otherIds)) {
+      if (current?[id] != older?[id]) merged.remove(id);
+    }
+    return merged;
+  }
+
   Map<String, Object> toJson() => {
     'sourceBookId': sourceBookId,
     'title': title,
     if (author.isNotEmpty) 'author': author,
     if (format.isNotEmpty) 'format': format,
     if (chapterCount > 0) 'chapterCount': chapterCount,
+    if (chapterFingerprints case final fingerprints?)
+      'chapterFingerprints': {
+        for (final entry in fingerprints.entries)
+          entry.key: {
+            'title': entry.value.title,
+            'volumeName': entry.value.volumeName,
+            'textSha256': entry.value.textSha256,
+          },
+      },
   };
+
+  static final _hash = RegExp(r'^[a-f0-9]{64}$');
 
   static LocalBookMarksInfo? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -42,12 +85,38 @@ class LocalBookMarksInfo {
         chapterCount < 0) {
       return null;
     }
+    Map<String, LocalChapterFingerprint>? fingerprints;
+    if (raw.containsKey('chapterFingerprints')) {
+      final entries = raw['chapterFingerprints'];
+      if (entries is! Map || entries.length > 30000) return null;
+      fingerprints = {};
+      for (final entry in entries.entries) {
+        final id = entry.key;
+        final value = entry.value;
+        if (id is! String || id.isEmpty || value is! Map) return null;
+        final chapterTitle = value['title'];
+        final volume = value['volumeName'];
+        final sha = value['textSha256'];
+        if (chapterTitle is! String ||
+            volume is! String ||
+            sha is! String ||
+            !_hash.hasMatch(sha)) {
+          return null;
+        }
+        fingerprints[id] = (
+          title: chapterTitle,
+          volumeName: volume,
+          textSha256: sha,
+        );
+      }
+    }
     return LocalBookMarksInfo(
       sourceBookId: sourceBookId,
       title: title,
       author: author,
       format: format,
       chapterCount: chapterCount,
+      chapterFingerprints: fingerprints,
     );
   }
 }
@@ -76,6 +145,33 @@ class ReaderMarksBackup {
       bookmarks.any((item) => item.bookId.startsWith('local_')) ||
       paragraphs.any((item) => item.bookId.startsWith('local_')) ||
       selections.any((item) => item.bookId.startsWith('local_'));
+
+  static Map<String, Set<String>> localChapterIds(
+    Iterable<ReaderBookmark> bookmarks,
+    Iterable<ReaderUnderline> paragraphs,
+    Iterable<ReaderRangeUnderline> selections,
+  ) {
+    final result = <String, Set<String>>{};
+    void collect(String bookId, String chapterId) {
+      if (bookId.startsWith('local_')) {
+        (result[bookId] ??= {}).add(chapterId);
+      }
+    }
+
+    for (final item in bookmarks) {
+      collect(item.bookId, item.chapterId);
+    }
+    for (final item in paragraphs) {
+      collect(item.bookId, item.chapterId);
+    }
+    for (final item in selections) {
+      collect(item.bookId, item.chapterId);
+    }
+    return result;
+  }
+
+  Map<String, Set<String>> get markedLocalChapters =>
+      localChapterIds(bookmarks, paragraphs, selections);
 
   Map<String, Object> toJson() => {
     'bookmarks': bookmarks.map((item) => item.toMap()).toList(),

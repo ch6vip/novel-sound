@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
+import 'reader_mark_moves.dart';
+
 /// One locally saved 划线: a paragraph the reader marked, kept on the device.
 @immutable
 class ReaderUnderline {
@@ -243,6 +245,18 @@ class ReaderUnderlineStore {
   Future<Box<dynamic>>? _opening;
   Future<void> _writes = Future<void>.value();
 
+  /// Finish callbacks before a widget test closes Hive and drops its zone.
+  @visibleForTesting
+  Future<void> drainWritesForTesting() async {
+    Future<void> pending;
+    do {
+      pending = _writes;
+      await pending;
+    } while (!identical(pending, _writes));
+    _writes = Future<void>.value();
+    _opening = null;
+  }
+
   static String keyFor({
     required String bookId,
     required String chapterId,
@@ -308,6 +322,16 @@ class ReaderUnderlineStore {
     _writes = operation.then<void>((_) {}, onError: (Object _) {});
     return operation;
   }
+
+  Future<void> moveMarks(ReaderMarkMoves moves, {bool undo = false}) =>
+      _serialize(
+        (box) async {
+          await moves.apply(box, undo: undo);
+          changes.value++;
+        },
+        onUnavailable: null,
+        failWhenUnavailable: true,
+      );
 
   /// Every saved underline of one chapter, keyed by [ReaderUnderline.key].
   Future<Map<String, ReaderUnderline>> load(String bookId, String chapterId) =>

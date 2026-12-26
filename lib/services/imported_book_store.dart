@@ -17,15 +17,24 @@ import 'package:xml/xml.dart';
 import '../models/media_item.dart';
 import '../models/txt_toc_rule.dart';
 import 'chapter_text_formatter.dart';
+import 'library_store.dart';
 import 'local_pdf_document.dart';
 import 'local_mobi_parser.dart';
 import 'local_azw3_parser.dart';
 import 'reader_epub_document.dart';
+import 'reader_bookmark_store.dart';
+import 'reader_chapter_order.dart';
+import 'reader_history.dart';
+import 'reader_mark_moves.dart';
+import 'reader_style_store.dart';
+import 'reader_underline_store.dart';
 import 'txt_text_pipeline.dart';
 import 'txt_toc_rule_store.dart';
 import 'txt_toc_splitter.dart';
 
 part 'imported_manifest_cache.dart';
+part 'imported_book_source.dart';
+part 'imported_book_migration.dart';
 
 const _maxBookFileBytes = 32 * 1024 * 1024;
 const _maxExpandedEpubBytes = 64 * 1024 * 1024;
@@ -75,6 +84,8 @@ class ImportedBook {
   final String? sourceSha256;
   final int? sourceByteLength;
   final String? sourceFileName;
+  final String? _sourceToken;
+  final TxtEncoding? txtEncoding;
   final int? epubChapterCount;
   final List<String> _chapterFiles;
 
@@ -96,6 +107,8 @@ class ImportedBook {
     this.sourceSha256,
     this.sourceByteLength,
     this.sourceFileName,
+    this._sourceToken,
+    this.txtEncoding,
     this.epubChapterCount,
   }) : chapters = List.unmodifiable(chapters),
        _chapterFiles = List.unmodifiable(chapterFiles);
@@ -139,6 +152,8 @@ class ImportedBook {
     if (sourceSha256 != null) 'sourceSha256': sourceSha256,
     if (sourceByteLength != null) 'sourceByteLength': sourceByteLength,
     if (sourceFileName != null) 'sourceFileName': sourceFileName,
+    if (_sourceToken != null) 'sourceToken': _sourceToken,
+    if (txtEncoding != null) 'txtEncoding': txtEncoding!.name,
     if (epubChapterCount != null) 'epubChapterCount': epubChapterCount,
     'chapters': [
       for (var index = 0; index < chapters.length; index++)
@@ -314,6 +329,7 @@ class ImportedBookStore {
   /// Manifests read by [chapterText], LRU-bounded so a large shelf cannot grow
   /// it without limit; import and delete invalidate the affected book.
   final _chapterManifests = ImportedManifestCache<ImportedBook>();
+  final _opening = <String, Future<ImportedBook?>>{};
 
   Future<Directory> _root() => _rootFuture ??= _createRoot();
 
@@ -328,12 +344,16 @@ class ImportedBookStore {
       'pickBookFile',
     );
     if (selected == null) return null;
-    return _importPickedPayload(
-      selected,
-      tocRule: tocRule,
-      customTocPattern: customTocPattern,
-      selectTxtEncoding: selectTxtEncoding,
-    );
+    try {
+      return await _importPickedPayload(
+        selected,
+        tocRule: tocRule,
+        customTocPattern: customTocPattern,
+        selectTxtEncoding: selectTxtEncoding,
+      );
+    } finally {
+      await releasePickedBooks();
+    }
   }
 
   Future<List<PickedBookDescriptor>?> pickBookFiles() async {
@@ -342,7 +362,11 @@ class ImportedBookStore {
     final descriptors = [
       for (final item in raw) ?PickedBookDescriptor.fromMap(item),
     ];
-    return descriptors.isEmpty ? null : descriptors;
+    if (descriptors.isEmpty) {
+      await releasePickedBooks();
+      return null;
+    }
+    return descriptors;
   }
 
   Future<PickedBookFolder?> pickBookFolder() async {
@@ -357,6 +381,7 @@ class ImportedBookStore {
       if (rawFiles is List)
         for (final item in rawFiles) ?PickedBookDescriptor.fromMap(item),
     ];
+    if (files.isEmpty) await releasePickedBooks();
     return PickedBookFolder(
       folderName: folderName,
       files: files,
@@ -375,6 +400,7 @@ class ImportedBookStore {
 
   Future<ImportedBook> _importPickedPayload(
     Map<Object?, Object?> selected, {
+    _Refresh? refresh,
     TxtTocRule? tocRule,
     String? customTocPattern,
     List<TxtTocRule>? enabledTocRules,
@@ -401,6 +427,8 @@ class ImportedBookStore {
     }
     return _importWithEncodingChoice(
       fileName: fileName,
+      refresh: refresh,
+      sourceToken: selected['sourceToken'] as String?,
       bytes: bytes ?? Uint8List(0),
       decodedText: decodedText,
       sourceByteLength: sourceByteLength,
@@ -414,6 +442,8 @@ class ImportedBookStore {
   Future<ImportedBook> _importWithEncodingChoice({
     required String fileName,
     required Uint8List bytes,
+    _Refresh? refresh,
+    String? sourceToken,
     String? decodedText,
     int? sourceByteLength,
     TxtTocRule? tocRule,
@@ -421,30 +451,33 @@ class ImportedBookStore {
     List<TxtTocRule>? enabledTocRules,
     TxtEncodingSelector? selectTxtEncoding,
   }) async {
+    Future<ImportedBook> write(TxtEncoding? encoding) => _writeBook(
+      fileName: fileName,
+      bytes: bytes,
+      refresh: refresh,
+      sourceToken: sourceToken,
+      txtEncoding: encoding,
+      decodedText: decodedText,
+      sourceByteLength: sourceByteLength,
+      tocRule: tocRule,
+      customTocPattern: customTocPattern,
+      enabledTocRules: enabledTocRules,
+    );
     try {
-      return await importBytes(
-        fileName: fileName,
-        bytes: bytes,
-        decodedText: decodedText,
-        sourceByteLength: sourceByteLength,
-        tocRule: tocRule,
-        customTocPattern: customTocPattern,
-        enabledTocRules: enabledTocRules,
+      // A newly picked file may use a different encoding. Only reuse an
+      // explicit encoding when refreshing the existing source on open.
+      final saved = sourceToken == null ? refresh?.previous.txtEncoding : null;
+      return await write(
+        fileName.toLowerCase().endsWith('.txt')
+            ? txtEncodingFromBom(bytes) ?? saved
+            : null,
       );
     } on TxtEncodingSelectionRequired {
       final selected = await selectTxtEncoding?.call(fileName);
       if (selected == null) {
         throw const FormatException('已取消编码选择，未导入文件');
       }
-      return importBytes(
-        fileName: fileName,
-        bytes: bytes,
-        txtEncoding: selected,
-        sourceByteLength: sourceByteLength,
-        tocRule: tocRule,
-        customTocPattern: customTocPattern,
-        enabledTocRules: enabledTocRules,
-      );
+      return write(selected);
     }
   }
 
@@ -558,6 +591,7 @@ class ImportedBookStore {
 
           final book = await _importWithEncodingChoice(
             fileName: fileName,
+            sourceToken: payload['sourceToken'] as String?,
             bytes: bytes,
             decodedText: decodedText,
             sourceByteLength: sourceByteLength,
@@ -608,6 +642,7 @@ class ImportedBookStore {
       '${support.path}${Platform.pathSeparator}imported_books',
     );
     await root.create(recursive: true);
+    await _recoverInterruptedUpdates(root);
     return root;
   }
 
@@ -621,7 +656,34 @@ class ImportedBookStore {
     TxtTocRule? tocRule,
     String? customTocPattern,
     List<TxtTocRule>? enabledTocRules,
+  }) => _writeBook(
+    fileName: fileName,
+    bytes: bytes,
+    decodedText: decodedText,
+    txtEncoding: txtEncoding,
+    sourceByteLength: sourceByteLength,
+    tocRule: tocRule,
+    customTocPattern: customTocPattern,
+    enabledTocRules: enabledTocRules,
+  );
+
+  Future<ImportedBook> _writeBook({
+    required String fileName,
+    required Uint8List bytes,
+    _Refresh? refresh,
+    String? sourceToken,
+    String? decodedText,
+    TxtEncoding? txtEncoding,
+    int? sourceByteLength,
+    TxtTocRule? tocRule,
+    String? customTocPattern,
+    List<TxtTocRule>? enabledTocRules,
   }) async {
+    final previous = refresh?.previous;
+    if (previous != null &&
+        !fileName.toLowerCase().endsWith('.${previous.format}')) {
+      throw FormatException('请选择 ${previous.format.toUpperCase()} 格式的原文件');
+    }
     if (bytes.isEmpty && decodedText == null) {
       throw const FormatException('文件内容为空');
     }
@@ -698,13 +760,24 @@ class ImportedBookStore {
       ],
     );
     final root = await _root();
-    final id = _newId();
-    final staging = Directory('${root.path}${Platform.pathSeparator}.$id.tmp');
+    final id = previous?.id ?? _newId();
+    final staging = root.createTempSync('.$id.tmp.');
+    _activeStaging.add(staging.path);
     final target = Directory('${root.path}${Platform.pathSeparator}$id');
-    await staging.create();
     try {
       final chapters = <Chapter>[];
       final files = <String>[];
+      final digest = sha256.convert(bytes).toString();
+      final chapterIds = await _chapterIds(
+        id,
+        parsed.chapters,
+        previous,
+        sameSource:
+            previous != null &&
+            previous.sourceSha256 != null &&
+            previous.txtEncoding == txtEncoding &&
+            previous.sourceSha256 == digest,
+      );
       for (var index = 0; index < parsed.chapters.length; index++) {
         final source = parsed.chapters[index];
         final name = 'chapter_${index.toString().padLeft(5, '0')}.txt';
@@ -713,7 +786,7 @@ class ImportedBookStore {
         files.add(name);
         chapters.add(
           Chapter(
-            itemId: '$id:chapter:$index',
+            itemId: chapterIds[index],
             title: source.title,
             volumeName: source.volumeName,
           ),
@@ -721,7 +794,9 @@ class ImportedBookStore {
       }
       String? coverFile;
       final cover = parsed.cover;
-      if (cover != null) {
+      if (previous != null) {
+        coverFile = await _copyCover(previous, staging);
+      } else if (cover != null) {
         final name = 'cover.${cover.extension}';
         await File(
           '${staging.path}${Platform.pathSeparator}$name',
@@ -729,14 +804,12 @@ class ImportedBookStore {
         coverFile = name;
       }
       String? sourceFile;
-      String? sourceSha256;
+      var sourceSha256 = digest;
       String? originalSourceFile;
       if (parsed.format == 'txt' && parsed.normalizedTxtSource != null) {
         sourceFile = 'source.txt';
         final txtBytes = utf8.encode(parsed.normalizedTxtSource!);
-        sourceSha256 = bytes.isNotEmpty
-            ? sha256.convert(bytes).toString()
-            : sha256.convert(txtBytes).toString();
+        if (bytes.isEmpty) sourceSha256 = sha256.convert(txtBytes).toString();
         await File(
           '${staging.path}${Platform.pathSeparator}$sourceFile',
         ).writeAsBytes(txtBytes, flush: true);
@@ -748,24 +821,21 @@ class ImportedBookStore {
         }
       } else if (parsed.format == 'pdf') {
         sourceFile = 'source.pdf';
-        sourceSha256 = sha256.convert(bytes).toString();
-        await File(
+        final file = await File(
           '${staging.path}${Platform.pathSeparator}$sourceFile',
         ).writeAsBytes(bytes, flush: true);
+        if (previous != null) await _validatePdfUpdate(file);
       } else if (parsed.format == 'mobi') {
         sourceFile = 'source.mobi';
-        sourceSha256 = sha256.convert(bytes).toString();
         await File(
           '${staging.path}${Platform.pathSeparator}$sourceFile',
         ).writeAsBytes(bytes, flush: true);
       } else if (parsed.format == 'azw3') {
         sourceFile = 'source.azw3';
-        sourceSha256 = sha256.convert(bytes).toString();
         await File(
           '${staging.path}${Platform.pathSeparator}$sourceFile',
         ).writeAsBytes(bytes, flush: true);
       } else if (parsed.format == 'epub') {
-        sourceSha256 = sha256.convert(bytes).toString();
         final source = File(
           '${staging.path}${Platform.pathSeparator}source.epub',
         );
@@ -773,7 +843,7 @@ class ImportedBookStore {
         await ReaderEpubDocumentStore.instance.prepareSource(
           bookId: id,
           source: source,
-          title: parsed.title,
+          title: previous?.title ?? parsed.title,
           chapters: [
             for (var i = 0; i < chapters.length; i++)
               (
@@ -787,10 +857,10 @@ class ImportedBookStore {
       }
       final book = ImportedBook._(
         id: id,
-        title: parsed.title,
-        author: parsed.author,
+        title: previous?.title ?? parsed.title,
+        author: previous?.author ?? parsed.author,
         format: parsed.format,
-        addedAt: DateTime.now(),
+        addedAt: previous?.addedAt ?? DateTime.now(),
         directory: target.path,
         coverFile: coverFile,
         sourceFile: sourceFile,
@@ -801,6 +871,8 @@ class ImportedBookStore {
         sourceSha256: sourceSha256,
         sourceByteLength: byteLength,
         sourceFileName: fileName,
+        sourceToken: sourceToken ?? previous?._sourceToken,
+        txtEncoding: txtEncoding,
         epubChapterCount: parsed.epub?.outline?.count,
         chapters: chapters,
         chapterFiles: files,
@@ -812,13 +884,13 @@ class ImportedBookStore {
         encoding: utf8,
         flush: true,
       );
-      await staging.rename(target.path);
-      // A re-import can reuse an id; never let that read a stale catalogue.
-      _chapterManifests.remove(id);
+      await _installBook(staging, book, previous, refresh: refresh);
       return book;
     } catch (_) {
       if (await staging.exists()) await staging.delete(recursive: true);
       rethrow;
+    } finally {
+      _activeStaging.remove(staging.path);
     }
   }
 
@@ -890,13 +962,8 @@ class ImportedBookStore {
     }
     final root = await _root();
     final bookDir = Directory('${root.path}${Platform.pathSeparator}$bookId');
-    final staging = Directory(
-      '${root.path}${Platform.pathSeparator}.$bookId.resplit.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
-    final backupDir = Directory(
-      '${root.path}${Platform.pathSeparator}.$bookId.resplit.bak.${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await staging.create(recursive: true);
+    final staging = root.createTempSync('.$bookId.tmp.');
+    _activeStaging.add(staging.path);
     try {
       final chapters = <Chapter>[];
       final files = <String>[];
@@ -919,16 +986,7 @@ class ImportedBookStore {
       await File(
         '${staging.path}${Platform.pathSeparator}source.txt',
       ).writeAsBytes(sourceBytes, flush: true);
-      if (existing.coverFile != null) {
-        final oldCover = File(
-          '${bookDir.path}${Platform.pathSeparator}${existing.coverFile}',
-        );
-        if (await oldCover.exists()) {
-          await oldCover.copy(
-            '${staging.path}${Platform.pathSeparator}${existing.coverFile}',
-          );
-        }
-      }
+      final coverFile = await _copyCover(existing, staging);
       String? originalSourceFile = existing.originalSourceFile;
       if (originalSourceFile != null) {
         final oldOriginal = File(
@@ -949,7 +1007,7 @@ class ImportedBookStore {
         format: existing.format,
         addedAt: existing.addedAt,
         directory: bookDir.path,
-        coverFile: existing.coverFile,
+        coverFile: coverFile,
         sourceFile: 'source.txt',
         originalSourceFile: originalSourceFile,
         tocRuleId: split.ruleId,
@@ -959,6 +1017,8 @@ class ImportedBookStore {
             existing.sourceSha256 ?? sha256.convert(sourceBytes).toString(),
         sourceByteLength: existing.sourceByteLength ?? sourceBytes.length,
         sourceFileName: existing.sourceFileName,
+        sourceToken: existing._sourceToken,
+        txtEncoding: existing.txtEncoding,
         chapters: chapters,
         chapterFiles: files,
       );
@@ -969,24 +1029,14 @@ class ImportedBookStore {
         encoding: utf8,
         flush: true,
       );
-      await bookDir.rename(backupDir.path);
-      try {
-        await staging.rename(bookDir.path);
-      } catch (_) {
-        // Roll back directory swap on failure.
-        if (await backupDir.exists() && !await bookDir.exists()) {
-          await backupDir.rename(bookDir.path);
-        }
-        rethrow;
-      }
-      if (await backupDir.exists()) {
-        await backupDir.delete(recursive: true);
-      }
-      _chapterManifests.remove(bookId);
+      // LocalTxtResplitter migrates progress by global text offset itself.
+      await _installBook(staging, updated, existing);
       return updated;
     } catch (_) {
       if (await staging.exists()) await staging.delete(recursive: true);
       rethrow;
+    } finally {
+      _activeStaging.remove(staging.path);
     }
   }
 
@@ -1174,6 +1224,8 @@ class ImportedBookStore {
       sourceSha256: existing.sourceSha256,
       sourceByteLength: existing.sourceByteLength,
       sourceFileName: existing.sourceFileName,
+      sourceToken: existing._sourceToken,
+      txtEncoding: existing.txtEncoding,
       epubChapterCount: existing.epubChapterCount,
       chapters: existing.chapters,
       chapterFiles: existing._chapterFiles,
@@ -1204,7 +1256,9 @@ class ImportedBookStore {
     final root = await _root();
     final directory = Directory('${root.path}${Platform.pathSeparator}$id');
     if (!await directory.exists()) return false;
+    final token = (await book(id))?._sourceToken;
     await directory.delete(recursive: true);
+    if (token != null) await _releaseSource(token);
     return true;
   }
 
@@ -1266,6 +1320,9 @@ ParsedImportedBook parseImportedBookBytes({
 
 ParsedImportedBook _parsePdf(String fileTitle, Uint8List bytes) {
   final metadata = inspectPdfBytes(bytes);
+  if (metadata.pageCount > _maxImportedChapters) {
+    throw const FormatException('PDF 页数超出导入上限');
+  }
   final rawTitle = metadata.title?.trim().isNotEmpty == true
       ? metadata.title!.trim()
       : fileTitle;
