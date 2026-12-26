@@ -437,6 +437,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                     resumeSession: false,
                     historyStore: widget.readerStore,
                     downloadStore: widget.library.audio,
+                    offlineTextCache: widget.library.novels,
                     voicesLoader: () async => const [],
                     sourceLoaderToneId: entry.toneId,
                     sourceLoader: (id, {toneId}) async {
