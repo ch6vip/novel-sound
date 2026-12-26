@@ -1,0 +1,381 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/chapter_ideas.dart';
+import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/pages/legado_book_pages.dart';
+import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_reader_bridge.dart';
+import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/shelf_store.dart';
+
+import 'support/fakes.dart';
+
+const _source = LegadoBookSource(
+  bookSourceUrl: 'https://legado-resume.example.test',
+  bookSourceName: '恢复进度测试源',
+);
+
+const _book = LegadoBookItem(
+  sourceUrl: 'https://legado-resume.example.test',
+  sourceName: '恢复进度测试源',
+  bookUrl: 'https://legado-resume.example.test/book/1',
+  name: '测试小说',
+  author: '测试作者',
+);
+
+final _chapters = [
+  for (var i = 0; i < 30; i++)
+    LegadoChapterItem(
+      index: i,
+      title: '第 ${i + 1} 章 标题',
+      url: 'https://legado-resume.example.test/book/1/chapter/$i',
+    ),
+];
+
+class _FakeLegadoService extends LegadoBookService {
+  _FakeLegadoService(this.chapters);
+
+  final List<LegadoChapterItem> chapters;
+
+  @override
+  Future<LegadoBookItem> bookInfo(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async => book;
+
+  @override
+  Future<List<LegadoChapterItem>> toc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async => chapters;
+
+  @override
+  Future<List<LegadoChapterItem>?> cachedToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async => chapters;
+
+  @override
+  Future<LegadoChapterContent> content(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+  ) async => LegadoChapterContent(
+    title: chapter.title,
+    paragraphs: const ['清晨的风从窗边吹来。'],
+    rawText: '<p idx="0">清晨的风从窗边吹来。</p>',
+  );
+}
+
+class _Refreshing extends _FakeLegadoService {
+  _Refreshing() : super(_chapters);
+  final ideaLoads = <String>[];
+  final calls = <int, int>{};
+  @override
+  Future<LegadoChapterContent> content(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+  ) async {
+    calls.update(chapter.index, (v) => v + 1, ifAbsent: () => 1);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    final parts = calls[chapter.index] == 1 ? ['正文甲。'] : ['正文乙。', '正文甲。'];
+    return LegadoChapterContent(
+      title: chapter.title,
+      paragraphs: parts,
+      rawText: parts.join('\n\n'),
+    );
+  }
+
+  @override
+  Future<ChapterIdeas> chapterIdeas(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+    String rawText,
+  ) async {
+    ideaLoads.add(rawText);
+    return ChapterIdeas(
+      paragraphs: [
+        if (rawText.contains('\n'))
+          const ParagraphIdeas(paraIndex: 0, count: 9),
+        ParagraphIdeas(paraIndex: rawText.startsWith('正文乙') ? 1 : 0, count: 17),
+      ],
+      chapterEndParaIndex: legadoChapterEndParaIndex,
+    );
+  }
+
+  final commentLoads = <String>[];
+  @override
+  Future<BookCommentPage> paragraphComments(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    LegadoChapterItem chapter,
+    String rawText,
+    int paraIndex,
+    String? cursor,
+  ) async {
+    commentLoads.add(rawText);
+    final isB = rawText.startsWith('正文乙') && paraIndex == 0;
+    return BookCommentPage(
+      comments: [
+        BookComment(id: isB ? 'b' : 'a', text: isB ? '评论归属乙' : '评论归属甲'),
+      ],
+      totalCount: 1,
+    );
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory directory;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({'reader_page_mode': 'paged'});
+    directory = await Directory.systemTemp.createTemp('fqapp-legado-resume-');
+    Hive.init(directory.path);
+    await LibraryStore.instance.init();
+    await ShelfStore.instance.init();
+    LegadoSourceStore.instance.resetForTest();
+    await LegadoSourceStore.instance.init();
+    await LegadoSourceStore.instance.upsertAll([_source]);
+    await LegadoReaderBridge.rememberBook(_source, _book);
+    await LibraryStore.instance.addHistory({
+      'id': _book.scopedBookId,
+      'kind': 'book',
+      'title': _book.name,
+      'bookId': _book.scopedBookId,
+      'contentId': _book.scopedBookId,
+      'source': _source.sourceKey,
+      'chapterId': _chapters[19].chapterId,
+      'episode': 19,
+      'chapterCount': _chapters.length,
+      'position': 0.0,
+      'maxScroll': 100.0,
+      'progress': 0.2,
+      'time': DateTime.now().millisecondsSinceEpoch,
+    });
+  });
+
+  tearDown(() async {
+    await Hive.close().timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => const <void>[],
+    );
+    try {
+      await directory.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  Future<void> openReader(
+    WidgetTester tester,
+    _FakeLegadoService service, {
+    bool prefetch = false,
+  }) async {
+    addTearDown(service.close);
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => unawaited(
+                LegadoReaderBridge.openInMainReader(
+                  context,
+                  book: _book,
+                  source: const LegadoBookSource(
+                    bookSourceUrl: 'https://legado-resume.example.test',
+                    bookSourceName: 'Test',
+                    ruleComment: LegadoCommentRule(
+                      chapterComments:
+                          '@js:JSON.stringify({"comments":[{"text":"ok"}],"total":1})',
+                    ),
+                  ),
+                  chapters: prefetch ? _chapters : [_chapters[0]],
+                  startIndex: prefetch ? 19 : 0,
+                  service: service,
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await pumpReaderAndSettle(tester);
+    await tester.pump(const Duration(milliseconds: 300));
+    await pumpReaderAndSettle(tester);
+    expect(find.byType(ReaderPage), findsOneWidget);
+  }
+
+  Future<void> overflow(WidgetTester tester) async {
+    await tester.tapAt(
+      tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-header-more')));
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const ValueKey('reader-refresh-chapter')),
+      findsOneWidget,
+    );
+  }
+
+  testWidgets('Adjacent Legado comments share pending chapter loads', (
+    tester,
+  ) async {
+    final service = _Refreshing();
+    await openReader(tester, service, prefetch: true);
+    // Neighbour prefetch awaits real store I/O between chapters.
+    for (var i = 0; i < 30 && service.ideaLoads.length < 3; i++) {
+      await pumpReaderAndSettle(tester);
+    }
+    expect(service.calls[19], 1);
+    expect(service.calls[18], 1);
+    expect(service.calls[20], 1);
+    expect(service.ideaLoads.length, greaterThanOrEqualTo(3));
+  });
+  testWidgets('Legado chapter-only rules expose the toolbar action', (
+    tester,
+  ) async {
+    await openReader(tester, _FakeLegadoService(_chapters));
+    expect(find.textContaining('清晨的风', findRichText: true), findsOneWidget);
+    await overflow(tester);
+    final entry = find.byKey(const ValueKey('reader-toolbar-chapter-comments'));
+    expect(entry, findsOneWidget);
+    await tester.tap(entry);
+    await pumpReaderAndSettle(tester);
+    expect(find.text('ok'), findsOneWidget);
+  });
+  testWidgets('Refreshing Legado content reindexes bubbles and comment pages', (
+    tester,
+  ) async {
+    final service = _Refreshing();
+    await openReader(tester, service);
+    final a = find.textContaining('正文甲。', findRichText: true).first;
+    final b = find.textContaining('正文乙。', findRichText: true).first;
+    await tester.tap(find.text('17'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('评论归属甲'), findsOneWidget);
+    await tester.tapAt(const Offset(25, 35));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('评论归属甲'), findsNothing);
+    await overflow(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-refresh-chapter')));
+    await pumpReaderAndSettle(tester);
+    expect(b, findsOneWidget);
+    expect(
+      tester.getCenter(find.text('17')).dy,
+      closeTo(tester.getCenter(a).dy, 5),
+    );
+    expect(
+      tester.getCenter(find.text('9')).dy,
+      closeTo(tester.getCenter(b).dy, 5),
+    );
+    if (find
+        .byKey(const ValueKey('reader-header-more'))
+        .hitTestable()
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tapAt(const Offset(200, 400));
+    }
+    await tester.pump(const Duration(seconds: 5));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('9'));
+    await pumpReaderAndSettle(tester);
+
+    expect(find.text('评论归属乙'), findsOneWidget);
+    expect(find.text('评论归属甲'), findsNothing);
+    expect(service.commentLoads, service.ideaLoads);
+    expect(service.commentLoads, hasLength(2));
+  });
+
+  testWidgets('Legado 书籍从书架/书源详情继续上次阅读的章节', (tester) async {
+    final service = _FakeLegadoService(_chapters);
+    final item = LegadoReaderBridge.toShelfMediaItem(_source, _book);
+    expect(
+      await LegadoReaderBridge.savedChapterIndex(_book.scopedBookId, _chapters),
+      19,
+    );
+
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  key: const ValueKey('open-legado-detail'),
+                  onPressed: () => unawaited(
+                    LegadoReaderBridge.openFromShelfOrHistory(
+                      context,
+                      item,
+                      service: service,
+                    ),
+                  ),
+                  child: const Text('打开详情'),
+                ),
+                TextButton(
+                  key: const ValueKey('open-legado-resume'),
+                  onPressed: () => unawaited(
+                    LegadoReaderBridge.openFromShelfOrHistory(
+                      context,
+                      item,
+                      resume: true,
+                      service: service,
+                    ),
+                  ),
+                  child: const Text('书架直达续读'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('open-legado-detail')));
+    await pumpReaderAndSettle(tester);
+
+    expect(find.byType(LegadoBookDetailPage), findsOneWidget);
+    expect(find.text('继续阅读 · 第20章'), findsOneWidget);
+
+    await tester.tap(find.text('继续阅读 · 第20章'));
+    await pumpReaderAndSettle(tester);
+
+    expect(find.byType(ReaderPage), findsOneWidget);
+    var reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(reader.startIndex, 19);
+    expect(reader.bookId, _book.scopedBookId);
+
+    Navigator.of(tester.element(find.byType(ReaderPage))).pop();
+    await pumpReaderAndSettle(tester);
+    expect(find.byType(LegadoBookDetailPage), findsOneWidget);
+    expect(find.text('继续阅读 · 第20章'), findsOneWidget);
+
+    Navigator.of(tester.element(find.byType(LegadoBookDetailPage))).pop();
+    await pumpReaderAndSettle(tester);
+
+    await tester.tap(find.byKey(const ValueKey('open-legado-resume')));
+    await pumpReaderAndSettle(tester);
+
+    expect(find.byType(ReaderPage), findsOneWidget);
+    expect(find.byType(LegadoBookDetailPage), findsNothing);
+    reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(reader.startIndex, 19);
+    expect(reader.bookId, _book.scopedBookId);
+  });
+}

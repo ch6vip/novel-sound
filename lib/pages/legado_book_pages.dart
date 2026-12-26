@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/book_comment.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/legado_book_service.dart';
@@ -15,6 +16,7 @@ import '../services/plugin_media_router.dart';
 import '../services/shelf_store.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/book_source_switcher.dart';
+import '../widgets/detail/detail_reviews_sheet.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_shelf.dart';
 import 'legado_source_manager_page.dart';
@@ -996,9 +998,11 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
   late LegadoBookItem _book;
   List<LegadoChapterItem> _chapters = const [];
   bool _loading = true;
+  bool _loadingToc = false;
   bool _inShelf = false;
   bool _openingExport = false;
   String? _error;
+  int? _resumeIndex;
 
   @override
   void initState() {
@@ -1010,37 +1014,87 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      _loading = false;
+      _loadingToc = true;
       _error = null;
     });
     try {
       final service = widget.service ?? LegadoBookService.instance;
-      final info = await service.bookInfo(widget.source, _book);
-      final ch = await service.toc(widget.source, info);
+      final initial = widget.book;
+      final hasTocUrl = initial.tocUrl.trim().isNotEmpty;
+      final infoFuture = service.bookInfo(widget.source, initial);
+      final earlyTocFuture = hasTocUrl
+          ? service.toc(widget.source, initial)
+          : null;
+
+      LegadoBookItem info;
+      List<LegadoChapterItem>? chapters;
+      try {
+        if (earlyTocFuture != null) {
+          chapters = await earlyTocFuture;
+        }
+      } catch (_) {
+        // Fall through to a fresh fetch with the refreshed metadata.
+      }
+
+      try {
+        info = await infoFuture;
+      } catch (e) {
+        // A cached directory plus remembered metadata is enough to resume,
+        // even if the metadata refresh failed offline.
+        if (chapters == null) rethrow;
+        info = initial;
+      }
+
+      // The remembered book may predate a source/book update; only trust the
+      // early directory when the fresh metadata still matches it.
+      if (earlyTocFuture != null) {
+        final lastChanged =
+            info.lastChapter.isNotEmpty &&
+            info.lastChapter != initial.lastChapter;
+        final tocUrlChanged =
+            info.tocUrl.isNotEmpty && info.tocUrl != initial.tocUrl;
+        if (chapters == null || lastChanged || tocUrlChanged) {
+          chapters = await service.toc(widget.source, info);
+        }
+      } else {
+        chapters = await service.toc(widget.source, info);
+      }
       if (!mounted) return;
-      if (widget.autoOpenReader && ch.isNotEmpty) {
+      final loaded = chapters;
+      setState(() {
+        _book = info;
+        _chapters = loaded;
+        _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
+        _loading = false;
+        _loadingToc = false;
+      });
+      if (widget.autoOpenReader && loaded.isNotEmpty) {
         await LegadoReaderBridge.openInMainReader(
           context,
           source: widget.source,
           book: info,
-          chapters: ch,
+          chapters: loaded,
+          service: service,
           resume: true,
         );
-      } else {
-        await LegadoReaderBridge.rememberBook(widget.source, info);
+        return;
       }
+      await LegadoReaderBridge.rememberBook(widget.source, info);
+      final resumeIndex = await LegadoReaderBridge.savedChapterIndex(
+        info.scopedBookId,
+        loaded,
+      );
       if (!mounted) return;
       setState(() {
-        _book = info;
-        _chapters = ch;
-        _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
-        _loading = false;
+        _resumeIndex = resumeIndex;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
         _loading = false;
+        _loadingToc = false;
       });
     }
   }
@@ -1054,6 +1108,23 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
     ).showSnackBar(SnackBar(content: Text(added ? '已加入书架（支持离线重开）' : '已移出书架')));
   }
 
+  Future<void> _openReviews() async {
+    final service = widget.service ?? LegadoBookService.instance;
+    final source = widget.source;
+    final book = _book;
+    await showDetailReviewsSheet(
+      context,
+      bookId: book.scopedBookId,
+      title: book.name,
+      initialComments: const BookCommentPage(hasMore: true),
+      loader: (offset) => service.bookReviews(
+        source,
+        book,
+        cursor: offset == 0 ? null : '$offset',
+      ),
+    );
+  }
+
   Future<void> _openChapter(int index) async {
     await LegadoReaderBridge.openInMainReader(
       context,
@@ -1061,12 +1132,18 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
       book: _book,
       chapters: _chapters,
       startIndex: index,
+      service: widget.service,
     );
-    if (mounted) {
-      setState(() {
-        _inShelf = LegadoReaderBridge.isInShelf(widget.source, _book);
-      });
-    }
+    if (!mounted) return;
+    final resumeIndex = await LegadoReaderBridge.savedChapterIndex(
+      _book.scopedBookId,
+      _chapters,
+    );
+    if (!mounted) return;
+    setState(() {
+      _inShelf = LegadoReaderBridge.isInShelf(widget.source, _book);
+      _resumeIndex = resumeIndex;
+    });
   }
 
   @override
@@ -1110,7 +1187,10 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                           '书源：${widget.source.bookSourceName}',
                           if (_book.author.isNotEmpty) '作者：${_book.author}',
                           if (_book.kind.isNotEmpty) _book.kind,
-                          '共 ${_chapters.length} 章',
+                          if (_loadingToc)
+                            '目录加载中…'
+                          else
+                            '共 ${_chapters.length} 章',
                         ].join(' · '),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
@@ -1128,9 +1208,13 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                         children: [
                           if (_chapters.isNotEmpty)
                             FilledButton.icon(
-                              onPressed: () => _openChapter(0),
+                              onPressed: () => _openChapter(_resumeIndex ?? 0),
                               icon: const Icon(Icons.menu_book),
-                              label: const Text('开始阅读'),
+                              label: Text(
+                                _resumeIndex == null
+                                    ? '开始阅读'
+                                    : '继续阅读 · 第${_resumeIndex! + 1}章',
+                              ),
                             ),
                           OutlinedButton.icon(
                             onPressed: _toggleShelf,
@@ -1139,6 +1223,13 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                             ),
                             label: Text(_inShelf ? '已在书架' : '加入书架'),
                           ),
+                          if (widget.source.ruleComment?.hasReviews ?? false)
+                            OutlinedButton.icon(
+                              key: const Key('legado_detail_reviews'),
+                              onPressed: _openReviews,
+                              icon: const Icon(Icons.chat_bubble_outline),
+                              label: const Text('书评'),
+                            ),
                           if (_chapters.isNotEmpty)
                             OutlinedButton.icon(
                               key: const Key('detail_action_export'),
@@ -1191,21 +1282,39 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                 ),
                 const Divider(height: 1),
                 Expanded(
-                  child: ListView.builder(
-                    itemCount: _chapters.length,
-                    itemBuilder: (_, i) {
-                      final ch = _chapters[i];
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          ch.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  child: _loadingToc
+                      ? const Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                ),
+                              ),
+                              SizedBox(height: 12),
+                              Text('正在加载目录…'),
+                            ],
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: _chapters.length,
+                          itemBuilder: (_, i) {
+                            final ch = _chapters[i];
+                            return ListTile(
+                              dense: true,
+                              selected: i == _resumeIndex,
+                              title: Text(
+                                ch.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => _openChapter(i),
+                            );
+                          },
                         ),
-                        onTap: () => _openChapter(i),
-                      );
-                    },
-                  ),
                 ),
               ],
             ),

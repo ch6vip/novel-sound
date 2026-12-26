@@ -36,6 +36,7 @@ class LegadoBookSource {
     this.ruleBookInfo,
     this.ruleToc,
     this.ruleContent,
+    this.ruleComment,
     this.extraFields = const {},
   });
 
@@ -69,6 +70,13 @@ class LegadoBookSource {
   final LegadoBookInfoRule? ruleBookInfo;
   final LegadoTocRule? ruleToc;
   final LegadoContentRule? ruleContent;
+
+  /// Optional paragraph/chapter comments and book reviews.
+  ///
+  /// Not part of the public Legado JSON spec: this is an additive extension
+  /// used by the built-in reader to render in-text paragraph bubbles and the
+  /// comments sheet for sources that expose a comment protocol.
+  final LegadoCommentRule? ruleComment;
 
   /// Preserves any non-standard fields present in imported community JSON.
   final Map<String, dynamic> extraFields;
@@ -138,6 +146,7 @@ class LegadoBookSource {
     LegadoBookInfoRule? ruleBookInfo,
     LegadoTocRule? ruleToc,
     LegadoContentRule? ruleContent,
+    LegadoCommentRule? ruleComment,
     Map<String, dynamic>? extraFields,
   }) {
     return LegadoBookSource(
@@ -168,6 +177,7 @@ class LegadoBookSource {
       ruleBookInfo: ruleBookInfo ?? this.ruleBookInfo,
       ruleToc: ruleToc ?? this.ruleToc,
       ruleContent: ruleContent ?? this.ruleContent,
+      ruleComment: ruleComment ?? this.ruleComment,
       extraFields: extraFields ?? this.extraFields,
     );
   }
@@ -200,6 +210,7 @@ class LegadoBookSource {
     'ruleBookInfo',
     'ruleToc',
     'ruleContent',
+    'ruleComment',
   };
 
   static String _asStr(dynamic v) => v == null ? '' : v.toString();
@@ -244,6 +255,7 @@ class LegadoBookSource {
     final bi = _asMap(j['ruleBookInfo']);
     final rt = _asMap(j['ruleToc']);
     final rc = _asMap(j['ruleContent']);
+    final rcm = _asMap(j['ruleComment']);
 
     return LegadoBookSource(
       bookSourceUrl: url,
@@ -273,6 +285,7 @@ class LegadoBookSource {
       ruleBookInfo: bi == null ? null : LegadoBookInfoRule.fromJson(bi),
       ruleToc: rt == null ? null : LegadoTocRule.fromJson(rt),
       ruleContent: rc == null ? null : LegadoContentRule.fromJson(rc),
+      ruleComment: rcm == null ? null : LegadoCommentRule.fromJson(rcm),
       extraFields: extras,
     );
   }
@@ -307,6 +320,7 @@ class LegadoBookSource {
       if (ruleBookInfo != null) 'ruleBookInfo': ruleBookInfo!.toJson(),
       if (ruleToc != null) 'ruleToc': ruleToc!.toJson(),
       if (ruleContent != null) 'ruleContent': ruleContent!.toJson(),
+      if (ruleComment != null) 'ruleComment': ruleComment!.toJson(),
     };
     return map;
   }
@@ -622,4 +636,61 @@ class LegadoSourceCheckResult {
   final String stage;
   final String message;
   final int checkedAtMs;
+}
+
+/// Optional comment/review rules for text sources that expose a comment API.
+///
+/// Each field is a normal Legado rule / `@js:` script. The reader runs them
+/// with its usual globals (`baseUrl`, `book`, `chapter`, `result`, `key`,
+/// `page`) and expects compact JSON back:
+///
+/// * [ideas] -> `{"bubbles":[{"key":"<md5:8>","count":12,"hot":true}],
+///   "chapterCount":34}` (also accepts a map of key -> count).
+/// * [comments] -> `{"comments":[{"id":"…","user":"…","text":"…",
+///   "likes":3,"time":"…"}],"total":12}`; `key` is the paragraph's md5 prefix.
+/// * [chapterComments] -> same shape as [comments] for chapter-end comments.
+/// * [reviews] -> same shape as [comments] for book reviews.
+/// * [replies] -> `{"replies":[{"id":"…","user":"…","text":"…",
+///   "likes":3,"time":"2026-01-01"}],"total":12,"hasMore":true,"next":2}`;
+///   `key` is the paragraph's md5 prefix and `commentId` is the parent comment
+///   whose replies are being paged.
+class LegadoCommentRule {
+  const LegadoCommentRule({
+    this.ideas = '',
+    this.comments = '',
+    this.chapterComments = '',
+    this.reviews = '',
+    this.replies = '',
+  });
+
+  final String ideas;
+  final String comments;
+  final String chapterComments;
+  final String reviews;
+  final String replies;
+
+  bool get hasIdeas => ideas.trim().isNotEmpty;
+  bool get hasComments =>
+      comments.trim().isNotEmpty || chapterComments.trim().isNotEmpty;
+  bool get hasReviews => reviews.trim().isNotEmpty;
+  bool get hasReplies => replies.trim().isNotEmpty;
+
+  static String _s(dynamic v) => v == null ? '' : v.toString();
+
+  factory LegadoCommentRule.fromJson(Map<String, dynamic> j) =>
+      LegadoCommentRule(
+        ideas: _s(j['ideas']),
+        comments: _s(j['comments']),
+        chapterComments: _s(j['chapterComments']),
+        reviews: _s(j['reviews']),
+        replies: _s(j['replies']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    if (ideas.isNotEmpty) 'ideas': ideas,
+    if (comments.isNotEmpty) 'comments': comments,
+    if (chapterComments.isNotEmpty) 'chapterComments': chapterComments,
+    if (reviews.isNotEmpty) 'reviews': reviews,
+    if (replies.isNotEmpty) 'replies': replies,
+  };
 }

@@ -764,7 +764,7 @@ void main() {
       expect(after, closeTo(before, 1));
     });
   }
-  testWidgets('章末空桶回退时引用与实际评论段落一致', (t) async {
+  testWidgets('没有章末桶时本章评论入口仍在，点开章末索引而不回退到最后正文段', (t) async {
     await open(
       t,
       docked: false,
@@ -777,10 +777,11 @@ void main() {
         ],
       ),
     );
+    expect(key('reader-scroll-chapter-comments'), findsOneWidget);
+    expect(calls, isEmpty);
     await tap(t, key('reader-scroll-chapter-comments'));
-    final quote = t.widget<ReaderIdeasSheet>(comments).quote;
-    expect(calls, ['a-1']);
-    expect(quote, contains('第 1 段'));
+    expect(calls, ['a-10000']);
+    expect(find.text('评论a-10000-0'), findsOneWidget);
   });
 
   for (final show in [false, true]) {

@@ -305,7 +305,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     // Suppress only text selection for the whole session, including pauses.
     // Keep the paragraph's existing ideas route available without a selection.
     if (_autoRead.isActive) {
-      final paraIndex = block.paraIndex;
+      final paraIndex = block.commentParaIndex;
       if (paraIndex == null || !_paragraphHasIdeas(paraIndex)) return;
       _pauseAutoTurn();
       await _showIdeas(focusParaIndex: paraIndex, anchor: position);
@@ -466,7 +466,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     // paragraph actually carries comments. Naming the block from the selection
     // start is what the other whole-paragraph actions already do.
     final pressedPara = selection.isWholeParagraph
-        ? _chapterLayout?.blockAtOffset(selection.start)?.paraIndex
+        ? _chapterLayout?.blockAtOffset(selection.start)?.commentParaIndex
         : null;
     final showIdeas = pressedPara != null && _paragraphHasIdeas(pressedPara);
     var anchor = _selectionBarAnchor;
@@ -677,7 +677,9 @@ extension _ReaderPageSelection on _ReaderPageState {
         if (block == null || textId == null) return;
         await _openListening(fromMs: block.startMs, textId: textId);
       case ReaderParagraphAction.ideas:
-        final paraIndex = layout.blockAtOffset(selection.start)?.paraIndex;
+        final paraIndex = layout
+            .blockAtOffset(selection.start)
+            ?.commentParaIndex;
         if (paraIndex == null) return;
         // Hand over the finger position: the panel uses it to keep the pressed
         // paragraph visible above the list, which is what the official

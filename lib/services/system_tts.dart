@@ -320,8 +320,7 @@ class SystemTtsPreferences {
   final firstBody = paragraphs
       .map((text) => text.trim())
       .firstWhere((text) => text.isNotEmpty, orElse: () => '');
-  if (firstBody.isNotEmpty &&
-      _withoutWhitespace(firstBody) == _withoutWhitespace(title)) {
+  if (firstBody.isNotEmpty && chapterTitlesMatch(firstBody, title)) {
     return (text: body, titleLength: 0);
   }
   return (
@@ -329,8 +328,6 @@ class SystemTtsPreferences {
     titleLength: title.length,
   );
 }
-
-String _withoutWhitespace(String value) => value.replaceAll(RegExp(r'\s+'), '');
 
 /// Length of the title prefix (the spoken title plus its '\n' separator)
 /// that precedes the body in [systemTtsSpokenText] output, or 0 when the

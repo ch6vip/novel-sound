@@ -81,9 +81,54 @@ class ParagraphIdeas {
   static const bubbleGateChannel = 3;
 }
 
+/// Paragraph-map keys at or above this value are chapter-level buckets, not
+/// body paragraphs. The official response uses 10000 for 章末章评; text-source
+/// adapters use 1000000 (`legadoChapterEndParaIndex`).
+const int chapterEndIdeaParaIndexFloor = 10000;
+
+/// Whether [paraIndex] addresses the chapter-end (章末章评) bucket rather than
+/// a body paragraph.
+bool isChapterEndIdeaParaIndex(int? paraIndex) =>
+    paraIndex != null && paraIndex >= chapterEndIdeaParaIndexFloor;
+
+/// The chapter-end aggregate bucket, if the payload carries one.
+ParagraphIdeas? chapterEndIdeaBucket(ChapterIdeas ideas) {
+  ParagraphIdeas? best;
+  for (final p in ideas.paragraphs) {
+    if (p.paraIndex < chapterEndIdeaParaIndexFloor) continue;
+    if (best == null || p.paraIndex > best.paraIndex) best = p;
+  }
+  return best;
+}
+
+/// Paragraph key of the chapter-end bucket when it has comments; null when
+/// the chapter has no genuine chapter-end bucket (never falls back to the
+/// last body paragraph).
+int? chapterEndIdeaParaIndex(ChapterIdeas ideas) {
+  final bucket = chapterEndIdeaBucket(ideas);
+  return bucket != null && bucket.count > 0 ? bucket.paraIndex : null;
+}
+
+/// Comment count of the chapter-end bucket (0 when none).
+int chapterEndIdeaCount(ChapterIdeas ideas) {
+  final bucket = chapterEndIdeaBucket(ideas);
+  return bucket != null && bucket.count > 0 ? bucket.count : 0;
+}
+
+/// Paragraph index the 本章评论 entry opens: the real chapter-end bucket when
+/// the chapter has one, otherwise this source's chapter-end index. Opening it
+/// never falls back to the last body paragraph; a chapter with no 章末章评
+/// shows the empty chapter discussion instead.
+int chapterEndIdeaTargetIndex(ChapterIdeas ideas) =>
+    chapterEndIdeaParaIndex(ideas) ?? ideas.chapterEndParaIndex;
+
 /// Every paragraph idea bucket for one chapter.
 class ChapterIdeas {
-  const ChapterIdeas({this.itemVersion = '', this.paragraphs = const []});
+  const ChapterIdeas({
+    this.itemVersion = '',
+    this.paragraphs = const [],
+    this.chapterEndParaIndex = chapterEndIdeaParaIndexFloor,
+  });
 
   static const empty = ChapterIdeas();
 
@@ -91,6 +136,11 @@ class ChapterIdeas {
   final String itemVersion;
 
   final List<ParagraphIdeas> paragraphs;
+
+  /// This source's chapter-end bucket key: 10000 for the official API, 1000000
+  /// for text (Legado) sources. Only used as the entry target when the payload
+  /// carries no chapter-end bucket with comments.
+  final int chapterEndParaIndex;
 
   bool get isEmpty => paragraphs.isEmpty;
   bool get isNotEmpty => paragraphs.isNotEmpty;
@@ -161,6 +211,7 @@ class ChapterIdeas {
     return ChapterIdeas(
       itemVersion: '${data['item_version'] ?? ''}',
       paragraphs: List.unmodifiable(paragraphs),
+      chapterEndParaIndex: chapterEndIdeaParaIndexFloor,
     );
   }
 }

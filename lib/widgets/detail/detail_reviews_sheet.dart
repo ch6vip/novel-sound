@@ -118,7 +118,7 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
   }
 
   void _onScroll() {
-    if (_loading || !_hasMore) return;
+    if (_loading || !_hasMore || _error != null) return;
     if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) {
       _loadMore();
     }
@@ -220,7 +220,8 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
           Divider(height: 1, color: palette.line),
           // 虚拟化评论列表
           Expanded(
-            child: _comments.isEmpty && !_loading
+            child:
+                _comments.isEmpty && !_loading && (!_hasMore || _error != null)
                 ? HomeStateView(
                     key: const Key('detail_reviews_state'),
                     icon: LucideIcons.message_square,
