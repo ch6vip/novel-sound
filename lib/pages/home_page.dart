@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_refresh.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -725,7 +726,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               null
           ? Colors.transparent
           : palette.canvas,
-      child: RefreshIndicator(
+      child: AppRefreshIndicator(
         color: HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         onRefresh: _refresh,
@@ -1042,6 +1043,12 @@ class _HomePageState extends ConsumerState<HomePage> {
         gridDelegate: homeShelfDelegate(context, gridWidth),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
+          final coverTag = (
+            identityHashCode(context),
+            item.kind,
+            item.id,
+            index,
+          );
           final key = '${item.kind}:${item.id}';
           return HomeEntrance(
             key: ValueKey(key),
@@ -1050,11 +1057,12 @@ class _HomePageState extends ConsumerState<HomePage> {
             animate: _entered.add(key),
             child: HomeMediaCard(
               item: item,
+              coverTag: coverTag,
               coverWidth: cardWidth,
               radius: radius,
               titleSize: classic ? 15 : homeCardTitleSize,
               archiveCode: classic ? null : homeFileCode(item),
-              onTap: () => _openItem(item),
+              onTap: () => _openItem(item, coverTag: coverTag),
             ),
           );
         }, childCount: entries.length),
@@ -1216,9 +1224,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  void _openItem(MediaItem item) {
+  void _openItem(MediaItem item, {Object? coverTag}) {
     if (!_allowsCard(item)) return;
-    openBookDetail(context, item);
+    openBookDetail(context, item, coverTag: coverTag);
   }
 
   Future<void> _resumeItem(MediaItem item) async {
