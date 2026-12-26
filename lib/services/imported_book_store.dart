@@ -25,6 +25,7 @@ import 'reader_epub_document.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_chapter_order.dart';
 import 'reader_history.dart';
+import 'reader_mark_migration.dart';
 import 'reader_mark_moves.dart';
 import 'reader_style_store.dart';
 import 'reader_underline_store.dart';
@@ -55,6 +56,15 @@ const _maxCoverAlphaScanPixels = 512 * 1000;
 const _coverJpegQuality = 90;
 
 typedef TxtEncodingSelector = Future<TxtEncoding?> Function(String fileName);
+
+typedef InstallTxtChapters =
+    Future<void> Function(
+      ReaderMarkMigration bookmarks,
+      ReaderMarkMigration underlines, {
+      required ReaderHistory history,
+      required Map<String, dynamic>? previousPosition,
+      required Map<String, dynamic> position,
+    });
 const _coverFilePattern = r'^cover\.(?:png|jpg|svg)$';
 const _coverHint =
     r'(?:^|[/_.~\-])(cover|frontcover|titlepage|title-page)(?:$|[/_.~\-])';
@@ -960,13 +970,7 @@ class ImportedBookStore {
     required TxtSplitOutcome split,
     ImportedBook? previous,
     Map<int, int> retainedChapters = const {},
-    ({
-      ReaderMarkMoves bookmarks,
-      ReaderMarkMoves underlines,
-      Future<void> Function(ImportedBook) prepare,
-      Future<void> Function() apply,
-    })?
-    marks,
+    Future<void> Function(ImportedBook, InstallTxtChapters install)? migrate,
   }) async {
     final existing = previous ?? await book(bookId);
     if (existing == null || existing.id != bookId || existing.format != 'txt') {
@@ -1050,15 +1054,44 @@ class ImportedBookStore {
         encoding: utf8,
         flush: true,
       );
-      if (marks != null) {
-        await marks.prepare(updated);
-        await _BookMigration.writeJournal(
-          staging,
-          marks.bookmarks,
-          marks.underlines,
-        );
+      if (migrate == null) {
+        await _installBook(staging, updated, existing);
+      } else {
+        await migrate(updated, (
+          bookmarks,
+          underlines, {
+          required history,
+          required previousPosition,
+          required position,
+        }) async {
+          await _BookMigration.writeJournal(
+            staging,
+            bookmarks.moves,
+            underlines.moves,
+            extra: {
+              if (previousPosition != null &&
+                  history.store == LibraryStore.instance) ...{
+                'oldHistory': previousPosition,
+                'newHistory': position,
+              },
+            },
+          );
+          Future<void> saveProgress() => history.save(
+            position,
+            createHistory: previousPosition != null,
+            requireWrite: true,
+          );
+          await _installBook(
+            staging,
+            updated,
+            existing,
+            onInstalled: (backup) => bookmarks.apply(
+              backup,
+              () => underlines.apply(backup, saveProgress),
+            ),
+          );
+        });
       }
-      await _installBook(staging, updated, existing, onInstalled: marks?.apply);
       return updated;
     } catch (_) {
       if (await staging.exists()) await staging.delete(recursive: true);

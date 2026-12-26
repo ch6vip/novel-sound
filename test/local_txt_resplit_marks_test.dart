@@ -1,295 +1,341 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/local_txt_resplitter.dart';
-import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
-import 'package:fqapp/services/reader_mark_moves.dart';
+import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
+import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
-class _FailingUnderlines extends ReaderUnderlineStore {
+class _FailingHistory extends MemoryReaderStore {
+  _FailingHistory({this.onWrite});
+  final Future<void> Function()? onWrite;
+
   @override
-  Future<void> moveMarks(ReaderMarkMoves moves, {bool undo = false}) async {
-    throw StateError('划线写入失败');
+  Future<void> addHistory(Map<String, dynamic> value) async {
+    await onWrite?.call();
+    throw const FileSystemException('模拟写入失败');
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const initial = '第一章 甲\n甲段。\n第二章 乙\n乙段。\n第三章 丙\n丙段。';
-  const pattern = r'^第.+章 .+$|^===.+===$';
-  late String source;
+  const pattern = r'^===.+===$';
+  const phrase = '青石桥';
+  const text = '=== 甲 ===\n序言。\n\n=== 乙 ===\n　　桥边🌙青石桥。\n\n  桥边🌙青石桥。\n末段。';
   late Directory root;
-  late ImportedBookStore store;
+  late ImportedBookStore books;
+  late ImportedBook book;
   late ReaderBookmarkStore bookmarks;
-  late ReaderUnderlineStore underlines;
+  late ReaderUnderlineStore marks;
+  late MemoryReaderStore history;
 
-  setUp(() async {
-    SharedPreferences.setMockInitialValues({});
-    root = await Directory.systemTemp.createTemp('resplit-marks-');
-    Hive.init('${root.path}/hive');
-    ReaderBookmarkStore.hiveReady = true;
-    ReaderUnderlineStore.hiveReady = true;
-    ReaderStyleStore.instance.resetForTesting(
-      supportDirectoryProvider: () async => root,
-    );
-    store = ImportedBookStore(rootDirectoryProvider: () async => root);
-    bookmarks = ReaderBookmarkStore();
-    underlines = ReaderUnderlineStore();
-    source = initial;
-    PlatformChannels.invoke = (channel, method, arguments) async {
-      if (channel != 'fqapp/local_books') return null;
-      if (method == 'retainPickedBook' || method == 'confirmPickedBook') {
-        return true;
-      }
-      if (method != 'pickBookFile' && method != 'readBookSource') return null;
-      final bytes = utf8.encode(source);
-      return {
-        'name': '重切.txt',
-        'bytes': bytes,
-        'byteLength': bytes.length,
-        if (method == 'pickBookFile') 'sourceToken': 'grant',
-      };
-    };
-  });
-
-  tearDown(() async {
-    PlatformChannels.invoke = null;
-    ReaderStyleStore.instance.resetForTesting();
-    await Hive.close();
-    ReaderBookmarkStore.hiveReady = false;
-    ReaderUnderlineStore.hiveReady = false;
-    await root.delete(recursive: true);
-  });
-
-  Future<TxtResplitResult> resplit(String id) => LocalTxtResplitter.resplit(
-    bookId: id,
-    customPattern: pattern,
-    bookStore: store,
-    readerStore: MemoryReaderStore(),
-    bookmarkStore: bookmarks,
-    underlineStore: underlines,
-  );
-
-  Future<void> bookmark(ImportedBook book, int index, {int offset = 0}) {
-    final chapter = book.chapters[index];
-    return bookmarks.add(
-      ReaderBookmark(
-        bookId: book.id,
-        chapterId: chapter.itemId,
-        title: chapter.title,
-        text: chapter.title,
-        note: '笔记 ${chapter.title}',
-        sourceOffset: offset,
-        createdAt: 100 - index,
+  Future<ReaderChapterLayout> layout(ImportedBook item, int index) async {
+    final ch = item.chapters[index];
+    return ReaderChapterLayout(
+      title: ch.title,
+      content: ChapterContent.fromPlainText(
+        await books.chapterText(item.id, ch.itemId),
+      ),
+      spec: ReaderLayoutSpec(
+        viewport: const Size(480, 600),
+        textScaler: TextScaler.noScaling,
+        preferences: const ReaderPreferences(),
+        fontFamily: null,
       ),
     );
   }
 
-  test('插入序章后重切目录，保留相邻章首的书签和笔记', () async {
-    final book = (await store.pickAndImport())!;
-    await bookmark(book, 1);
-    await bookmark(book, 0);
-    source = '第零章 序\n序段。\n$initial';
-    final refreshed = (await store.bookForReading(book.id))!;
-    expect(refreshed.chapters, hasLength(4));
-    final result = await resplit(book.id);
-    expect(result.migratedBookmarks, 2);
-    final persisted = (await store.book(book.id))!;
-    final marks = await bookmarks.loadBook(book.id);
-    expect(marks, hasLength(2));
-    for (var i = 0; i < 2; i++) {
-      expect(marks[i].chapterId, persisted.chapters[i + 1].itemId);
-      expect(marks[i].note, '笔记 ${persisted.chapters[i + 1].title}');
-      expect(marks[i].sourceOffset, 0);
-    }
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    root = await Directory.systemTemp.createTemp('txt-resplit-marks-');
+    ReaderStyleStore.instance.resetForTesting(
+      supportDirectoryProvider: () async => root,
+    );
+    books = ImportedBookStore(rootDirectoryProvider: () async => root);
+    Hive.init('${root.path}/hive');
+    ReaderBookmarkStore.hiveReady = ReaderUnderlineStore.hiveReady = true;
+    bookmarks = ReaderBookmarkStore();
+    marks = ReaderUnderlineStore(maxEntries: 4);
+    history = MemoryReaderStore();
+    book = await books.importBytes(
+      fileName: '合成试读.txt',
+      bytes: Uint8List.fromList(utf8.encode(text)),
+    );
+    expect(book.chapters, hasLength(1));
   });
 
-  test('外部删除首章后重切，不复用已删除章节的标记 ID', () async {
-    final book = (await store.pickAndImport())!;
-    await bookmark(book, 0);
-    final removed = book.chapters.first.itemId;
-    source = initial.substring(initial.indexOf('第二章'));
-    final refreshed = (await store.bookForReading(book.id))!;
-    expect(refreshed.chapters, hasLength(2));
-    final result = await resplit(book.id);
-    expect(result.book.chapters.map((c) => c.itemId), isNot(contains(removed)));
-    expect((await bookmarks.loadBook(book.id)).single.chapterId, removed);
+  tearDown(() async {
+    ReaderStyleStore.instance.resetForTesting();
+    ReaderBookmarkStore.hiveReady = ReaderUnderlineStore.hiveReady = false;
+    await Hive.close();
+    await root.delete(recursive: true);
   });
 
-  test('在同文段中新增切点时保留每条划线的位置、颜色与笔记', () async {
-    source = '第一章 甲\n甲段。\n=== 新节 ===\n重复。\n重复。\n第二章 乙\n乙段。';
-    final book = (await store.pickAndImport())!;
-    expect(book.chapters, hasLength(2));
-    for (final start in [source.indexOf('重复'), source.lastIndexOf('重复')]) {
-      await underlines.addRange(
+  Future<TxtResplitResult> split({String rule = pattern}) =>
+      LocalTxtResplitter.resplit(
+        bookId: book.id,
+        customPattern: rule,
+        bookStore: books,
+        readerStore: history,
+        bookmarkStore: bookmarks,
+        underlineStore: marks,
+      );
+
+  Future<void> annotate() async {
+    final original = await layout(book, 0);
+    final id = book.chapters.single.itemId;
+    final blocks = original.projectionSourceBlocks;
+    for (final i in [0, 1]) {
+      final block = blocks[4 + i];
+      final start = block.sourceStart + block.sourceText.indexOf(phrase);
+      expect(original.sourceTextInRange(start, start + phrase.length), phrase);
+      await marks.addRange(
         ReaderRangeUnderline(
           bookId: book.id,
-          chapterId: book.chapters.first.itemId,
+          chapterId: id,
           start: start,
-          end: start + 2,
-          text: '重复',
-          color: 0xff123456,
-          note: '第 $start 字',
+          end: start + phrase.length,
+          text: phrase,
+          note: '笔记$i',
+          color: 0xff112233 + i,
+          createdAt: 100 + i,
         ),
       );
+      if (i == 1) {
+        await bookmarks.add(
+          ReaderBookmark(
+            bookId: book.id,
+            chapterId: id,
+            title: '正文',
+            text: phrase,
+            sourceOffset: start,
+            createdAt: 120,
+            note: '第二处',
+          ),
+        );
+        await marks.add(
+          ReaderUnderline(
+            bookId: book.id,
+            chapterId: id,
+            blockIndex: 4,
+            text: block.sourceText,
+            note: '整段',
+            color: 0xff556677,
+            createdAt: 110,
+          ),
+        );
+      }
     }
-    final result = await resplit(book.id);
-    final newId = result.book.chapters[1].itemId;
-    final ranges = await underlines.loadRanges(book.id, newId);
-    expect(ranges, hasLength(2));
-    for (final start in [source.indexOf('重复'), source.lastIndexOf('重复')]) {
-      final range = ranges.singleWhere((r) => r.note == '第 $start 字');
-      expect(range.start, start - source.indexOf('==='));
-      expect(range.color, 0xff123456);
-    }
-  });
+  }
 
-  test('含空行和缩进的重复段落重切后，笔记仍在对应段落', () async {
-    source = '第一章 甲\n甲段。\n\n  === 新节 ===\n\n  重复。\n\t重复。\n第二章 乙\n乙段。';
-    final book = (await store.pickAndImport())!;
-    for (final index in [2, 3]) {
-      await underlines.add(
-        ReaderUnderline(
-          bookId: book.id,
-          chapterId: book.chapters.first.itemId,
-          blockIndex: index,
-          text: '重复。',
-          color: 0xff123456,
-          note: '段落 $index',
-        ),
+  test('同文两处分别保留位置、颜色、笔记、时间与整段划线，合章后仍能定位', () async {
+    const other = ReaderRangeUnderline(
+      bookId: 'other',
+      chapterId: 'other:0',
+      start: 0,
+      end: 1,
+      text: '另',
+      note: '保留',
+    );
+    await marks.addRange(other);
+    await annotate();
+    final anchor = (await bookmarks.loadBook(book.id)).single;
+    history.entry = {
+      'id': book.id,
+      'kind': 'book',
+      'chapterId': anchor.chapterId,
+      'textOffset': anchor.sourceOffset,
+      'positionVersion': 2,
+    };
+    final first = await split();
+    expect(first.migratedUnderlines, 3);
+    for (final index in [1, 0]) {
+      final updated = index == 1
+          ? first.book
+          : (await split(rule: r'^不存在$')).book;
+      final ch = updated.chapters[index];
+      final target = await layout(updated, index);
+      final blocks = target.projectionSourceBlocks;
+      final ranges = await marks.loadRanges(book.id, ch.itemId);
+      expect(ranges, hasLength(2));
+      final base = index == 1 ? 1 : 4;
+      for (final i in [0, 1]) {
+        final block = blocks[base + i];
+        final r = ranges[i];
+        expect(r.start, block.sourceStart + block.sourceText.indexOf(phrase));
+        expect(target.sourceTextInRange(r.start, r.end), phrase);
+        expect(r.note, '笔记$i');
+        expect(r.color, 0xff112233 + i);
+        expect(r.createdAt, 100 + i);
+      }
+      final paragraph = (await marks.loadBook(book.id)).single;
+      expect(paragraph.chapterId, ch.itemId);
+      expect(paragraph.blockIndex, base);
+      expect(paragraph.note, '整段');
+      expect(paragraph.color, 0xff556677);
+      final bookmark = (await bookmarks.loadBook(book.id)).single;
+      expect(bookmark.chapterId, ch.itemId);
+      expect(bookmark.sourceOffset, ranges.last.start);
+      expect(bookmark.note, '第二处');
+      expect(history.entry!['chapterId'], ch.itemId);
+      expect(history.entry!['textOffset'], ranges.last.start);
+      expect(
+        (await marks.loadBookRanges('other')).single.toMap(),
+        other.toMap(),
       );
     }
-    const display = '第一章 甲\n甲段。\n=== 新节 ===\n重复。\n重复。';
-    await bookmark(book, 0, offset: display.lastIndexOf('重复'));
-    final result = await resplit(book.id);
-    final newId = result.book.chapters[1].itemId;
-    final lines = await underlines.load(book.id, newId);
-    expect(lines, hasLength(2));
-    for (final index in [2, 3]) {
-      final line = lines.values.singleWhere((l) => l.note == '段落 $index');
-      expect(line.blockIndex, index - 2);
-      expect(line.color, 0xff123456);
-    }
-    final mark = (await bookmarks.loadBook(book.id)).single;
-    expect(mark.chapterId, newId);
-    expect(mark.sourceOffset, '=== 新节 ===\n重复。\n'.length);
   });
 
-  test('正文首行只以补题开头时，不跳过正文前几个字', () async {
-    source = '正文开头的前言。\n=== 新节 ===\n段落一。\n=== 次节 ===\n段落二。';
-    final book = (await store.pickAndImport())!;
-    expect(book.chapters.single.title, '正文');
-    await bookmark(book, 0, offset: '正文\n正文开头的前言。\n=== 新节 ===\n'.length);
-    final result = await resplit(book.id);
-    expect(result.book.chapters[1].title, '=== 新节 ===');
-    final mark = (await bookmarks.loadBook(book.id)).single;
-    expect(mark.chapterId, result.book.chapters[1].itemId);
-    expect(mark.sourceOffset, '=== 新节 ===\n'.length);
-  });
-
-  test('跨越新增切点的划线保留笔记，不误绑到同章同文片段', () async {
-    source = '第一章 甲\n重复。\n=== 旧段\n重复。\n=== 新节 ===\n乙段。\n第二章 丙\n丙段。';
-    final book = (await store.pickAndImport())!;
-    const selection = '重复。\n===';
-    final start = source.lastIndexOf(selection);
-    await underlines.addRange(
+  test('跨段选区按阅读器的原文坐标迁移，保留空行两侧的确切位置', () async {
+    final original = await layout(book, 0);
+    final blocks = original.projectionSourceBlocks;
+    final start = blocks[4].sourceStart + 2;
+    final end = blocks[5].sourceStart + 2;
+    final snippet = original.sourceTextInRange(start, end);
+    await marks.addRange(
       ReaderRangeUnderline(
         bookId: book.id,
-        chapterId: book.chapters.first.itemId,
+        chapterId: book.chapters.single.itemId,
         start: start,
-        end: start + selection.length,
-        text: selection,
-        note: '仅指后一处',
+        end: end,
+        text: snippet,
+        note: '跨段',
       ),
     );
-    final result = await resplit(book.id);
-    expect(result.migratedUnderlines, 0);
-    final mark = (await underlines.loadBookRanges(book.id)).single;
-    expect(
-      result.book.chapters.map((c) => c.itemId),
-      isNot(contains(mark.chapterId)),
-    );
-    expect(mark.note, '仅指后一处');
-    expect(mark.start, start);
+    final result = await split();
+    final saved = (await marks.loadBookRanges(book.id)).single;
+    final after = await layout(result.book, 1);
+    expect(saved.start, after.projectionSourceBlocks[1].sourceStart + 2);
+    expect(saved.end, after.projectionSourceBlocks[2].sourceStart + 2);
+    expect(after.sourceTextInRange(saved.start, saved.end), snippet);
+    expect(saved.note, '跨段');
   });
 
-  test('目录重切被打断后，重启补完划线迁移且不重复移动书签', () async {
-    source = '第一章 甲\n甲段。\n=== 新节 ===\n乙段。\n第二章 丙\n丙段。';
-    final book = (await store.pickAndImport())!;
-    final start = source.indexOf('乙段');
-    await bookmark(book, 0, offset: start);
-    final line = ReaderRangeUnderline(
+  test('选区会被新章节截断时拒绝重切，保留完整原文与笔记', () async {
+    final original = await layout(book, 0);
+    final blocks = original.projectionSourceBlocks;
+    final start = blocks[2].sourceStart;
+    final end = blocks[4].sourceStart + 2;
+    final range = ReaderRangeUnderline(
       bookId: book.id,
-      chapterId: book.chapters.first.itemId,
+      chapterId: book.chapters.single.itemId,
       start: start,
-      end: start + 2,
-      text: '乙段',
-      note: '我的划线',
+      end: end,
+      text: original.sourceTextInRange(start, end),
+      note: '不能拆掉',
     );
-    await underlines.addRange(line);
-    final journal = File('${book.directory}/migration.json');
-    final backup = Directory('${journal.parent.parent.path}/.${book.id}.bak');
-    String? savedJournal;
-    void capture() {
-      savedJournal ??= journal.readAsStringSync();
-    }
-
-    bookmarks.changes.addListener(capture);
-    try {
-      await resplit(book.id);
-    } finally {
-      bookmarks.changes.removeListener(capture);
-    }
-    expect(savedJournal, isNotNull);
-    expect(await journal.exists(), isFalse);
-
-    // Replay a kill between writing destination ranges and removing old keys.
-    await underlines.addRange(line);
-    expect(await underlines.loadBookRanges(book.id), hasLength(2));
-    await backup.create();
-    await journal.writeAsString(savedJournal!, flush: true);
-    final reboot = ImportedBookStore(rootDirectoryProvider: () async => root);
-    final persisted = (await reboot.book(book.id))!;
-    final target = persisted.chapters[1].itemId;
-    final mark = (await bookmarks.loadBook(book.id)).single;
-    expect(mark.chapterId, target);
-    expect(mark.note, '笔记 第一章 甲');
-    final recovered = (await underlines.loadBookRanges(book.id)).single;
-    expect(recovered.chapterId, target);
-    expect(recovered.note, '我的划线');
-    expect(recovered.start, '=== 新节 ===\n'.length);
-    expect(await journal.exists(), isFalse);
-    expect(await backup.exists(), isFalse);
+    await marks.addRange(range);
+    await expectLater(split(), throwsFormatException);
+    expect((await marks.loadBookRanges(book.id)).single.toMap(), range.toMap());
+    expect((await books.book(book.id))!.chapters, hasLength(1));
+    expect(history.entry, isNull);
   });
 
-  test('划线写入失败时，书签和目录都回到重切前', () async {
-    source = '第一章 甲\n甲段。\n=== 新节 ===\n乙段。\n第二章 丙\n丙段。';
-    final book = (await store.pickAndImport())!;
-    final start = source.indexOf('乙段');
-    await bookmark(book, 0, offset: start);
-    underlines = _FailingUnderlines();
-    await underlines.addRange(
-      ReaderRangeUnderline(
-        bookId: book.id,
-        chapterId: book.chapters.first.itemId,
-        start: start,
-        end: start + 2,
-        text: '乙段',
-      ),
-    );
-    await expectLater(resplit(book.id), throwsStateError);
-    expect((await store.book(book.id))!.chapters, hasLength(2));
+  test('划线库不可用时还原先前写入的书签，恢复存储后可以重试', () async {
+    await annotate();
     final mark = (await bookmarks.loadBook(book.id)).single;
-    expect(mark.chapterId, book.chapters.first.itemId);
-    expect(mark.sourceOffset, start);
-    expect(mark.note, '笔记 第一章 甲');
+    ReaderUnderlineStore.hiveReady = false;
+    await expectLater(split(), throwsStateError);
+    ReaderUnderlineStore.hiveReady = true;
+    expect((await bookmarks.loadBook(book.id)).single.toMap(), mark.toMap());
+    expect((await books.book(book.id))!.chapters, hasLength(1));
+    expect((await split()).migratedUnderlines, 3);
+  });
+
+  test('进度写入失败时回滚书签、两类划线和章节文件', () async {
+    await annotate();
+    var reachedCommit = false;
+    history = _FailingHistory(
+      onWrite: () async {
+        reachedCommit = true;
+        expect((await books.book(book.id))!.chapters, hasLength(2));
+      },
+    );
+    final manifest = File('${book.directory}/book.json');
+    final original = await manifest.readAsString();
+    final ranges = await marks.loadBookRanges(book.id);
+    final paragraph = (await marks.loadBook(book.id)).single;
+    final bookmark = (await bookmarks.loadBook(book.id)).single;
+    await expectLater(split(), throwsA(isA<FileSystemException>()));
+    expect(reachedCommit, isTrue);
+    await Hive.close();
+    expect(
+      Directory(
+        book.directory,
+      ).listSync().where((f) => f.path.endsWith('.resplit.json')),
+      isEmpty,
+    );
+    expect(await manifest.readAsString(), original);
+    expect(await books.chapterText(book.id, book.chapters.single.itemId), text);
+    expect(
+      (await marks.loadBookRanges(book.id)).map((m) => m.toMap()),
+      unorderedEquals(ranges.map((m) => m.toMap())),
+    );
+    expect((await marks.loadBook(book.id)).single.toMap(), paragraph.toMap());
+    expect(
+      (await bookmarks.loadBook(book.id)).single.toMap(),
+      bookmark.toMap(),
+    );
+  });
+
+  test('合并到同一目标位置的书签不能相互覆盖', () async {
+    // The generated 正文 heading and the first line share the first file byte.
+    for (final offset in [0, 3]) {
+      await bookmarks.add(
+        ReaderBookmark(
+          bookId: book.id,
+          chapterId: book.chapters.single.itemId,
+          title: '正文',
+          text: '开头',
+          sourceOffset: offset,
+          note: '笔记$offset',
+          createdAt: offset + 1,
+        ),
+      );
+    }
+    await expectLater(split(), throwsFormatException);
+    expect(
+      (await bookmarks.loadBook(book.id)).map((m) => m.note),
+      unorderedEquals(['笔记0', '笔记3']),
+    );
+    expect((await books.book(book.id))!.chapters, hasLength(1));
+    expect(history.entry, isNull);
+  });
+
+  test('回滚时 Hive 也不能写入则保留该书的原始标记副本', () async {
+    await annotate();
+    final ranges = await marks.loadBookRanges(book.id);
+    history = _FailingHistory(onWrite: Hive.close);
+    await expectLater(split(), throwsFormatException);
+    expect((await books.book(book.id))!.chapters, hasLength(1));
+    final files = Directory(
+      book.directory,
+    ).listSync().where((f) => f.path.endsWith('.resplit.json'));
+    expect(files, hasLength(2));
+    final copy = <String, dynamic>{};
+    for (final f in files) {
+      copy.addAll(
+        jsonDecode(await File(f.path).readAsString()) as Map<String, dynamic>,
+      );
+    }
+    for (final mark in ranges) {
+      expect(copy[mark.key], mark.toMap());
+    }
+    history = MemoryReaderStore();
+    await expectLater(split(), throwsFormatException);
+    for (final file in files) {
+      expect(await file.exists(), isTrue);
+    }
   });
 }

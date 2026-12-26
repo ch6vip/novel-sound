@@ -142,7 +142,7 @@ extension ImportedBookSource on ImportedBookStore {
     ImportedBook next,
     ImportedBook? previous, {
     _Refresh? refresh,
-    Future<void> Function()? onInstalled,
+    Future<void> Function(Directory backup)? onInstalled,
   }) async {
     final token = next._sourceToken;
     final oldToken = previous?._sourceToken;
@@ -158,6 +158,14 @@ extension ImportedBookSource on ImportedBookStore {
     }
     final retaining = token != null && token != oldToken;
     try {
+      // Failed Hive rollback can leave the only copy of the original notes
+      // alongside the old TXT. Neither refresh nor resplit may discard it.
+      if (previous?.format == 'txt' &&
+          await target
+              .list(followLinks: false)
+              .any((entry) => entry.path.endsWith('.resplit.json'))) {
+        throw const FormatException('此书有尚未还原的阅读标记副本，已停止更新');
+      }
       if (retaining) {
         final retained = await ImportedBookStore._picker.invokeMethod<bool>(
           'retainPickedBook',
@@ -184,7 +192,7 @@ extension ImportedBookSource on ImportedBookStore {
         staging.renameSync(target.path);
         _chapterManifests.remove(next.id);
         await migration?.apply();
-        await onInstalled?.call();
+        await onInstalled?.call(backup);
       } catch (_) {
         if (previous != null) {
           if (target.existsSync()) target.renameSync(staging.path);
