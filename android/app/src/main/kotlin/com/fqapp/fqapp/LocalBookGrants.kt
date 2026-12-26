@@ -3,6 +3,7 @@ package com.fqapp.fqapp
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.util.JsonReader
 import android.util.Log
 import java.io.File
@@ -12,29 +13,41 @@ import java.io.File
  * several imported books and the export directory at the same time.
  * All mutations run on the plugins' I/O threads.
  */
-internal class LocalBookGrants(private val context: Context) {
+internal class LocalBookGrants(private val context: Context, sdk: Int = Build.VERSION.SDK_INT) {
     private val sources = context.getSharedPreferences("local_book_sources", 0)
     private val resolver = context.contentResolver
     private val picking = mutableMapOf<String, Int>()
+    // UriGrantsManagerService silently prunes old grants above the per-package
+    // limit. Leave two slots for the current and next export directory.
+    private val bookGrantLimit = (if (sdk >= Build.VERSION_CODES.R) 512 else 128) - 2
 
     fun document(token: String): String? = sources.getString("document:$token", null)
 
     // The picker proxy is still alive until Outcome.release(). Record new
     // grants BEFORE taking them so a kill during selection/confirmation is safe.
     @Synchronized
-    fun beginBatch(uris: Collection<Uri>): Set<Uri> {
+    fun beginBatch(uris: Collection<Uri>, onLimit: (Uri) -> Unit = {}): Set<Uri> {
         val candidates = uris.filter { it.scheme == "content" }.toSet()
-        val existing = runCatching {
-            resolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri }.toSet()
-        }.getOrNull() ?: return emptySet()
+        val persisted = runCatching { resolver.persistedUriPermissions }.getOrNull() ?: return emptySet()
+        val existing = persisted.filter { it.isReadPermission }.map { it.uri }.toSet()
+        var remaining = bookGrantLimit - persisted.size
         val fresh = candidates - existing
         val recorded = fresh.isEmpty() || sources.edit().apply {
             fresh.forEach { putBoolean("owned:$it", true) }
         }.commit()
         val batch = candidates.filterTo(mutableSetOf()) { uri ->
-            uri in existing || (recorded && runCatching {
-                resolver.takePersistableUriPermission(uri, READ)
-            }.isSuccess)
+            when {
+                uri in existing -> true
+                remaining <= 0 -> {
+                    onLimit(uri)
+                    false
+                }
+                recorded && runCatching { resolver.takePersistableUriPermission(uri, READ) }.isSuccess -> {
+                    remaining--
+                    true
+                }
+                else -> false
+            }
         }
         for (uri in batch) {
             val key = uri.toString()

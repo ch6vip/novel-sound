@@ -1070,10 +1070,11 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
       final local = _isLocalBook;
       var chapters = _sourceChapters;
       if (local) {
+        final route = ModalRoute.of(context);
         final book = await LocalBookUpdateActions(
           context,
         ).bookForReading(_importedBooks, widget.bookId);
-        if (!mounted) return;
+        if (!mounted || route?.isCurrent == false) return;
         if (book == null || book.chapters.isEmpty) {
           _snack('本地书籍不存在或已损坏，请重新导入后重试');
           return;

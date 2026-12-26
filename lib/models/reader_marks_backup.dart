@@ -17,6 +17,7 @@ class LocalBookMarksInfo {
     this.format = '',
     this.chapterCount = 0,
     this.chapterFingerprints,
+    this.legacyChapterCounts = const {},
   });
 
   final String sourceBookId;
@@ -26,28 +27,53 @@ class LocalBookMarksInfo {
   final int chapterCount;
 
   /// Only legacy backups omit this field. Missing entries in a newer backup
-  /// are unverifiable and must never fall back to a chapter number.
+  /// are unverifiable unless explicitly preserved from a legacy backup.
   final Map<String, LocalChapterFingerprint>? chapterFingerprints;
 
-  static Map<String, LocalChapterFingerprint>? mergeFingerprints(
+  /// When merging backup generations, retain the original catalogue length
+  /// only for chapters whose marks all came from a positional backup.
+  final Map<String, int> legacyChapterCounts;
+
+  static ({
+    Map<String, LocalChapterFingerprint>? fingerprints,
+    Map<String, int> legacyChapterCounts,
+  })
+  mergeChapters(
     LocalBookMarksInfo? first,
     LocalBookMarksInfo? other, {
     required Set<String> chapterIds,
     required Set<String> otherIds,
   }) {
-    final current = first?.chapterFingerprints;
-    final older = other?.chapterFingerprints;
-    if (current == null && older == null) return null;
-    // If both backups hold marks from a chapter, both must verify its text.
-    // This also keeps unresolved conflicts unresolved across repeated merges.
-    final merged = <String, LocalChapterFingerprint>{
-      for (final id in chapterIds) id: ?current?[id],
-      for (final id in otherIds) id: ?older?[id],
-    };
-    for (final id in chapterIds.intersection(otherIds)) {
-      if (current?[id] != older?[id]) merged.remove(id);
+    if (first?.chapterFingerprints == null &&
+        other?.chapterFingerprints == null &&
+        (first?.chapterCount ?? 0) == (other?.chapterCount ?? 0)) {
+      return (fingerprints: null, legacyChapterCounts: const {});
     }
-    return merged;
+    ({LocalChapterFingerprint? fingerprint, int? count}) reference(
+      LocalBookMarksInfo? book,
+      String id,
+    ) => (
+      fingerprint: book?.chapterFingerprints?[id],
+      count: book == null || book.chapterFingerprints == null
+          ? book?.chapterCount ?? 0
+          : book.legacyChapterCounts[id],
+    );
+
+    final fingerprints = <String, LocalChapterFingerprint>{};
+    final counts = <String, int>{};
+    for (final id in chapterIds.union(otherIds)) {
+      final ref = reference(chapterIds.contains(id) ? first : other, id);
+      // Conflicts and missing modern digests must remain unverified, even
+      // when the same backup is merged into the result again.
+      if (chapterIds.contains(id) &&
+          otherIds.contains(id) &&
+          ref != reference(other, id)) {
+        continue;
+      }
+      if (ref.fingerprint case final value?) fingerprints[id] = value;
+      if (ref.count case final count?) counts[id] = count;
+    }
+    return (fingerprints: fingerprints, legacyChapterCounts: counts);
   }
 
   Map<String, Object> toJson() => {
@@ -65,6 +91,8 @@ class LocalBookMarksInfo {
             'textSha256': entry.value.textSha256,
           },
       },
+    if (legacyChapterCounts.isNotEmpty)
+      'legacyChapterCounts': legacyChapterCounts,
   };
 
   static final _hash = RegExp(r'^[a-f0-9]{64}$');
@@ -110,6 +138,25 @@ class LocalBookMarksInfo {
         );
       }
     }
+    final counts = <String, int>{};
+    if (raw.containsKey('legacyChapterCounts')) {
+      final entries = raw['legacyChapterCounts'];
+      if (fingerprints == null || entries is! Map || entries.length > 30000) {
+        return null;
+      }
+      for (final entry in entries.entries) {
+        final id = entry.key;
+        final count = entry.value;
+        if (id is! String ||
+            id.isEmpty ||
+            fingerprints.containsKey(id) ||
+            count is! int ||
+            count < 0) {
+          return null;
+        }
+        counts[id] = count;
+      }
+    }
     return LocalBookMarksInfo(
       sourceBookId: sourceBookId,
       title: title,
@@ -117,6 +164,7 @@ class LocalBookMarksInfo {
       format: format,
       chapterCount: chapterCount,
       chapterFingerprints: fingerprints,
+      legacyChapterCounts: counts,
     );
   }
 }

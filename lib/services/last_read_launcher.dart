@@ -102,7 +102,8 @@ Future<void> onLocalBookUpdated(ImportedBook book) async {
 }
 
 /// Opens a local imported TXT/EPUB book directly in [ReaderPage] at its saved
-/// position. Returns `false` if the local book files are missing or empty.
+/// position. Returns `false` for unavailable files or if the user navigated
+/// away while the provider was reading the original file.
 Future<bool> openLocalBook(
   BuildContext context,
   MediaItem item, {
@@ -110,24 +111,25 @@ Future<bool> openLocalBook(
   ImportedBookStore? bookStore,
 }) async {
   final store = bookStore ?? ImportedBookStore.instance;
+  final route = ModalRoute.of(context);
   final book = await LocalBookUpdateActions(
     context,
   ).bookForReading(store, item.id);
-  if (!context.mounted) return false;
+  if (!context.mounted || route?.isCurrent == false) return false;
   if (book == null || book.chapters.isEmpty) return false;
   final resolvedStore = readerStore ?? LibraryStore.instance;
   Map<String, dynamic>? saved;
   try {
     saved = await ReaderHistory(resolvedStore).load(book.id);
   } catch (_) {}
-  if (!context.mounted) return false;
+  if (!context.mounted || route?.isCurrent == false) return false;
   final chapterId = (saved?['chapterId'] ?? saved?['episodeId'])?.toString();
   var startIndex = book.chapters.indexWhere(
     (chapter) => chapter.itemId == chapterId,
   );
   if (startIndex < 0) {
     await ReaderChapterOrder.instance.load();
-    if (!context.mounted) return false;
+    if (!context.mounted || route?.isCurrent == false) return false;
     final episode = num.tryParse(saved?['episode']?.toString() ?? '');
     // When a chapter was removed, its old slot may belong to another chapter.
     if ((chapterId == null || chapterId.isEmpty) &&
@@ -150,7 +152,9 @@ Future<bool> openLocalBook(
   }
   if (book.format == 'pdf') {
     final pdfFile = await store.pdfSourceFile(book.id);
-    if (!context.mounted || pdfFile == null) return false;
+    if (!context.mounted || route?.isCurrent == false || pdfFile == null) {
+      return false;
+    }
     final savedPage = num.tryParse(
       saved?['episode']?.toString() ?? '',
     )?.toInt();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -163,6 +164,77 @@ void main() {
       expect(await result, isFalse);
       expect(tester.takeException(), isNull);
     }
+  });
+
+  testWidgets('原文件读取期间打开新页面，迟到的开书请求不会覆盖新页面或提示文件不可用', (tester) async {
+    await prepareReaderPortTestConfiguration(tester, localBookUpdates: true);
+    const picker = MethodChannel('fqapp/local_books');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final started = Completer<void>();
+    final response = Completer<void>();
+    final finished = Completer<void>();
+    final file = {
+      'name': '慢速.txt',
+      'bytes': utf8.encode('第一章 开始\n正文。\n\n第二章 继续\n更多正文。'),
+      'sourceToken': 'source',
+    };
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      if (call.method == 'readBookSource') {
+        started.complete();
+        await response.future;
+        return file;
+      }
+      return switch (call.method) {
+        'pickBookFile' => file,
+        'retainPickedBook' => true,
+        _ => null,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(picker, null));
+    late ImportedBook book;
+    await completeReaderIo(tester, () async {
+      await LibraryStore.instance.init();
+      await ShelfStore.instance.init();
+      book = (await ImportedBookStore.instance.pickAndImport())!;
+    });
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                await openBookDetail(context, book.toMediaItem());
+                finished.complete();
+              },
+              child: const Text('读书'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('读书'));
+    await completeReaderIo(tester, () => started.future);
+    final navigator = Navigator.of(tester.element(find.text('读书')));
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('其他页面')),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    expect(find.text('其他页面'), findsOneWidget);
+    response.complete();
+    await completeReaderIo(tester, () => finished.future);
+    await pumpReaderAndSettle(tester);
+    expect(find.text('其他页面'), findsOneWidget);
+    expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+    expect(find.text('本地书籍文件不可用', skipOffstage: false), findsNothing);
+    navigator.pop();
+    await pumpReaderAndSettle(tester);
+    expect(find.text('读书'), findsOneWidget);
+    expect(find.text('本地书籍文件不可用'), findsNothing);
   });
 
   testWidgets('开书遇到同段修改可保留本机副本，再次打开可明确改用原文件', (tester) async {
@@ -584,6 +656,89 @@ void main() {
     expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
     await pumpReaderWidget(tester, const SizedBox.shrink());
   });
+
+  for (final dark in [false, true]) {
+    testWidgets('书架导入提示只保留副本的文件名（${dark ? '深色大字' : '浅色'}）', (tester) async {
+      await prepareReaderPortTestConfiguration(tester, localBookUpdates: true);
+      final shelf = ShelfStore.instance;
+      await tester.runAsync(() async {
+        await LibraryStore.instance.init();
+        await shelf.init();
+      });
+      final name = dark ? '海上来信.txt' : '山中来信.txt';
+      final saved = PlatformChannels.invoke;
+      addTearDown(() => PlatformChannels.invoke = saved);
+      addTearDown(
+        () => completeReaderIo(
+          tester,
+          () => shelf.removeKeys([
+            for (final r in shelf.records())
+              if ('${r.item.title}.txt' == name) ShelfStore.keyOf(r.item),
+          ]),
+        ),
+      );
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      PlatformChannels.invoke = (channel, method, args) async {
+        if (channel != 'fqapp/local_books') {
+          return saved?.call(channel, method, args);
+        }
+        return switch (method) {
+          'pickBookFiles' => [
+            {'name': name, 'token': 'copy'},
+          ],
+          'readPickedBook' => {
+            'name': name,
+            'bytes': utf8.encode('第一章 启程\n$name 正文。'),
+            'sourceGrantLimit': true,
+          },
+          _ => null,
+        };
+      };
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 720);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          builder: (context, child) => MediaQuery.withClampedTextScaling(
+            minScaleFactor: dark ? 1.5 : 1,
+            child: child!,
+          ),
+          home: const LibraryPage(),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const Key('library-more-button')));
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const Key('library-menu-importBook')));
+      await pumpReaderAndSettle(tester);
+      final files = find.byKey(const Key('local-import-files'));
+      await tester.ensureVisible(files);
+      await tester.tap(files);
+      final summary = find.byKey(const Key('local-batch-import-summary'));
+      await waitFor(tester, summary);
+      await pumpReaderAndSettle(tester);
+      expect(summary, findsOneWidget);
+      expect(find.textContaining('原文件修改后不会自动更新'), findsOneWidget);
+      expect(
+        tester
+            .widget<SelectableText>(
+              find.descendant(
+                of: summary,
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .data,
+        name,
+      );
+      expect(shelf.records().any((r) => '${r.item.title}.txt' == name), isTrue);
+      await tester.tap(find.text('知道了'));
+      await pumpReaderAndSettle(tester);
+      expect(summary, findsNothing);
+    });
+  }
 
   testWidgets('removing a local book from the shelf keeps history readable', (
     tester,

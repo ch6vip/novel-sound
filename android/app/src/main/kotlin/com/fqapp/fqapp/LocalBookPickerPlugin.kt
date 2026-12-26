@@ -14,6 +14,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.UUID
@@ -51,6 +52,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private val nextRequestCode = AtomicInteger(REQUEST_CODE_BASE)
     private val authorizedTokens = ConcurrentHashMap<String, AuthorizedEntry>()
     private var persistedBatchUris = emptySet<Uri>()
+    private val limitedBatchUris = mutableSetOf<Uri>()
     private val grants by lazy { LocalBookGrants.get(appContext) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -100,7 +102,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             "readBookSource" -> {
                 val token = call.argument<String>("token").orEmpty()
                 val hash = call.argument<String>("sha256")
-                sourceReads.read(token, hash, { readBookSource(token, hash) }) { value ->
+                sourceReads.read(token, hash, { readBookSource(token, it) }) { value ->
                     value.fold(
                         onSuccess = { result.success(it) },
                         onFailure = { result.error("BOOK_SOURCE_FAILED", "无法访问原文件", null) },
@@ -195,7 +197,11 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private fun readForImport(token: String, entry: AuthorizedEntry): Map<String, Any?> {
         val payload = readDocument(entry.uri, entry.name)
         // GET_CONTENT and some providers only grant access for this import.
-        return if (entry.grant in persistedBatchUris) payload + ("sourceToken" to token) else payload
+        return when (entry.grant) {
+            in persistedBatchUris -> payload + ("sourceToken" to token)
+            in limitedBatchUris -> payload + ("sourceGrantLimit" to true)
+            else -> payload
+        }
     }
 
     // Only picker-issued tokens can be retained. No URI or path is accepted
@@ -206,18 +212,16 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         return grants.retain(token, entry.uri, entry.grant, bookId, previousToken)
     }
 
-    private fun readBookSource(token: String, previousHash: String?): Map<String, Any?>? {
+    private fun readBookSource(token: String, read: BookSourceReads.Read): Map<String, Any?>? {
         val uri = Uri.parse(grants.document(token) ?: return null)
-        // Providers may omit dates and a typo fix often preserves file size.
-        // Stream unchanged books without allocating or transferring the entire file.
-        val digest = MessageDigest.getInstance("SHA-256")
-        val length = readChunks(uri) { buffer, count -> digest.update(buffer, 0, count) }
-        val hash = digest.digest()
-        if (hash.joinToString("") { "%02x".format(it) } == previousHash) return null
-        val payload = readDocument(uri, expectedLength = length)
-        // Don't publish a half-written snapshot if the editor is still saving.
-        check(hash.contentEquals(digest.digest(payload["bytes"] as ByteArray)))
-        return payload
+        return read.fromProvider(uri.authority ?: return null) {
+            // A typo fix may preserve size and the provider may omit dates.
+            val digest = MessageDigest.getInstance("SHA-256")
+            val length = readChunks(uri, read) { buffer, count -> digest.update(buffer, 0, count) }
+            read.verifiedPayload(digest.digest()) {
+                readDocument(uri, expectedLength = length, read = read)
+            }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
@@ -261,7 +265,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             val loaded = try {
                 runCatching {
                     releaseBatch()
-                    persistedBatchUris = grants.beginBatch(uris)
+                    persistedBatchUris = grants.beginBatch(uris) { limitedBatchUris.add(it) }
                     when (current.kind) {
                         PickKind.SINGLE -> {
                             val token = UUID.randomUUID().toString()
@@ -297,6 +301,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         authorizedTokens.clear()
         grants.endBatch(persistedBatchUris)
         persistedBatchUris = emptySet()
+        limitedBatchUris.clear()
     }
 
     private fun registerBatchUris(uris: List<Uri>): List<Map<String, Any?>> {
@@ -412,9 +417,12 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         uri: Uri,
         fallbackName: String = "book",
         expectedLength: Int? = null,
+        read: BookSourceReads.Read? = null,
     ): Map<String, Any?> {
         val resolver = appContext.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val name = resolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, read?.signal,
+        )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0)?.take(240) else null
         } ?: fallbackName
         val bytes = if (expectedLength != null) {
@@ -422,7 +430,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             // ByteArrayOutputStream copy when several sources are open.
             val data = ByteArray(expectedLength)
             var offset = 0
-            readChunks(uri) { buffer, count ->
+            readChunks(uri, read) { buffer, count ->
                 check(offset + count <= data.size)
                 buffer.copyInto(data, offset, 0, count)
                 offset += count
@@ -438,19 +446,30 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         return mapOf("name" to name, "byteLength" to bytes.size, "bytes" to bytes)
     }
 
-    private inline fun readChunks(uri: Uri, consume: (ByteArray, Int) -> Unit): Int =
-        appContext.contentResolver.openInputStream(uri)?.use { input ->
+    private fun readChunks(
+        uri: Uri,
+        read: BookSourceReads.Read? = null,
+        consume: (ByteArray, Int) -> Unit,
+    ): Int {
+        fun chunks(input: InputStream): Int {
             val buffer = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                read?.signal?.throwIfCanceled()
                 val count = input.read(buffer)
                 if (count < 0) break
                 total += count
                 require(total <= MAX_FILE_BYTES) { "请选择小于 32 MB 的 TXT、EPUB、PDF、MOBI 或 AZW3 文件" }
                 consume(buffer, count)
             }
-            total
+            return total
+        }
+        val resolver = appContext.contentResolver
+        if (read == null) return resolver.openInputStream(uri)?.use(::chunks) ?: error("无法读取所选文件")
+        return resolver.openAssetFileDescriptor(uri, "r", read.signal)?.use { descriptor ->
+            descriptor.createInputStream().use { read.reading(it, ::chunks) }
         } ?: error("无法读取所选文件")
+    }
 
     private fun cancelPending(message: String) {
         val current = pending ?: return

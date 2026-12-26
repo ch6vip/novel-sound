@@ -144,4 +144,52 @@ class LocalBookGrantsTest {
         assertFalse(books.retain("token", tree, tree, "local_1_a", null))
         assertTrue(values.isEmpty())
     }
+
+    private fun document(id: String): Uri = mock(Uri::class.java).also { uri ->
+        whenever(uri.scheme).thenReturn("content")
+        whenever(uri.toString()).thenReturn("content://provider/document/$id")
+    }
+
+    @Test
+    fun fullQuotaReusesExistingReadButDoesNotEvictExportOrOlderBooks() {
+        read = true
+        val extra = document("extra")
+        val export = mock(UriPermission::class.java)
+        val exportUri = document("export")
+        whenever(export.isWritePermission).thenReturn(true)
+        whenever(export.uri).thenReturn(exportUri)
+        for ((sdk, limit) in listOf(29 to 128, 30 to 512)) {
+            val grants = LocalBookGrants(context, sdk)
+            // Include write-only grants and leave room for changing the export directory.
+            whenever(resolver.persistedUriPermissions).thenReturn(List(limit - 3) { persisted } + export)
+            val limited = mutableSetOf<Uri>()
+            val batch = grants.beginBatch(listOf(extra, tree)) { limited.add(it) }
+            assertEquals(setOf(tree), batch)
+            assertEquals(setOf(extra), limited)
+            assertFalse(grants.retain("copy", extra, extra, "local_1_a", null))
+            grants.endBatch(batch)
+        }
+        verify(resolver, never()).takePersistableUriPermission(extra, READ)
+        verify(resolver, never()).takePersistableUriPermission(tree, READ)
+        assertTrue(values.isEmpty())
+    }
+
+    @Test
+    fun batchCountsOnlySuccessfulNewGrantsAndReportsOverflowOncePerUri() {
+        val denied = document("temporary")
+        val extra = document("extra")
+        val old = document("old")
+        whenever(persisted.uri).thenReturn(old)
+        whenever(resolver.persistedUriPermissions).thenReturn(List(125) { persisted })
+        doThrow(SecurityException()).`when`(resolver).takePersistableUriPermission(denied, READ)
+        val limited = mutableListOf<Uri>()
+        val batch = LocalBookGrants(context, 29).beginBatch(listOf(denied, tree, extra, extra)) {
+            limited.add(it)
+        }
+        assertEquals(setOf(tree), batch)
+        assertEquals(listOf(extra), limited)
+        verify(resolver).takePersistableUriPermission(tree, READ)
+        verify(resolver, never()).takePersistableUriPermission(extra, READ)
+        assertEquals(setOf("owned:$tree"), values.keys)
+    }
 }

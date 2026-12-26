@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -7,6 +8,7 @@ import 'package:hive_ce/hive.dart';
 import '../models/reader_marks_backup.dart';
 import 'imported_book_store.dart';
 import 'reader_bookmark_store.dart';
+import 'reader_style_store.dart';
 import 'reader_underline_store.dart';
 
 /// Restored marks waiting for a local book or a matching chapter revision.
@@ -19,6 +21,7 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
     super.format,
     super.chapterCount,
     super.chapterFingerprints,
+    super.legacyChapterCounts,
     required Iterable<ReaderBookmark> bookmarks,
     required Iterable<ReaderUnderline> paragraphs,
     required Iterable<ReaderRangeUnderline> selections,
@@ -73,6 +76,7 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
         format: info.format,
         chapterCount: info.chapterCount,
         chapterFingerprints: info.chapterFingerprints,
+        legacyChapterCounts: info.legacyChapterCounts,
         bookmarks: marks.bookmarks,
         paragraphs: marks.paragraphs,
         selections: marks.selections,
@@ -95,12 +99,14 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
         candidate.chapters.length == pending.chapterCount;
   }
 
-  /// Read the stored chapter bytes so positions are checked against the same
-  /// text the reader uses. Only chapters sharing a marked heading need I/O.
+  /// As in the reader, a private paragraph edit takes precedence over the
+  /// imported chapter. Its offsets cannot be applied to the unedited copy.
   static Future<Map<LocalChapterFingerprint, String>> _uniqueChapters(
     ImportedBook book,
     Set<(String, String)> headings,
   ) async {
+    final styles = ReaderStyleStore.instance;
+    await styles.load();
     final matches = <LocalChapterFingerprint, String?>{};
     for (var i = 0; i < book.chapters.length; i++) {
       final chapter = book.chapters[i];
@@ -109,7 +115,10 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
         '${book.directory}${Platform.pathSeparator}${book.chapterFiles[i]}',
       );
       try {
-        final digest = await sha256.bind(file.openRead()).first;
+        final edit = styles.chapterContentEdit(book.id, chapter.itemId);
+        final digest = edit == null
+            ? await sha256.bind(file.openRead()).first
+            : sha256.convert(utf8.encode(edit));
         final fingerprint = (
           title: chapter.title,
           volumeName: chapter.volumeName,
@@ -148,6 +157,7 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
 
   Future<Map<String, String>> _chapterIdsFor(ImportedBook target) async {
     final fingerprints = chapterFingerprints;
+    final result = <String, String>{};
     if (fingerprints != null) {
       final targetIds = await _uniqueChapters(target, {
         for (final ref in fingerprints.values) (ref.volumeName, ref.title),
@@ -157,21 +167,19 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
       for (final ref in fingerprints.values) {
         if (!seen.add(ref)) targetIds.remove(ref);
       }
-      return {
+      result.addAll({
         for (final entry in fingerprints.entries)
           entry.key: ?targetIds[entry.value],
-      };
+      });
+      if (legacyChapterCounts.isEmpty) return result;
     }
     // Pre-refresh backups only have positional IDs. Never apply them to a
     // different-length catalogue or infer a position from a revision ID.
-    if (sourceBookId != target.id &&
-        chapterCount > 0 &&
-        chapterCount != target.chapters.length) {
-      return {};
-    }
+    final matched = result.values.toSet();
     final chapters = {
       for (final chapter in target.chapters)
-        rebindChapterId(chapter.itemId, target.id, sourceBookId): chapter,
+        if (!matched.contains(chapter.itemId))
+          rebindChapterId(chapter.itemId, target.id, sourceBookId): chapter,
     };
     // Legacy bookmarks include the chapter heading. A mismatching heading
     // rules out the same-numbered chapter for its underlines as well.
@@ -181,9 +189,19 @@ class PendingLocalBookMarks extends LocalBookMarksInfo {
         chapters.remove(mark.chapterId);
       }
     }
-    return {
-      for (final entry in chapters.entries) entry.key: entry.value.itemId,
-    };
+    for (final entry in chapters.entries) {
+      final count = fingerprints == null
+          ? chapterCount
+          : legacyChapterCounts[entry.key];
+      if (count == null ||
+          (sourceBookId != target.id &&
+              count > 0 &&
+              count != target.chapters.length)) {
+        continue;
+      }
+      result[entry.key] = entry.value.itemId;
+    }
+    return result;
   }
 
   /// Rewrites `oldBookId:chapter:<n>` chapter ids produced by
@@ -362,6 +380,10 @@ class PendingLocalMarksStore {
         author: pending.author,
         format: pending.format,
         chapterCount: pending.chapterCount,
+        legacyChapterCounts: {
+          for (final entry in pending.legacyChapterCounts.entries)
+            if (unmatched(entry.key)) entry.key: entry.value,
+        },
         chapterFingerprints: fingerprints == null
             ? null
             : {
@@ -444,6 +466,12 @@ class PendingLocalMarksStore {
       for (final item in existing.selections) item.key: item,
       for (final item in incoming.selections) item.key: item,
     };
+    final chapters = LocalBookMarksInfo.mergeChapters(
+      incoming,
+      existing,
+      chapterIds: incoming._chapterIds,
+      otherIds: existing._chapterIds,
+    );
     return PendingLocalBookMarks(
       sourceBookId: existing.sourceBookId,
       title: incoming.title.trim().isNotEmpty ? incoming.title : existing.title,
@@ -456,12 +484,8 @@ class PendingLocalMarksStore {
       chapterCount: incoming.chapterCount > 0
           ? incoming.chapterCount
           : existing.chapterCount,
-      chapterFingerprints: LocalBookMarksInfo.mergeFingerprints(
-        incoming,
-        existing,
-        chapterIds: incoming._chapterIds,
-        otherIds: existing._chapterIds,
-      ),
+      chapterFingerprints: chapters.fingerprints,
+      legacyChapterCounts: chapters.legacyChapterCounts,
       bookmarks: bookmarks.values,
       paragraphs: paragraphs.values,
       selections: selections.values,

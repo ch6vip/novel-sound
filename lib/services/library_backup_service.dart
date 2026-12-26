@@ -360,6 +360,7 @@ class LibraryBackupService {
         format: info?.format ?? '',
         chapterCount: info?.chapterCount ?? 0,
         chapterFingerprints: info?.chapterFingerprints,
+        legacyChapterCounts: info?.legacyChapterCounts ?? const {},
         bookmarks: entry.value.bookmarks,
         paragraphs: entry.value.paragraphs,
         selections: entry.value.selections,

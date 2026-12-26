@@ -29,6 +29,7 @@ void main() {
   late Uint8List bytes;
   late bool accessible;
   late bool retainable;
+  late bool grantLimited;
   late List<String> calls;
   const initial = '第一章 出发\n这里有个错宇。\n\n第二章 抵达\n目的地。';
   const corrected = '第一章 出发\n这里有个错字。\n\n第二章 抵达\n目的地。';
@@ -48,6 +49,7 @@ void main() {
     token = 'grant-A';
     accessible = true;
     retainable = true;
+    grantLimited = false;
     calls = [];
     PlatformChannels.invoke = (channel, method, arguments) async {
       if (channel != 'fqapp/local_books') return null;
@@ -61,7 +63,11 @@ void main() {
       switch (method) {
         case 'readPickedBook':
         case 'pickBookFile':
-          return {...payload, 'sourceToken': ?token};
+          return {
+            ...payload,
+            'sourceToken': ?token,
+            if (grantLimited) 'sourceGrantLimit': true,
+          };
         case 'retainPickedBook':
           return retainable;
         case 'confirmPickedBook':
@@ -272,6 +278,63 @@ void main() {
     },
   );
 
+  test(
+    'grant limit reports offline copies and explains a failed link',
+    () async {
+      grantLimited = true;
+      token = null;
+      final result = await store.importBatch(const [
+        PickedBookDescriptor(
+          token: 'copy',
+          name: '测试书.txt',
+          relativePath: '测试书.txt',
+        ),
+      ]);
+      expect(result.grantLimitedCopies, ['测试书.txt']);
+      final id = result.imported.single.id;
+      bytes = utf8.encode(corrected);
+      await expectLater(
+        store.linkOriginalFile(id, confirm: (_) async => true),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'reason',
+            contains('授权名额不足'),
+          ),
+        ),
+      );
+      await restart().bookForReading(id);
+      expect(await store.readTxtSource(id), contains('错宇'));
+      expect(calls, isNot(contains('retainPickedBook:copy')));
+    },
+  );
+
+  for (final encoding in [TxtEncoding.utf16Le, TxtEncoding.utf16Be]) {
+    test('a $encoding BOM does not override later BOM-less UTF-8', () async {
+      bytes = encodeTxtText('原版', encoding);
+      final original = (await store.pickAndImport())!;
+      expect(original.txtEncoding, encoding);
+      bytes = utf8.encode('你好');
+      await restart().bookForReading(original.id);
+      final updated = (await restart().book(original.id))!;
+      expect(updated.sourceSha256, sha256.convert(bytes).toString());
+      expect(await restart().readTxtSource(original.id), '你好');
+    });
+  }
+
+  test('an explicit BOM-less UTF-16 choice persists across refresh', () async {
+    Uint8List encode(String text) =>
+        encodeTxtText(text, TxtEncoding.utf16Le).sublist(2);
+    bytes = encode('错宇');
+    final original = (await store.pickAndImport(
+      selectTxtEncoding: (_) async => TxtEncoding.utf16Le,
+    ))!;
+    expect(original.txtEncoding, TxtEncoding.utf16Le);
+    bytes = encode('错字');
+    await restart().bookForReading(original.id);
+    expect(await restart().readTxtSource(original.id), '错字');
+  });
+
   test('a new BOM supersedes an earlier explicit encoding on reopen', () async {
     bytes = encodeTxtText('好', TxtEncoding.gbk);
     final original = (await store.pickAndImport(
@@ -424,6 +487,101 @@ void main() {
       expect(await store.chapterText(book.id, chapter), contains('完全不同的修改'));
     },
   );
+
+  for (final external in ['X\nB\nA', 'Y\nB\nX']) {
+    test(
+      'matching text across another paragraph is ambiguous ($external)',
+      () async {
+        bytes = utf8.encode('A\nB\nC');
+        final original = (await store.pickAndImport())!;
+        final key = original.chapters.first.itemId;
+        final styles = ReaderStyleStore.instance;
+        await styles.updateBook(original.id, {
+          'chapterContentEdits': {key: 'X\nB\nC'},
+        });
+        bytes = utf8.encode(external);
+        var conflicts = 0;
+        final retained = await restart().bookForReading(
+          original.id,
+          confirmEditConflicts: (count) async {
+            conflicts = count;
+            return false;
+          },
+        );
+        expect(conflicts, 1);
+        expect(retained!.sourceSha256, original.sourceSha256);
+        await styles.reload();
+        expect(styles.chapterContentEdit(original.id, key), 'X\nB\nC');
+        await restart().bookForReading(
+          original.id,
+          confirmEditConflicts: (_) async => true,
+        );
+        expect(styles.chapterContentEdit(original.id, key), isNull);
+        expect(await store.readTxtSource(original.id), external);
+      },
+    );
+  }
+
+  test('a renamed chapter keeps bookmarks and history after restart', () async {
+    Hive.init(root.path);
+    final library = LibraryStore.instance;
+    await library.init();
+    final original = (await store.pickAndImport())!;
+    final id = original.id;
+    final key = original.chapters.first.itemId;
+    final offset = initial.indexOf('这里');
+    const heading = '第一章 启程出发';
+    final revised = initial.replaceFirst('第一章 出发', heading);
+    final marks = ReaderBookmarkStore.instance;
+    for (final custom in [false, true]) {
+      await marks.add(
+        ReaderBookmark(
+          bookId: id,
+          chapterId: key,
+          title: custom ? '自定义' : '第一章 出发',
+          text: '这里',
+          note: '记号',
+          createdAt: 123,
+          sourceOffset: offset + (custom ? 1 : 0),
+        ),
+      );
+    }
+    await library.addHistory({
+      'id': id,
+      'kind': 'book',
+      'chapterId': key,
+      'chapterTitle': '第一章 出发',
+      'episode': 0,
+      'textOffset': offset,
+      'time': 123,
+    });
+    bytes = utf8.encode(revised);
+    await restart().bookForReading(id);
+    final updated = (await restart().book(id))!;
+    expect(updated.chapters.first.itemId, key);
+    expect(updated.chapters.first.title, heading);
+    expect(await restart().chapterText(id, key), contains('这里'));
+    final shifted = revised.indexOf('这里');
+    expect(
+      (await marks.loadBook(
+        id,
+      )).map((m) => (m.chapterId, m.title, m.sourceOffset)),
+      unorderedEquals([(key, heading, shifted), (key, '自定义', shifted + 1)]),
+    );
+    final history = (await library.historyEntry(id))!;
+    expect(history['chapterId'], key);
+    expect(history['textOffset'], shifted);
+    expect(history['chapterTitle'], heading);
+  });
+
+  test('duplicate bodies cannot transfer an ID after a rename', () async {
+    bytes = utf8.encode('第一章 甲\n正文。\n第二章 乙\n正文。');
+    final original = (await store.pickAndImport())!;
+    final oldIds = original.chapters.map((c) => c.itemId).toSet();
+    bytes = utf8.encode('第一章 丙\n正文。\n第二章 丁\n正文。');
+    final next = (await restart().bookForReading(original.id))!;
+    expect(next.chapters.any((c) => oldIds.contains(c.itemId)), isFalse);
+  });
 
   test(
     'replacement and duplicate titles never inherit a positional ID',
@@ -599,6 +757,125 @@ void main() {
       expect(updated!.sourceSha256, sha256.convert(bytes).toString());
       expect(styles.chapterContentEdit(original.id, key), isNull);
       expect(await store.chapterText(original.id, key), contains('错字'));
+    },
+  );
+
+  test(
+    'restart finishes a partial migration without repeating completed writes',
+    () async {
+      Hive.init(root.path);
+      final library = LibraryStore.instance;
+      await library.init();
+      final original = (await store.pickAndImport())!;
+      final id = original.id;
+      final key = original.chapters.first.itemId;
+      final offset = initial.indexOf('这里');
+      final history = {
+        'id': id,
+        'kind': 'book',
+        'chapterId': key,
+        'episode': 0,
+        'textOffset': offset,
+        'time': 123,
+      };
+      await library.addHistory(history);
+      final styles = ReaderStyleStore.instance;
+      final raw = await store.chapterText(id, key);
+      final edits = {
+        'chapterContentEdits': {key: raw.replaceFirst('错宇', '错字')},
+      };
+      await styles.updateBook(id, edits);
+      final marks = ReaderBookmarkStore.instance;
+      final mark = ReaderBookmark(
+        bookId: id,
+        chapterId: key,
+        title: '第一章 出发',
+        sourceOffset: offset,
+        text: '这里',
+        note: '记号',
+        createdAt: 123,
+      );
+      await marks.add(mark);
+      final journal = File('${original.directory}/migration.json');
+      final backup = Directory('${journal.parent.parent.path}/.$id.bak');
+      String? savedJournal;
+      void capture() {
+        savedJournal ??= journal.readAsStringSync();
+      }
+
+      marks.changes.addListener(capture);
+      const inserted = '新段落。\n';
+      bytes = utf8.encode(initial.replaceFirst('这里', '$inserted这里'));
+      String? playingVersion;
+      try {
+        await store.bookForReading(
+          id,
+          beforeMigrate: (_) async {
+            playingVersion = (await store.book(id))?.sourceSha256;
+          },
+        );
+      } finally {
+        marks.changes.removeListener(capture);
+      }
+      expect(playingVersion, original.sourceSha256);
+      expect(savedJournal, isNotNull);
+      expect(await journal.exists(), isFalse);
+
+      // Recreate a kill after writing the destination bookmark but before
+      // deleting its old key, merging edits or advancing the resume position.
+      await marks.add(mark);
+      await styles.updateBook(id, edits);
+      await library.addHistory(history);
+      await backup.create();
+      await journal.writeAsString(savedJournal!, flush: true);
+      await styles.reload();
+      final reboot = restart();
+      ReaderBookmarkStore.hiveReady = false;
+      try {
+        expect(await reboot.book(id), isNull);
+        expect(await journal.exists(), isTrue);
+        expect(await backup.exists(), isTrue);
+      } finally {
+        ReaderBookmarkStore.hiveReady = true;
+      }
+      final records = await Future.wait([reboot.book(id), reboot.book(id)]);
+      expect(
+        records.map((b) => b?.sourceSha256),
+        everyElement(sha256.convert(bytes).toString()),
+      );
+      await styles.reload();
+      final merged = styles.chapterContentEdit(id, key)!;
+      expect(merged, contains('新段落。'));
+      expect(merged, contains('错字'));
+      expect(
+        (await marks.loadBook(id)).single.sourceOffset,
+        offset + inserted.length,
+      );
+      expect(
+        (await library.historyEntry(id))!['textOffset'],
+        offset + inserted.length,
+      );
+      expect(await journal.exists(), isFalse);
+      expect(await backup.exists(), isFalse);
+
+      // A later restart with an uncleared journal must respect newer writes.
+      await backup.create();
+      await journal.writeAsString(savedJournal!, flush: true);
+      await library.addHistory({...history, 'time': 456});
+      await styles.updateBook(id, {
+        'chapterContentEdits': {key: '再次校对'},
+      });
+      final moved = (await marks.loadBook(id)).single;
+      await marks.add(
+        ReaderBookmark.fromMap({...moved.toMap(), 'note': '新笔记'})!,
+      );
+      await restart().book(id);
+      await styles.reload();
+      expect((await library.historyEntry(id))!['time'], 456);
+      expect(styles.chapterContentEdit(id, key), '再次校对');
+      expect((await marks.loadBook(id)).single.note, '新笔记');
+      expect(await journal.exists(), isFalse);
+      expect(await backup.exists(), isFalse);
     },
   );
 

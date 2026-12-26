@@ -7,12 +7,14 @@ import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/reader_marks_backup.dart';
 import 'package:fqapp/models/webdav_sync_document.dart';
 import 'package:fqapp/pages/local_marks_rebind_page.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/library_backup_service.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/pending_local_marks_store.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
+import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:hive_ce/hive.dart';
@@ -227,6 +229,9 @@ void main() {
       directory = await Directory.systemTemp.createTemp(
         'fqapp-reader-marks-backup-',
       );
+      ReaderStyleStore.instance.resetForTesting(
+        supportDirectoryProvider: () async => directory,
+      );
       Hive.init(directory.path);
       ReaderBookmarkStore.hiveReady = true;
       ReaderUnderlineStore.hiveReady = true;
@@ -236,6 +241,7 @@ void main() {
     });
 
     tearDown(() async {
+      ReaderStyleStore.instance.resetForTesting();
       ReaderBookmarkStore.hiveReady = false;
       ReaderUnderlineStore.hiveReady = false;
       PendingLocalMarksStore.hiveReady = false;
@@ -468,6 +474,195 @@ void main() {
         expect(bSelections.single.note, '本地选区备注');
       },
     );
+
+    for (final order in ['先旧后新', '先新后旧', 'WebDAV 合并']) {
+      test('混合备份$order，旧章保留原章数限制，缺失摘要的新章不能按序号恢复', () async {
+        final store = ImportedBookStore(
+          rootDirectoryProvider: () async =>
+              Directory('${directory.path}/books'),
+        );
+        const text = '第一章 出发\n开头。\n\n第二章 抵达\n终点。';
+        final two = await store.importBytes(
+          fileName: '行程.txt',
+          bytes: utf8.encode(text),
+        );
+        final three = await store.importBytes(
+          fileName: '行程.txt',
+          bytes: utf8.encode('$text\n\n第三章 续集\n续集。'),
+        );
+        const id = 'local_123_aaaa';
+        final fingerprints = await PendingLocalBookMarks.fingerprintsFor(
+          three,
+          {three.chapters[1].itemId},
+        );
+        LibraryBackup backup({required bool legacy}) => _backup(
+          marks: ReaderMarksBackup(
+            bookmarks: [
+              for (final i in (legacy ? [0] : [1, 2]))
+                ReaderBookmark(
+                  bookId: id,
+                  chapterId: '$id:chapter:$i',
+                  title: three.chapters[i].title,
+                  text: '摘录',
+                  sourceOffset: 0,
+                  createdAt: 800 + i,
+                ),
+            ],
+            paragraphs: const [],
+            selections: const [],
+            localBooks: {
+              id: LocalBookMarksInfo(
+                sourceBookId: id,
+                title: '行程',
+                chapterCount: legacy ? 2 : 3,
+                chapterFingerprints: legacy
+                    ? null
+                    : {'$id:chapter:1': fingerprints.values.single},
+              ),
+            },
+          ),
+        );
+        final legacy = backup(legacy: true);
+        final modern = backup(legacy: false);
+        final pending = PendingLocalMarksStore();
+        final service = LibraryBackupService(
+          importedBookStore: store,
+          pendingLocalMarksStore: pending,
+        );
+        final backups = switch (order) {
+          '先旧后新' => [legacy, modern],
+          '先新后旧' => [modern, legacy],
+          _ => [
+            WebDavSyncDocument(legacy).merge(WebDavSyncDocument(modern)).backup,
+          ],
+        };
+        for (final value in backups) {
+          await service.restore(
+            LibraryBackup.decode(value.encode()),
+            captureSnapshot: false,
+          );
+        }
+        expect(await pending.rebindToLocalBook(id, three), (
+          bookmarks: 1,
+          underlines: 0,
+          skipped: 2,
+        ));
+        expect(
+          (await bookmarks.loadBook(three.id)).single.chapterId,
+          three.chapters[1].itemId,
+        );
+        final reopened = PendingLocalMarksStore();
+        expect((await reopened.list()).single.legacyChapterCounts, {
+          '$id:chapter:0': 2,
+        });
+        expect(await reopened.rebindToLocalBook(id, two), (
+          bookmarks: 1,
+          underlines: 0,
+          skipped: 1,
+        ));
+        expect(
+          (await bookmarks.loadBook(two.id)).single.chapterId,
+          two.chapters.first.itemId,
+        );
+        await expectLater(
+          reopened.rebindToLocalBook(id, three),
+          throwsStateError,
+        );
+        final leftover = (await reopened.list()).single;
+        expect(leftover.bookmarks.single.chapterId, '$id:chapter:2');
+        expect(leftover.legacyChapterCounts, isEmpty);
+      });
+    }
+
+    test('插入章的本机编辑与原文不同，书签和划线保留到目标正文一致时再绑定', () async {
+      final store = ImportedBookStore(
+        rootDirectoryProvider: () async => Directory('${directory.path}/a'),
+      );
+      const original = '第一章 出发\n开头。\n\n第二章 抵达\n终点。';
+      const inserted = '第三章 插入\n首段。\n目标句。\n\n';
+      final updated = original.replaceFirst('第二章', '$inserted第二章');
+      PlatformChannels.invoke = (channel, method, arguments) async {
+        if (channel != 'fqapp/local_books') return null;
+        return switch (method) {
+          'retainPickedBook' => true,
+          'pickBookFile' => {
+            'name': '行程.txt',
+            'bytes': utf8.encode(original),
+            'sourceToken': 'file-A',
+          },
+          'readBookSource' => {'name': '行程.txt', 'bytes': utf8.encode(updated)},
+          _ => null,
+        };
+      };
+      addTearDown(() => PlatformChannels.invoke = null);
+      final initial = (await store.pickAndImport())!;
+      final book = (await store.bookForReading(initial.id))!;
+      final chapter = book.chapters[1];
+      final styles = ReaderStyleStore.instance;
+      final first = '首段补充' * 10;
+      final edit = ChapterContent.fromPlainText('$first\n目标句。').toCacheText();
+      await styles.updateBook(book.id, {
+        'chapterContentEdits': {chapter.itemId: edit},
+      });
+      final offset = first.length + 1;
+      await bookmarks.add(
+        ReaderBookmark(
+          bookId: book.id,
+          chapterId: chapter.itemId,
+          title: chapter.title,
+          text: '目标句。',
+          sourceOffset: offset,
+          createdAt: 701,
+        ),
+      );
+      await underlines.addRange(
+        ReaderRangeUnderline(
+          bookId: book.id,
+          chapterId: chapter.itemId,
+          start: offset,
+          end: offset + 3,
+          text: '目标句',
+          createdAt: 702,
+        ),
+      );
+      // Export from a cold store, as after an app restart.
+      styles.resetForTesting(supportDirectoryProvider: () async => directory);
+      final backup = await LibraryBackupService(
+        importedBookStore: store,
+      ).capture(includeAi: false, includeReadingMarks: true);
+      final other = ImportedBookStore(
+        rootDirectoryProvider: () async => Directory('${directory.path}/b'),
+      );
+      final target = await other.importBytes(
+        fileName: '行程.txt',
+        bytes: utf8.encode(updated),
+      );
+      final targetId = target.chapters[1].itemId;
+      expect(chapter.itemId.replaceFirst(book.id, target.id), isNot(targetId));
+      final pending = PendingLocalMarksStore();
+      await LibraryBackupService(
+        importedBookStore: other,
+        pendingLocalMarksStore: pending,
+      ).restore(LibraryBackup.decode(backup.encode()), captureSnapshot: false);
+      await expectLater(
+        pending.rebindToLocalBook(book.id, target),
+        throwsStateError,
+      );
+      expect((await pending.list()).single.totalMarks, 2);
+      expect(await bookmarks.loadBook(target.id), isEmpty);
+      expect(await underlines.loadBookRanges(target.id), isEmpty);
+      await styles.updateBook(target.id, {
+        'chapterContentEdits': {targetId: edit},
+      });
+      expect(await pending.rebindToLocalBook(book.id, target), (
+        bookmarks: 1,
+        underlines: 1,
+        skipped: 0,
+      ));
+      expect((await bookmarks.loadBook(target.id)).single.sourceOffset, offset);
+      expect((await underlines.loadBookRanges(target.id)).single.start, offset);
+      expect(await pending.list(), isEmpty);
+    });
 
     test(
       'inserted and shifted chapters rebind by content, keeping mismatches for retry',

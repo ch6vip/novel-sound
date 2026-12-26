@@ -14,6 +14,28 @@ class _Refresh {
 
 class _UpdateCancelled implements Exception {}
 
+extension on ImportedBook {
+  // Older manifests store both explicit choices and detected BOMs. Consult
+  // the retained header only when the distinction matters for a new file.
+  Future<TxtEncoding?> _manualEncoding() async {
+    final encoding = txtEncoding;
+    if (encoding == TxtEncoding.gbk) return encoding;
+    if (encoding != TxtEncoding.utf16Le && encoding != TxtEncoding.utf16Be) {
+      return null;
+    }
+    final name = originalSourceFile;
+    if (name == null) return null;
+    final file = await File(
+      [directory, name].join(Platform.pathSeparator),
+    ).open();
+    try {
+      return txtEncodingFromBom(await file.read(4)) == null ? encoding : null;
+    } finally {
+      await file.close();
+    }
+  }
+}
+
 /// Source access is opt-in per imported book. Listing the shelf and turning
 /// pages only read the private copy, even for documents backed by the cloud.
 extension ImportedBookSource on ImportedBookStore {
@@ -34,7 +56,8 @@ extension ImportedBookSource on ImportedBookStore {
               'token': token,
               'sha256': current.sourceSha256,
             })
-            .timeout(const Duration(seconds: 5));
+            // Android allows a 15-second retry for a previously slow source.
+            .timeout(const Duration(seconds: 16));
         if (payload == null) return current;
         updated = await _importPickedPayload(
           payload,
@@ -75,6 +98,9 @@ extension ImportedBookSource on ImportedBookStore {
         throw FormatException('请选择 ${current.format.toUpperCase()} 格式的原文件');
       }
       if (selected['sourceToken'] == null) {
+        if (selected['sourceGrantLimit'] == true) {
+          throw const FormatException('系统文件授权名额不足，无法关联原文件。已有图书不受影响。');
+        }
         throw const FormatException('无法保留读取权限，请用系统文件选择器选择原文件');
       }
       if (!await confirm(name)) return null;
@@ -116,6 +142,7 @@ extension ImportedBookSource on ImportedBookStore {
     ImportedBook next,
     ImportedBook? previous, {
     _Refresh? refresh,
+    Future<void> Function()? onInstalled,
   }) async {
     final token = next._sourceToken;
     final oldToken = previous?._sourceToken;
@@ -126,14 +153,6 @@ extension ImportedBookSource on ImportedBookStore {
     final migration = refresh == null || _unchanged(refresh.previous, next)
         ? null
         : await _BookMigration.prepare(refresh, next, staging);
-    if (previous != null) {
-      final latest = await book(next.id);
-      if (latest == null ||
-          jsonEncode(latest._toManifest()) !=
-              jsonEncode(previous._toManifest())) {
-        throw const FormatException('图书已变更，请重试');
-      }
-    }
     if (!_activeBackups.add(backup.path)) {
       throw const FormatException('图书正在更新，请稍后重试');
     }
@@ -146,16 +165,26 @@ extension ImportedBookSource on ImportedBookStore {
         );
         if (retained != true) throw const FormatException('无法保留原文件读取权限');
       }
+      if (migration != null) {
+        await refresh!.beforeMigrate?.call(next.id);
+        await migration.stage(staging);
+      }
+      if (previous != null) {
+        final latest = await book(next.id);
+        if (latest == null ||
+            jsonEncode(latest._toManifest()) !=
+                jsonEncode(previous._toManifest())) {
+          throw const FormatException('图书已变更，请重试');
+        }
+      }
       // No await between the two same-volume renames. Readers cannot observe
       // a missing directory while this isolate is swapping the snapshots.
       if (previous != null) target.renameSync(backup.path);
       try {
         staging.renameSync(target.path);
         _chapterManifests.remove(next.id);
-        if (migration != null) {
-          await refresh!.beforeMigrate?.call(next.id);
-          await migration.apply(backup);
-        }
+        await migration?.apply();
+        await onInstalled?.call();
       } catch (_) {
         if (previous != null) {
           if (target.existsSync()) target.renameSync(staging.path);
@@ -178,6 +207,8 @@ extension ImportedBookSource on ImportedBookStore {
       }
       if (previous != null) {
         try {
+          final journal = _journal(target);
+          if (await journal.exists()) await journal.delete();
           await backup.delete(recursive: true);
         } on FileSystemException {
           debugPrint('本地图书旧副本暂未清理');
@@ -223,7 +254,10 @@ Future<void> _validatePdfUpdate(File file) async {
 
 // A process may be stopped between the two renames. Restore the previous
 // snapshot if necessary before listing or opening any books.
-Future<void> _recoverInterruptedUpdates(Directory root) async {
+Future<void> _recoverInterruptedUpdates(
+  Directory root,
+  Map<String, _PendingMigration> pending,
+) async {
   await for (final entry in root.list(followLinks: false)) {
     if (entry is! Directory) continue;
     final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
@@ -246,13 +280,47 @@ Future<void> _recoverInterruptedUpdates(Directory root) async {
     final target = Directory('${root.path}${Platform.pathSeparator}$id');
     try {
       if (await target.exists()) {
-        await entry.delete(recursive: true);
+        final journal = _journal(target);
+        if (await journal.exists()) {
+          final task = _PendingMigration(id, journal, entry);
+          if (!await task.finish()) pending[id] = task;
+        } else {
+          await entry.delete(recursive: true);
+        }
       } else {
         await entry.rename(target.path);
       }
     } on FileSystemException {
       debugPrint('无法恢复本地图书旧副本');
     }
+  }
+}
+
+// A store can be opened before Hive is ready. Retry this book on the next
+// access, without blocking other books or replaying concurrent requests twice.
+class _PendingMigration {
+  _PendingMigration(this.id, this.journal, this.backup);
+  final String id;
+  final File journal;
+  final Directory backup;
+  Future<bool>? _finishing;
+
+  Future<bool> finish() =>
+      _finishing ??= _finish().whenComplete(() => _finishing = null);
+
+  Future<bool> _finish() async {
+    try {
+      if (await journal.exists()) await _BookMigration.resume(id, journal);
+    } catch (error) {
+      debugPrint('本地图书迁移稍后重试 (${error.runtimeType})');
+      return false;
+    }
+    try {
+      if (await backup.exists()) await backup.delete(recursive: true);
+    } on FileSystemException {
+      debugPrint('本地图书旧副本暂未清理');
+    }
+    return true;
   }
 }
 
@@ -329,10 +397,53 @@ Future<List<String>> _chapterIds(
     duplicates[i] = identity;
   }
   final revision = DateTime.now().microsecondsSinceEpoch;
+  final renamed = <int, String>{};
+  if (previous.format != 'pdf' &&
+      seen.any((key) => !unique.containsKey(key)) &&
+      unique.keys.any((key) => !seen.contains(key))) {
+    // For a changed heading require a one-to-one match of non-empty content
+    // within the same volume. Never break a tie between repeated titles.
+    String? bodyHash(String text, String title) {
+      final content = ChapterContent.fromCacheText(
+        text,
+      ).withoutLeadingTitle(title);
+      if (content.blocks.isEmpty) return null;
+      return sha256.convert(utf8.encode(content.toCacheText())).toString();
+    }
+
+    final candidates = <(String, String), String?>{};
+    for (var i = 0; i < old.length; i++) {
+      final chapter = old[i];
+      final key = (chapter.volumeName, chapter.title);
+      if (seen.contains(key) || unique[key] == null) continue;
+      final hash = bodyHash(
+        await _readBody(Directory(previous.directory), previous, i),
+        chapter.title,
+      );
+      if (hash == null) continue;
+      candidates.update(
+        (key.$1, hash),
+        (_) => null,
+        ifAbsent: () => chapter.itemId,
+      );
+    }
+    final destinations = <(String, String), int?>{};
+    for (var i = 0; i < chapters.length && candidates.isNotEmpty; i++) {
+      final c = chapters[i];
+      if (unique.containsKey((c.volumeName, c.title))) continue;
+      final hash = bodyHash(c.text, c.title);
+      if (hash == null) continue;
+      destinations.update((c.volumeName, hash), (_) => null, ifAbsent: () => i);
+    }
+    for (final entry in destinations.entries) {
+      final match = candidates[entry.key];
+      if (match != null && entry.value != null) renamed[entry.value!] = match;
+    }
+  }
   return List.generate(chapters.length, (i) {
     final title = chapters[i].title;
     final match = unique[(chapters[i].volumeName, title)];
     if (match != null) return match;
-    return exact[duplicates[i]] ?? '$id:chapter:$revision:$i';
+    return exact[duplicates[i]] ?? renamed[i] ?? '$id:chapter:$revision:$i';
   });
 }

@@ -744,13 +744,15 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
     if (!mounted) return;
     if (result.imported.isNotEmpty) _load();
-    if (descriptors.length == 1 &&
+    if (result.grantLimitedCopies.isEmpty &&
+        descriptors.length == 1 &&
         result.imported.length == 1 &&
         result.failures.isEmpty) {
       _showSnack('已导入《${result.imported.first.title}》');
       return;
     }
-    if (result.failures.isEmpty &&
+    if (result.grantLimitedCopies.isEmpty &&
+        result.failures.isEmpty &&
         result.skippedDuplicates.isEmpty &&
         !folderTruncated) {
       _showSnack('已批量导入 ${result.imported.length} 本书籍');
@@ -773,6 +775,13 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
                   '${result.skippedDuplicates.isNotEmpty ? '，跳过重复 ${result.skippedDuplicates.length} 本' : ''}'
                   '${result.failures.isNotEmpty ? '，失败 ${result.failures.length} 本' : ''}。',
                 ),
+                if (result.grantLimitedCopies.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '系统文件授权名额不足，以下 ${result.grantLimitedCopies.length} 本书只导入了副本，原文件修改后不会自动更新。',
+                  ),
+                  SelectableText(result.grantLimitedCopies.join('\n')),
+                ],
                 if (folderTruncated)
                   const Padding(
                     padding: EdgeInsets.only(top: 6),
@@ -942,7 +951,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       item,
       readerStore: widget.readerStore,
     );
-    if (!opened && mounted) {
+    if (!opened && mounted && ModalRoute.of(context)?.isCurrent != false) {
       _showSnack('本地书籍文件不可用');
     }
   }

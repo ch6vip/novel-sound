@@ -303,12 +303,14 @@ class BatchImportResult {
     required this.skippedDuplicates,
     required this.failures,
     this.cancelled = false,
+    this.grantLimitedCopies = const [],
   });
 
   final List<ImportedBook> imported;
   final List<String> skippedDuplicates;
   final List<BatchImportFailure> failures;
   final bool cancelled;
+  final List<String> grantLimitedCopies;
 }
 
 /// Local imported-book persistence. Book text is stored as private chapter
@@ -330,6 +332,7 @@ class ImportedBookStore {
   /// it without limit; import and delete invalidate the affected book.
   final _chapterManifests = ImportedManifestCache<ImportedBook>();
   final _opening = <String, Future<ImportedBook?>>{};
+  final _pendingMigrations = <String, _PendingMigration>{};
 
   Future<Directory> _root() => _rootFuture ??= _createRoot();
 
@@ -466,12 +469,10 @@ class ImportedBookStore {
     try {
       // A newly picked file may use a different encoding. Only reuse an
       // explicit encoding when refreshing the existing source on open.
-      final saved = sourceToken == null ? refresh?.previous.txtEncoding : null;
-      return await write(
-        fileName.toLowerCase().endsWith('.txt')
-            ? txtEncodingFromBom(bytes) ?? saved
-            : null,
-      );
+      if (!fileName.toLowerCase().endsWith('.txt')) return await write(null);
+      final bom = txtEncodingFromBom(bytes);
+      final previous = sourceToken == null ? refresh?.previous : null;
+      return await write(bom ?? await previous?._manualEncoding());
     } on TxtEncodingSelectionRequired {
       final selected = await selectTxtEncoding?.call(fileName);
       if (selected == null) {
@@ -516,6 +517,7 @@ class ImportedBookStore {
     final imported = <ImportedBook>[];
     final skipped = <String>[];
     final failures = <BatchImportFailure>[];
+    final grantLimitedCopies = <String>[];
     var cancelled = false;
 
     try {
@@ -603,6 +605,9 @@ class ImportedBookStore {
           knownLegacyKeys.add((book.title.trim().toLowerCase(), book.format));
           if (onBookImported != null) await onBookImported(book);
           imported.add(book);
+          if (payload['sourceGrantLimit'] == true) {
+            grantLimitedCopies.add(item.relativePath);
+          }
         } catch (error) {
           final reason = error is FormatException
               ? error.message
@@ -620,6 +625,7 @@ class ImportedBookStore {
       skippedDuplicates: skipped,
       failures: failures,
       cancelled: cancelled,
+      grantLimitedCopies: grantLimitedCopies,
     );
   }
 
@@ -642,7 +648,7 @@ class ImportedBookStore {
       '${support.path}${Platform.pathSeparator}imported_books',
     );
     await root.create(recursive: true);
-    await _recoverInterruptedUpdates(root);
+    await _recoverInterruptedUpdates(root, _pendingMigrations);
     return root;
   }
 
@@ -952,9 +958,18 @@ class ImportedBookStore {
     required String bookId,
     required String normalizedSource,
     required TxtSplitOutcome split,
+    ImportedBook? previous,
+    Map<int, int> retainedChapters = const {},
+    ({
+      ReaderMarkMoves bookmarks,
+      ReaderMarkMoves underlines,
+      Future<void> Function(ImportedBook) prepare,
+      Future<void> Function() apply,
+    })?
+    marks,
   }) async {
-    final existing = await book(bookId);
-    if (existing == null || existing.format != 'txt') {
+    final existing = previous ?? await book(bookId);
+    if (existing == null || existing.id != bookId || existing.format != 'txt') {
       throw const FormatException('找不到目标本地 TXT 书籍');
     }
     if (split.chapters.isEmpty) {
@@ -967,8 +982,12 @@ class ImportedBookStore {
     try {
       final chapters = <Chapter>[];
       final files = <String>[];
+      // Deleted chapters can still own notes. A new cut needs a fresh ID,
+      // even when its ordinal happens to be one of those old chapter IDs.
+      final revision = DateTime.now().microsecondsSinceEpoch;
       for (var i = 0; i < split.chapters.length; i++) {
         final ch = split.chapters[i];
+        final oldIndex = retainedChapters[i];
         final name = 'chapter_${i.toString().padLeft(5, '0')}.txt';
         await File(
           '${staging.path}${Platform.pathSeparator}$name',
@@ -976,7 +995,9 @@ class ImportedBookStore {
         files.add(name);
         chapters.add(
           Chapter(
-            itemId: '$bookId:chapter:$i',
+            itemId: oldIndex == null
+                ? '$bookId:chapter:$revision:$i'
+                : existing.chapters[oldIndex].itemId,
             title: ch.title,
             volumeName: ch.volumeName,
           ),
@@ -1029,8 +1050,15 @@ class ImportedBookStore {
         encoding: utf8,
         flush: true,
       );
-      // LocalTxtResplitter migrates progress by global text offset itself.
-      await _installBook(staging, updated, existing);
+      if (marks != null) {
+        await marks.prepare(updated);
+        await _BookMigration.writeJournal(
+          staging,
+          marks.bookmarks,
+          marks.underlines,
+        );
+      }
+      await _installBook(staging, updated, existing, onInstalled: marks?.apply);
       return updated;
     } catch (_) {
       if (await staging.exists()) await staging.delete(recursive: true);
@@ -1043,6 +1071,11 @@ class ImportedBookStore {
   Future<ImportedBook?> book(String id) async {
     if (!RegExp(_bookIdPattern).hasMatch(id)) return null;
     final root = await _root();
+    final pending = _pendingMigrations[id];
+    if (pending != null) {
+      if (!await pending.finish()) return null;
+      _pendingMigrations.remove(id);
+    }
     final manifest = File(
       '${root.path}${Platform.pathSeparator}$id${Platform.pathSeparator}book.json',
     );
@@ -1257,6 +1290,7 @@ class ImportedBookStore {
     final directory = Directory('${root.path}${Platform.pathSeparator}$id');
     if (!await directory.exists()) return false;
     final token = (await book(id))?._sourceToken;
+    if (_pendingMigrations.containsKey(id)) return false;
     await directory.delete(recursive: true);
     if (token != null) await _releaseSource(token);
     return true;

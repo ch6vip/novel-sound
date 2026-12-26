@@ -23,27 +23,52 @@ Future<String> _readBody(Directory directory, ImportedBook book, int index) =>
   var conflict = false;
   final index = _paragraphIndex(source.blocks);
   final before = _paragraphIndex(original);
+  // Unchanged, unique paragraphs bound each edit on both sides. Matching
+  // by text alone can apply a correction to a different occurrence that
+  // appeared on the far side of an unchanged paragraph.
+  int? anchor(int i) {
+    final block = original[i];
+    if (block is! ChapterParagraph ||
+        block.readerText != local[i].readerText ||
+        before[block.text] != i) {
+      return null;
+    }
+    return index[block.text];
+  }
+
+  final upper = List.filled(original.length + 1, merged.length);
+  for (var i = original.length - 1; i >= 0; i--) {
+    upper[i] = min(upper[i + 1], anchor(i) ?? merged.length);
+  }
+  var lower = -1;
   for (var i = 0; i < original.length; i++) {
     final base = original[i];
     final patch = local[i];
-    if (base.readerText == patch.readerText) continue;
+    if (base.readerText == patch.readerText) {
+      lower = max(lower, anchor(i) ?? -1);
+      continue;
+    }
     if (base is! ChapterParagraph || patch is! ChapterParagraph) {
       conflict = true;
       continue;
     }
+    bool within(int? position) =>
+        position != null && lower < position && position < upper[i];
     final target = index[base.text];
-    if (target == null || before[base.text] != i) {
-      // The original file may already contain this correction.
-      final alreadyApplied =
-          !index.containsKey(base.text) &&
-          before[base.text] == i &&
-          !before.containsKey(patch.text) &&
-          index[patch.text] != null;
-      if (!alreadyApplied &&
-          (original.length != merged.length ||
-              merged[i].readerText != patch.text)) {
+    if (before[base.text] != i) {
+      conflict = true;
+      continue;
+    }
+    if (!index.containsKey(base.text)) {
+      if (before.containsKey(patch.text) || !within(index[patch.text])) {
         conflict = true;
       }
+      continue;
+    }
+    if (target == null ||
+        !within(target) ||
+        (!before.containsKey(patch.text) && index.containsKey(patch.text))) {
+      conflict = true;
       continue;
     }
     final p = source.blocks[target] as ChapterParagraph;
@@ -77,6 +102,14 @@ Map<String, int?> _paragraphIndex(List<ChapterBlock> blocks) {
   return index;
 }
 
+Map<String, dynamic> _chapterEdits(String id) {
+  final raw = ReaderStyleStore.instance.book(id).values['chapterContentEdits'];
+  return raw is Map ? Map<String, dynamic>.from(raw) : {};
+}
+
+File _journal(Directory dir) =>
+    File([dir.path, 'migration.json'].join(Platform.pathSeparator));
+
 class _BookMigration {
   _BookMigration(this.previous, this.next);
 
@@ -93,10 +126,8 @@ class _BookMigration {
   late final Map<String, dynamic> oldEdits;
   late final Map<String, dynamic> newEdits;
 
-  Map<String, dynamic> _edits() {
-    final raw = styles.book(next.id).values['chapterContentEdits'];
-    return raw is Map ? Map<String, dynamic>.from(raw) : {};
-  }
+  Map<String, dynamic>? _oldHistory;
+  Map<String, dynamic>? _newHistory;
 
   static Future<_BookMigration> prepare(
     _Refresh refresh,
@@ -106,7 +137,7 @@ class _BookMigration {
     final previous = refresh.previous;
     final plan = _BookMigration(previous, next);
     await plan.styles.load();
-    plan.oldEdits = plan._edits();
+    plan.oldEdits = _chapterEdits(next.id);
     plan.newEdits = {...plan.oldEdits};
     if (plan.oldEdits.isEmpty) return plan;
     var conflicts = 0;
@@ -135,7 +166,9 @@ class _BookMigration {
     return plan;
   }
 
-  Future<void> apply(Directory backup) async {
+  // Publish the pending writes with the new directory. Before the swap there
+  // is nothing to undo. After it, a restart can finish even without the source.
+  Future<void> stage(Directory staging) async {
     final id = next.id;
     final history = ReaderHistory(LibraryStore.instance);
     final saved = LibraryStore.instance.isInitialized && next.format != 'pdf'
@@ -170,10 +203,10 @@ class _BookMigration {
       // Old marks stay attached to the missing ID.
       if (target == null) continue;
       final oldText =
-          oldEdits[key] as String? ?? await _readBody(backup, previous, i);
+          oldEdits[key] as String? ??
+          await _readBody(Directory(previous.directory), previous, i);
       final newText =
-          newEdits[key] as String? ??
-          await _readBody(Directory(next.directory), next, target);
+          newEdits[key] as String? ?? await _readBody(staging, next, target);
       final old = _ReadingText(chapter.title, oldText, removeTitle);
       final revised = _ReadingText(
         next.chapters[target].title,
@@ -206,7 +239,7 @@ class _BookMigration {
           'chapterId': key,
           'episode': index,
           'chapterCount': next.chapters.length,
-          if (record.containsKey('chapterTitle')) 'chapterTitle': chapter.title,
+          if (record.containsKey('chapterTitle')) 'chapterTitle': revised.title,
           if (offset is int) ...{
             'textOffset': mapped,
             'sourceTextLength': revised.text.length,
@@ -218,7 +251,48 @@ class _BookMigration {
         };
       }
     }
-    if (!mapEquals(oldEdits, _edits())) throw StateError('本机正文已变更，请重试');
+    if (resume != null && !mapEquals(saved?.history, resume)) {
+      _oldHistory = saved!.history;
+      _newHistory = resume;
+    }
+    await writeJournal(
+      staging,
+      bookmarkMoves,
+      underlineMoves,
+      extra: {
+        if (!mapEquals(oldEdits, newEdits)) ...{
+          'oldEdits': oldEdits,
+          'newEdits': newEdits,
+        },
+        if (_newHistory != null) ...{
+          'oldHistory': _oldHistory,
+          'newHistory': _newHistory,
+        },
+      },
+    );
+  }
+
+  static Future<void> writeJournal(
+    Directory staging,
+    ReaderMarkMoves bookmarkMoves,
+    ReaderMarkMoves underlineMoves, {
+    Map<String, dynamic> extra = const {},
+  }) async {
+    final changes = {
+      if (!bookmarkMoves.isEmpty) 'bookmarks': bookmarkMoves.toJournal(),
+      if (!underlineMoves.isEmpty) 'underlines': underlineMoves.toJournal(),
+      ...extra,
+    };
+    if (changes.isNotEmpty) {
+      await _journal(staging).writeAsString(jsonEncode(changes), flush: true);
+    }
+  }
+
+  Future<void> apply() async {
+    final id = next.id;
+    if (!mapEquals(oldEdits, _chapterEdits(id))) {
+      throw StateError('本机正文已变更，请重试');
+    }
     final editsChanged = !mapEquals(oldEdits, newEdits);
     var movedMarks = false;
     var movedLines = false;
@@ -233,14 +307,17 @@ class _BookMigration {
         movedLines = true;
       }
       if (editsChanged) {
+        if (!mapEquals(oldEdits, _chapterEdits(id))) {
+          throw StateError('本机正文已变更，请重试');
+        }
         savingEdits = true;
         await styles.updateBook(id, {'chapterContentEdits': newEdits});
       }
-      if (resume != null && saved != null) {
+      if (_newHistory != null) {
         await LibraryStore.instance.migrateBookHistory(
           id,
-          saved.history,
-          resume,
+          _oldHistory!,
+          _newHistory!,
         );
       }
     } catch (_) {
@@ -253,10 +330,45 @@ class _BookMigration {
       rethrow;
     }
   }
+
+  static Future<void> resume(String id, File journal) async {
+    final data =
+        jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+    final library = LibraryStore.instance;
+    if ((data.containsKey('bookmarks') && !ReaderBookmarkStore.hiveReady) ||
+        (data.containsKey('underlines') && !ReaderUnderlineStore.hiveReady) ||
+        (data.containsKey('oldHistory') && !library.isInitialized)) {
+      throw StateError('等待阅读记录初始化');
+    }
+    if (data['bookmarks'] case final Map<String, dynamic> moves) {
+      await ReaderBookmarkStore.instance.moveMarks(
+        ReaderMarkMoves.fromJournal(moves),
+      );
+    }
+    if (data['underlines'] case final Map<String, dynamic> moves) {
+      await ReaderUnderlineStore.instance.moveMarks(
+        ReaderMarkMoves.fromJournal(moves),
+      );
+    }
+    if (data['oldEdits'] case final Map<String, dynamic> edits) {
+      final styles = ReaderStyleStore.instance;
+      await styles.load();
+      if (mapEquals(_chapterEdits(id), edits)) {
+        await styles.updateBook(id, {'chapterContentEdits': data['newEdits']});
+      }
+    }
+    if (data['oldHistory'] case final Map<String, dynamic> history) {
+      final current = await ReaderHistory(library).load(id);
+      if (mapEquals(current, history)) {
+        await library.migrateBookHistory(id, history, data['newHistory']);
+      }
+    }
+    await journal.delete();
+  }
 }
 
 class _ReadingText {
-  _ReadingText(String title, String raw, bool removeTitle) {
+  _ReadingText(this.title, String raw, bool removeTitle) {
     final content = ChapterContent.fromCacheText(raw);
     blocks =
         (removeTitle ? content.withoutLeadingTitle(title) : content).blocks;
@@ -266,6 +378,7 @@ class _ReadingText {
     ].join('\n');
   }
 
+  final String title;
   late final List<ChapterBlock> blocks;
   late final String text;
   late final paragraphs = _paragraphIndex(blocks);
@@ -276,6 +389,10 @@ class _ChapterChange {
 
   final _ReadingText old;
   final _ReadingText revised;
+  late final _renamed =
+      old.title != revised.title &&
+      old.text.substring(old.title.length) ==
+          revised.text.substring(revised.title.length);
 
   // Source offsets include the heading and block separators. A bookmark's
   // displayed excerpt can be shortened or formatted and is not an anchor.
@@ -284,6 +401,12 @@ class _ChapterChange {
     if (start < 0 || stop < start || stop > old.text.length) return null;
     if (old.text == revised.text) return start;
     if (start == 0 && end == null) return 0;
+    if (_renamed) {
+      if (start >= old.title.length) {
+        return start - old.title.length + revised.title.length;
+      }
+      if (end == null) return min(start, revised.title.length);
+    }
     int? locate(int left, int right) {
       final part = old.text.substring(left, right);
       if (part.isEmpty) return null;
@@ -322,6 +445,7 @@ class _ChapterChange {
     final mapped = offset(mark.sourceOffset);
     final moved = ReaderBookmark.fromMap({
       ...mark.toMap(),
+      if (mark.title == old.title) 'title': revised.title,
       'sourceOffset': ?mapped,
       if (mapped == null) 'chapterId': _unresolved(mark.chapterId),
     })!;
@@ -329,6 +453,7 @@ class _ChapterChange {
   }
 
   void paragraph(ReaderUnderline line, ReaderMarkMoves moves) {
+    if (_renamed) return;
     // Removing one of two identical paragraphs does not tell us which
     // instance survived. Keep its note detached if either side is ambiguous.
     final target = old.paragraphs[line.text] == null
