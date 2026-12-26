@@ -479,6 +479,7 @@ extension _ReaderPageContent on _ReaderPageState {
                     child: content,
                   );
           }
+          final endCount = chapterEndIdeaCount(_ideas);
           final footer = Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Row(
@@ -511,7 +512,7 @@ extension _ReaderPageContent on _ReaderPageState {
                     ),
                     icon: const Icon(LucideIcons.message_square, size: 18),
                     label: Text(
-                      '本章评论 ${_ideas.total}',
+                      endCount > 0 ? '本章评论 $endCount' : '本章评论',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 14, height: 1.4),

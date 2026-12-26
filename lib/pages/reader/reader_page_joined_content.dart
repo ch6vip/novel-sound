@@ -222,15 +222,15 @@ extension _ReaderJoinedContent on _ReaderPageState {
 
   Future<ChapterIdeas> _joinedIdeas(Chapter chapter) async {
     if (!_paragraphCommentsEnabled) return ChapterIdeas.empty;
-    if ((widget.localOnly && widget.ideasLoader == null) ||
-        widget.ideasLoader == null && widget.chapterCache != null) {
+    final loader = _ideasLoaderFor(chapter);
+    if (loader == null && (widget.localOnly || widget.chapterCache != null)) {
       return ChapterIdeas.empty;
     }
     final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
     final cached = _ideasCache[cacheKey];
     if (cached?.version == chapter.version) return cached!.ideas;
     try {
-      final ideas = await (widget.ideasLoader ?? _defaultIdeas)(chapter.itemId);
+      final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (mounted) {
         _ideasCache[cacheKey] = (version: chapter.version, ideas: ideas);
         while (_ideasCache.length > 12) {

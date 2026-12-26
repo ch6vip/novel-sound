@@ -1142,9 +1142,13 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     _chapterCache.remove(id);
     _chapterCache[id] = text;
     while (_chapterCache.length > 5) {
-      _chapterCache.remove(
-        _chapterCache.keys.firstWhere((id) => id != _chapter.itemId),
+      final oldest = _chapterCache.keys.firstWhere(
+        (id) => id != _chapter.itemId,
       );
+      _chapterCache.remove(oldest);
+      if (widget.textIdeasLoader != null) {
+        _ideasCache.remove('${widget.bookId}\u0000$oldest');
+      }
     }
   }
 
@@ -1175,6 +1179,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       ifAbsent: () => 1,
     );
     _rememberChapter(chapter.itemId, text);
+    final reloadIdeas = widget.textIdeasLoader != null;
+    if (reloadIdeas) {
+      _ideasCache.remove('${widget.bookId}\u0000${chapter.itemId}');
+    }
     // The same chapter may have been left and reopened while this one
     // deduplicated refresh was pending. Its identity still makes it current.
     if (_loading || chapter.itemId != _chapter.itemId || text == _content) {
@@ -1215,6 +1223,12 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       }
       _content = text;
       _chapterContent = content;
+      if (reloadIdeas) {
+        _ideas = ChapterIdeas.empty;
+        _pendingTurnIdeas = null;
+        _desktopComments = null;
+        ++_ideasRevision;
+      }
       _replacement = replacement;
       _selection = null;
       _chapterLayout = null;
@@ -1222,6 +1236,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _needsRestore = true;
       _progressReady = false;
     });
+    if (reloadIdeas) unawaited(_loadIdeas(chapter, loadGeneration));
   }
 
   ChapterCacheWriteToken? _chapterCacheWriteToken() {
@@ -1390,8 +1405,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     // Joined scrolling loads adjacent ideas itself; do not fetch twice.
     if (_joined) return;
     if (!_paragraphCommentsEnabled) return;
-    if (widget.localOnly && widget.ideasLoader == null) return;
-    final loader = widget.ideasLoader;
+    final loader = _ideasLoaderFor(chapter);
+    if (widget.localOnly && loader == null) return;
     if (loader == null && !_usesCore) return;
     if (loader == null && widget.chapterCache != null) return;
     try {

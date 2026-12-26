@@ -17,6 +17,10 @@ extension _ReaderPageProgress on _ReaderPageState {
           pageMode: _effectivePageMode,
           style: _displayPreferences.style.update({
             'titleFontFamily': _titleFontFamily,
+            '_paragraphBubbleSize': ReaderContentConfig.global.number(
+              'paragraphCommentIcon.size',
+              16,
+            ),
             '_removeSameTitle': ReaderStyleStore.instance
                 .book(widget.bookId)
                 .flag('removeSameTitle', true),

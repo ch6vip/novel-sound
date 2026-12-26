@@ -50,12 +50,30 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// discussion can still be read and closed independently.
   bool get _paragraphCommentsEnabled => _preferences.showParagraphBubbles;
 
+  ChapterIdeasLoader? _ideasLoaderFor(Chapter chapter) {
+    final loader = widget.textIdeasLoader;
+    if (loader == null) return widget.ideasLoader;
+    return (itemId) async {
+      if (itemId == _chapter.itemId && !_loading) {
+        return loader(itemId, _chapterContent);
+      }
+      final text = (await _chapterText(chapter)).text;
+      final ideas = await loader(itemId, ChapterContent.fromCacheText(text));
+      if ((_editedChapterText(itemId) ?? _chapterCache[itemId]) != text) {
+        // The chapter was refreshed or evicted while the source rule ran.
+        throw StateError('Chapter changed while loading comments');
+      }
+      return ideas;
+    };
+  }
+
   /// Whether this book can load paragraph ideas at all (the same guards as
   /// [_loadIdeas]). Used to keep the toolbar toggle reachable while it is off.
   bool get _paragraphCommentsAvailable {
     // A local-only reader normally has no upstream comment service, but an
     // injected loader (e.g. a Legado source with `ruleComment`) supplies its
     // own data, so keep the paragraph-comment UI reachable.
+    if (widget.textIdeasLoader != null) return true;
     if (widget.localOnly && widget.ideasLoader == null) return false;
     final loader = widget.ideasLoader;
     if (loader == null && !_usesCore) return false;
@@ -83,8 +101,11 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// reader fully usable with the段评 action hidden.
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
     if (!_paragraphCommentsEnabled) return;
-    if (widget.localOnly && widget.ideasLoader == null) return;
-    final loader = widget.ideasLoader;
+    final loader = _ideasLoaderFor(chapter);
+    if (widget.localOnly && loader == null) return;
+    final body = _chapterContent;
+    bool stale() =>
+        widget.textIdeasLoader != null && !identical(body, _chapterContent);
     if (loader == null && !_usesCore) {
       return;
     }
@@ -101,6 +122,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       if (loader == null && !await _commentsAllowedByServer()) return;
       if (!mounted || generation != _loadGeneration) return;
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
+      if (stale()) return;
       result = ideas;
       if (!mounted || generation != _loadGeneration) return;
       if (!_paragraphCommentsEnabled) return;
@@ -137,6 +159,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     } finally {
       if (mounted &&
           generation == _loadGeneration &&
+          !stale() &&
           _desktopComments?.status != null &&
           chapter.itemId == _chapter.itemId &&
           _paragraphCommentsEnabled) {
@@ -322,7 +345,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
     final dock = _desktopComments;
     if (dock?.status == null || dock!.chapter.itemId != _chapter.itemId) return;
     // Pinned rail follows the chapter's latest paragraph with ideas.
-    final paragraphIndex = ideas.withIdeas.lastOrNull?.paraIndex;
+    final paragraphIndex =
+        ideas.withIdeas.lastOrNull?.paraIndex ??
+        chapterEndIdeaBucket(ideas)?.paraIndex;
     _desktopComments = _DesktopComments(
       _chapter,
       ideas,
@@ -430,11 +455,13 @@ extension _ReaderPageIdeas on _ReaderPageState {
     _DesktopComments? dock,
     String? bottomQuote,
   }) {
-    final ideaVersion = chapter.version.isEmpty
+    final ideaVersion =
+        ideaSnapshot is ReaderTextIdeas || chapter.version.isEmpty
         ? ideaSnapshot.itemVersion
         : chapter.version;
     final replyLoader = _ideasReplyLoader(
       chapter,
+      ideaSnapshot,
       paraIndex: focusParaIndex,
       itemVersion: ideaVersion,
     );
@@ -483,7 +510,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
           final cached = paragraphPages[key];
           if (cached != null) return cached;
         }
-        final resolver = widget.commentResolver;
+        final resolver = ideaSnapshot is ReaderTextIdeas
+            ? ideaSnapshot.comments
+            : widget.commentResolver;
         final page = resolver != null
             ? await resolver(chapter.itemId, paragraph, cursor)
             : await _defaultComments(
@@ -652,11 +681,14 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
   Future<CommentReplyPage> Function(BookComment, String?)? _ideasReplyLoader(
-    Chapter chapter, {
+    Chapter chapter,
+    ChapterIdeas ideas, {
     required int? paraIndex,
     required String itemVersion,
   }) {
-    final replyResolver = widget.replyResolver;
+    final replyResolver = ideas is ReaderTextIdeas
+        ? ideas.replies
+        : widget.replyResolver;
     if (replyResolver != null) {
       return (comment, cursor) {
         if (paraIndex == null || comment.id.isEmpty) {
@@ -665,7 +697,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
         return replyResolver(chapter.itemId, paraIndex, comment.id, cursor);
       };
     }
-    if (widget.commentResolver != null ||
+    if (widget.textIdeasLoader != null ||
+        widget.commentResolver != null ||
         widget.ideasLoader != null ||
         widget.chapterCache != null) {
       return null;

@@ -1142,6 +1142,7 @@ class _ReaderAppearanceSheetState
       key: _behaviorKey,
       initialValue: value,
       onChanged: _apply,
+      onContentChanged: widget.onContentChanged,
       einkOverride: widget.einkOverride,
       oledOverride: widget.oledOverride,
       backgroundLocked: _backgroundLocked,

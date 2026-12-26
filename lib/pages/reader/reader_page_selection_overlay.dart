@@ -274,7 +274,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
   /// directly to the next text page; their comments are in the reader toolbar.
   Widget _buildChapterEndPage(ReaderThemePreset preset) {
     final endIndex = _chapterEndParagraph();
-    final commentCount = _ideas.total;
+    final commentCount = chapterEndIdeaCount(_ideas);
     return ColoredBox(
       color: _contentBackgroundColor,
       child: Center(

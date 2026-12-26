@@ -1,11 +1,10 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/book_comment.dart';
 import '../models/chapter_ideas.dart';
-import '../models/comment_reply.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../pages/legado_book_pages.dart';
@@ -189,20 +188,6 @@ class LegadoReaderBridge {
         (source.ruleComment!.hasIdeas ||
             source.ruleComment!.hasComments ||
             source.ruleComment!.hasReplies);
-    // Keep the last decoded chapter text per item so the paragraph-comment
-    // loaders can align the source's paragraph keys without refetching.
-    final rawByItem = <String, String>{};
-
-    Future<String> rawTextFor(String itemId) async {
-      final cached = rawByItem[itemId];
-      if (cached != null && cached.trim().isNotEmpty) return cached;
-      final target = byId[itemId];
-      if (target == null) return '';
-      final loaded = await bookService.content(source, book, target);
-      rawByItem[itemId] = loaded.rawText;
-      return loaded.rawText;
-    }
-
     if (!context.mounted) return;
     final route = MaterialPageRoute<void>(
       builder: (_) => ReaderPage(
@@ -224,69 +209,46 @@ class LegadoReaderBridge {
           if (loaded.rawText.trim().isEmpty) {
             throw StateError('该章节正文为空（${ch.title}）');
           }
-          rawByItem[ch.itemId] = loaded.rawText;
           return loaded.rawText;
         },
-        ideasLoader: hasCommentRules
-            ? (String itemId) async {
+        textIdeasLoader: hasCommentRules
+            ? (itemId, content) async {
                 final target = byId[itemId];
                 if (target == null) return ChapterIdeas.empty;
-                try {
-                  final raw = await rawTextFor(itemId);
-                  if (raw.trim().isEmpty) return ChapterIdeas.empty;
-                  return await bookService.chapterIdeas(
-                    source,
-                    book,
-                    target,
-                    raw,
-                  );
-                } catch (_) {
-                  return ChapterIdeas.empty;
-                }
-              }
-            : null,
-        commentResolver: hasCommentRules
-            ? (String itemId, ParagraphIdeas paragraph, String? cursor) async {
-                final target = byId[itemId];
-                if (target == null) return const BookCommentPage();
-                try {
-                  final raw = await rawTextFor(itemId);
-                  return await bookService.paragraphComments(
-                    source,
-                    book,
-                    target,
-                    raw,
-                    paragraph.paraIndex,
-                    cursor,
-                  );
-                } catch (_) {
-                  return const BookCommentPage();
-                }
-              }
-            : null,
-        replyResolver: hasCommentRules && source.ruleComment!.hasReplies
-            ? (
-                String itemId,
-                int paraIndex,
-                String commentId,
-                String? cursor,
-              ) async {
-                final target = byId[itemId];
-                if (target == null) return CommentReplyPage.empty;
-                try {
-                  final raw = await rawTextFor(itemId);
-                  return await bookService.paragraphReplies(
-                    source,
-                    book,
-                    target,
-                    raw,
-                    paraIndex,
-                    commentId,
-                    cursor,
-                  );
-                } catch (_) {
-                  return CommentReplyPage.empty;
-                }
+                // Match LegadoChapterContent.rawText using the paragraphs
+                // accepted by the reader, including after a manual refresh.
+                final raw = content.legacyText.replaceAll('\n', '\n\n');
+                final ideas = await bookService.chapterIdeas(
+                  source,
+                  book,
+                  target,
+                  raw,
+                );
+                if (ideas.isEmpty) return ideas;
+                return ReaderTextIdeas(
+                  ideas: ideas,
+                  textVersion: md5.convert(utf8.encode(raw)).toString(),
+                  comments: (_, paragraph, cursor) =>
+                      bookService.paragraphComments(
+                        source,
+                        book,
+                        target,
+                        raw,
+                        paragraph.paraIndex,
+                        cursor,
+                      ),
+                  replies: source.ruleComment!.hasReplies
+                      ? (_, index, id, cursor) => bookService.paragraphReplies(
+                          source,
+                          book,
+                          target,
+                          raw,
+                          index,
+                          id,
+                          cursor,
+                        )
+                      : null,
+                );
               }
             : null,
       ),

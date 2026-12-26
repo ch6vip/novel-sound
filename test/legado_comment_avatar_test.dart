@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 
@@ -42,6 +43,37 @@ void main() {
       client: MockClient((_) async => http.Response('', 200)),
     );
     addTearDown(service.close);
+
+    // Chapter-only sources have no in-text badges, but still allow opening
+    // their discussion, even when the optional count rule returns no counts.
+    for (final rule in ['', '@js:JSON.stringify({})']) {
+      final chapterOnly = source.copyWith(
+        ruleComment: LegadoCommentRule(
+          ideas: rule,
+          chapterComments: source.ruleComment!.chapterComments,
+        ),
+      );
+      final ideas = await service.chapterIdeas(
+        chapterOnly,
+        book,
+        chapter,
+        '正文',
+      );
+      expect(ideas.isNotEmpty, isTrue);
+      expect(ideas.bubbleCounts, isEmpty);
+      expect(chapterEndIdeaCount(ideas), 0);
+      final target = chapterEndIdeaTargetIndex(ideas);
+      expect(target, legadoChapterEndParaIndex);
+      final page = await service.paragraphComments(
+        chapterOnly,
+        book,
+        chapter,
+        '正文',
+        target,
+        null,
+      );
+      expect(page.comments.single.userAvatar, 'https://cdn.example.test/a.png');
+    }
 
     for (final paraIndex in [0, legadoChapterEndParaIndex]) {
       final page = await service.paragraphComments(

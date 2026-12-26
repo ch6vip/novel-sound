@@ -941,7 +941,16 @@ class LegadoBookService {
     String rawText,
   ) async {
     final rule = source.ruleComment;
-    if (rule == null || !rule.hasIdeas) return ChapterIdeas.empty;
+    if (rule == null) return ChapterIdeas.empty;
+    // A chapter discussion can be opened without a badge-count rule.
+    const chapterOnly = ChapterIdeas(
+      chapterEndParaIndex: legadoChapterEndParaIndex,
+      paragraphs: [ParagraphIdeas(paraIndex: legadoChapterEndParaIndex)],
+    );
+    final fallback = rule.chapterComments.trim().isNotEmpty
+        ? chapterOnly
+        : ChapterIdeas.empty;
+    if (!rule.hasIdeas) return fallback;
     dynamic decoded;
     try {
       final raw = await _evalCommentRule(
@@ -951,12 +960,12 @@ class LegadoBookService {
         rule.ideas,
         content: rawText,
       );
-      if (raw.trim().isEmpty) return ChapterIdeas.empty;
+      if (raw.trim().isEmpty) return fallback;
       decoded = jsonDecode(raw);
     } catch (_) {
-      return ChapterIdeas.empty;
+      return fallback;
     }
-    if (decoded is! Map) return ChapterIdeas.empty;
+    if (decoded is! Map) return fallback;
 
     final counts = <String, int>{};
     final bubbles = decoded['bubbles'] ?? decoded['paragraphs'];
@@ -999,10 +1008,12 @@ class LegadoBookService {
         ),
       );
     }
-    if (paragraphs.isEmpty) return ChapterIdeas.empty;
+    if (paragraphs.isEmpty && fallback.isEmpty) return ChapterIdeas.empty;
     return ChapterIdeas(
       itemVersion: (decoded['version'] ?? '').toString(),
-      paragraphs: List.unmodifiable(paragraphs),
+      paragraphs: paragraphs.isEmpty
+          ? fallback.paragraphs
+          : List.unmodifiable(paragraphs),
       chapterEndParaIndex: legadoChapterEndParaIndex,
     );
   }
@@ -1030,21 +1041,17 @@ class LegadoBookService {
       }
       key = _legadoParagraphKey(texts[paraIndex]);
     }
-    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
-    try {
-      final raw = await _evalCommentRule(
-        source,
-        book,
-        chapter,
-        script,
-        content: rawText,
-        key: key,
-        page: page < 1 ? 1 : page,
-      );
-      return _parseLegadoCommentPage(raw);
-    } catch (_) {
-      return const BookCommentPage();
-    }
+    final page = _legadoCommentPageNumber(cursor);
+    final raw = await _evalCommentRule(
+      source,
+      book,
+      chapter,
+      script,
+      content: rawText,
+      key: key,
+      page: page,
+    );
+    return _parseLegadoCommentPage(raw, page);
   }
 
   /// One comment's replies for a paragraph, from an optional
@@ -1074,22 +1081,18 @@ class LegadoBookService {
       }
       key = _legadoParagraphKey(texts[paraIndex]);
     }
-    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
-    try {
-      final raw = await _evalCommentRule(
-        source,
-        book,
-        chapter,
-        rule.replies,
-        content: rawText,
-        key: key,
-        page: page < 1 ? 1 : page,
-        commentId: commentId,
-      );
-      return _parseLegadoReplyPage(raw);
-    } catch (_) {
-      return CommentReplyPage.empty;
-    }
+    final page = _legadoCommentPageNumber(cursor);
+    final raw = await _evalCommentRule(
+      source,
+      book,
+      chapter,
+      rule.replies,
+      content: rawText,
+      key: key,
+      page: page,
+      commentId: commentId,
+    );
+    return _parseLegadoReplyPage(raw, page);
   }
 
   /// Book reviews from an optional `ruleComment.reviews` script.
@@ -1100,19 +1103,15 @@ class LegadoBookService {
   }) async {
     final rule = source.ruleComment;
     if (rule == null || !rule.hasReviews) return const BookCommentPage();
-    final page = int.tryParse((cursor ?? '').trim()) ?? 1;
-    try {
-      final raw = await _evalCommentRule(
-        source,
-        book,
-        null,
-        rule.reviews,
-        page: page < 1 ? 1 : page,
-      );
-      return _parseLegadoCommentPage(raw);
-    } catch (_) {
-      return const BookCommentPage();
-    }
+    final page = _legadoCommentPageNumber(cursor);
+    final raw = await _evalCommentRule(
+      source,
+      book,
+      null,
+      rule.reviews,
+      page: page,
+    );
+    return _parseLegadoCommentPage(raw, page);
   }
 
   /// Real end-to-end source validation: Search/Explore → Detail → TOC → Content.
@@ -1271,50 +1270,58 @@ int _legadoInt(dynamic value) {
   return 0;
 }
 
-BookCommentPage _parseLegadoCommentPage(String raw) {
-  dynamic decoded;
-  try {
-    decoded = jsonDecode(raw);
-  } catch (_) {
-    return const BookCommentPage();
-  }
-  if (decoded is! Map) return const BookCommentPage();
+int _legadoCommentPageNumber(String? cursor) {
+  final page = int.tryParse((cursor ?? '').trim()) ?? 1;
+  return page > 0 ? page : 1;
+}
+
+// Legado page numbers start at one. Never repeat a page when a rule only
+// specifies hasMore without providing a next page number.
+int _legadoNextPage(Map decoded, int page) {
+  if (decoded['hasMore'] != true) return 0;
+  final next = _legadoInt(decoded['next'] ?? decoded['nextOffset']);
+  if (next == 0) return page + 1;
+  if (next <= page) throw const FormatException('评论页码未递增');
+  return next;
+}
+
+BookCommentPage _parseLegadoCommentPage(String raw, int page) {
+  final decoded = jsonDecode(raw);
+  if (decoded is! Map) throw const FormatException('评论页格式错误');
   final list = decoded['comments'] ?? decoded['list'] ?? decoded['data'];
   final comments = <BookComment>[];
-  if (list is List) {
-    for (final item in list) {
-      if (item is! Map) continue;
-      final text = (item['text'] ?? item['content'] ?? '').toString().trim();
-      if (text.isEmpty) continue;
-      comments.add(
-        BookComment(
-          id: (item['id'] ?? item['comment_id'] ?? '').toString(),
-          text: text,
-          userName:
-              (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
-                  .toString(),
-          userAvatar: parseCommentAvatarUrl(
-            item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
-          ),
-          userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
-          diggCount: _legadoInt(
-            item['likes'] ?? item['diggCount'] ?? item['like_count'],
-          ),
-          replyCount: _legadoInt(
-            item['replies'] ?? item['replyCount'] ?? item['reply_count'],
-          ),
-          dateSuffixText:
-              (item['time'] ?? item['date'] ?? item['comment_time'] ?? '')
-                  .toString(),
-          score: _legadoInt(item['score'] ?? item['eval_rating']),
+  if (list is! List) throw const FormatException('评论列表格式错误');
+  for (final item in list) {
+    if (item is! Map) continue;
+    final text = (item['text'] ?? item['content'] ?? '').toString().trim();
+    if (text.isEmpty) continue;
+    comments.add(
+      BookComment(
+        id: (item['id'] ?? item['comment_id'] ?? '').toString(),
+        text: text,
+        userName: (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
+            .toString(),
+        userAvatar: parseCommentAvatarUrl(
+          item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
         ),
-      );
-    }
+        userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
+        diggCount: _legadoInt(
+          item['likes'] ?? item['diggCount'] ?? item['like_count'],
+        ),
+        replyCount: _legadoInt(
+          item['replies'] ?? item['replyCount'] ?? item['reply_count'],
+        ),
+        dateSuffixText:
+            (item['time'] ?? item['date'] ?? item['comment_time'] ?? '')
+                .toString(),
+        score: _legadoInt(item['score'] ?? item['eval_rating']),
+      ),
+    );
   }
   final total = _legadoInt(
     decoded['total'] ?? decoded['totalCount'] ?? decoded['count'],
   );
-  final next = _legadoInt(decoded['next'] ?? decoded['nextOffset']);
+  final next = _legadoNextPage(decoded, page);
   return BookCommentPage(
     comments: List.unmodifiable(comments),
     totalCount: total > 0 ? total : comments.length,
@@ -1323,61 +1330,52 @@ BookCommentPage _parseLegadoCommentPage(String raw) {
   );
 }
 
-CommentReplyPage _parseLegadoReplyPage(String raw) {
-  dynamic decoded;
-  try {
-    decoded = jsonDecode(raw);
-  } catch (_) {
-    return CommentReplyPage.empty;
-  }
-  if (decoded is! Map) return CommentReplyPage.empty;
+CommentReplyPage _parseLegadoReplyPage(String raw, int page) {
+  final decoded = jsonDecode(raw);
+  if (decoded is! Map) throw const FormatException('评论页格式错误');
   final list =
       decoded['replies'] ??
       decoded['comments'] ??
       decoded['list'] ??
       decoded['data'];
   final replies = <CommentReply>[];
-  if (list is List) {
-    for (final item in list) {
-      if (item is! Map) continue;
-      final text = (item['text'] ?? item['content'] ?? '').toString().trim();
-      if (text.isEmpty) continue;
-      final timeRaw = (item['time'] ?? item['createdAt'] ?? '')
-          .toString()
-          .trim();
-      final replyTo = (item['replyTo'] ?? item['replyToUserName'] ?? '')
-          .toString()
-          .trim();
-      final replyToId = (item['replyToId'] ?? item['replyToReplyId'] ?? '')
-          .toString()
-          .trim();
-      replies.add(
-        CommentReply(
-          id: (item['id'] ?? item['comment_id'] ?? '').toString(),
-          text: text,
-          userName:
-              (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
-                  .toString(),
-          userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
-          userAvatar: parseCommentAvatarUrl(
-            item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
-          ),
-          diggCount: _legadoInt(
-            item['likes'] ?? item['like_count'] ?? item['diggCount'],
-          ),
-          createdAt: timeRaw.isEmpty ? null : DateTime.tryParse(timeRaw),
-          replyToUserName: replyTo,
-          replyToReplyId: replyToId,
-          replyToUserId: (item['replyToUserId'] ?? '').toString(),
-          hasReplyTarget: replyTo.isNotEmpty || replyToId.isNotEmpty,
+  if (list is! List) throw const FormatException('评论列表格式错误');
+  for (final item in list) {
+    if (item is! Map) continue;
+    final text = (item['text'] ?? item['content'] ?? '').toString().trim();
+    if (text.isEmpty) continue;
+    final timeRaw = (item['time'] ?? item['createdAt'] ?? '').toString().trim();
+    final replyTo = (item['replyTo'] ?? item['replyToUserName'] ?? '')
+        .toString()
+        .trim();
+    final replyToId = (item['replyToId'] ?? item['replyToReplyId'] ?? '')
+        .toString()
+        .trim();
+    replies.add(
+      CommentReply(
+        id: (item['id'] ?? item['comment_id'] ?? '').toString(),
+        text: text,
+        userName: (item['user'] ?? item['userName'] ?? item['nickname'] ?? '书友')
+            .toString(),
+        userId: (item['userId'] ?? item['user_id'] ?? '').toString(),
+        userAvatar: parseCommentAvatarUrl(
+          item['avatar'] ?? item['userAvatar'] ?? item['user_avatar'],
         ),
-      );
-    }
+        diggCount: _legadoInt(
+          item['likes'] ?? item['like_count'] ?? item['diggCount'],
+        ),
+        createdAt: timeRaw.isEmpty ? null : DateTime.tryParse(timeRaw),
+        replyToUserName: replyTo,
+        replyToReplyId: replyToId,
+        replyToUserId: (item['replyToUserId'] ?? '').toString(),
+        hasReplyTarget: replyTo.isNotEmpty || replyToId.isNotEmpty,
+      ),
+    );
   }
   final total = _legadoInt(
     decoded['total'] ?? decoded['totalCount'] ?? decoded['count'],
   );
-  final next = _legadoInt(decoded['next'] ?? decoded['nextOffset']);
+  final next = _legadoNextPage(decoded, page);
   final hasMore = decoded['hasMore'] == true;
   return CommentReplyPage(
     replies: List.unmodifiable(replies),

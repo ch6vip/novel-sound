@@ -12,6 +12,39 @@ import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final remove in [true, false]) {
+    test('段评序号跳过同名首段且保留后续同名段（移除重复标题 $remove）', () {
+      const prefs = ReaderPreferences();
+      const title = '第21章 圣洞';
+      final layout = ReaderChapterLayout(
+        title: title,
+        content: ChapterContent.fromPlainText('第二十一章 圣洞\n甲\n乙\n$title'),
+        spec: ReaderLayoutSpec(
+          viewport: const Size(350, 640),
+          textScaler: TextScaler.noScaling,
+          preferences: prefs.copyWith(
+            style: prefs.style.update({'_removeSameTitle': remove}),
+          ),
+          fontFamily: null,
+        ),
+        ordinalParagraphIdeas: true,
+        paragraphBubbles: const {0: 17, 1: 2},
+        bubbleBuilder: (_, _, _) => const SizedBox(width: 24, height: 16),
+      );
+      expect(
+        layout.blocks.map((b) => (b.text, b.commentParaIndex, b.bubbleCount)),
+        [
+          (title, null, null),
+          if (!remove) ('第二十一章 圣洞', null, null),
+          ('甲', 0, 17),
+          ('乙', 1, 2),
+          (title, 2, null),
+        ],
+      );
+      expect(layout.blocks.every((block) => block.paraIndex == null), isTrue);
+    });
+  }
+
   test('display selection maps to the AI snapshot without the title shift', () {
     final content = ChapterContent(
       blocks: const [ChapterParagraph('第一段。'), ChapterParagraph('第二段。')],

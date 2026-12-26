@@ -219,6 +219,24 @@ typedef ParagraphReplyResolver =
       String? cursor,
     );
 
+/// Text-based sources resolve both comments and replies against the same
+/// accepted body as the bubbles, even while another chapter is loading.
+class ReaderTextIdeas extends ChapterIdeas {
+  ReaderTextIdeas({
+    required ChapterIdeas ideas,
+    required String textVersion,
+    required this.comments,
+    this.replies,
+  }) : super(
+         paragraphs: ideas.paragraphs,
+         chapterEndParaIndex: ideas.chapterEndParaIndex,
+         itemVersion: '${ideas.itemVersion}:$textVersion',
+       );
+
+  final ParagraphCommentResolver comments;
+  final ParagraphReplyResolver? replies;
+}
+
 class ReaderPage extends StatefulWidget {
   final String bookId;
   final String title;
@@ -258,6 +276,10 @@ class ReaderPage extends StatefulWidget {
   /// driving its own data).
   final ChapterIdeasLoader? ideasLoader;
 
+  /// Reads the body via the reader's shared chapter request and bounded cache.
+  final Future<ChapterIdeas> Function(String itemId, ChapterContent content)?
+  textIdeasLoader;
+
   /// Text-only sources have no upstream `<p idx>` paragraph ids; when true,
   /// paragraph comment buckets are keyed by the body paragraph ordinal.
   final bool ordinalParagraphIdeas;
@@ -292,6 +314,7 @@ class ReaderPage extends StatefulWidget {
     this.readerDevice,
     this.imageProviderFactory,
     this.ideasLoader,
+    this.textIdeasLoader,
     this.ordinalParagraphIdeas = false,
     this.commentResolver,
     this.replyResolver,

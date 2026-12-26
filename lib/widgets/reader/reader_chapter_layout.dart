@@ -711,15 +711,15 @@ class ReaderChapterLayoutBuilder {
       true,
     );
     final body = removeSameTitle ? source.withoutLeadingTitle(title) : source;
-    // AI 快照始终剔除开头的同标题正文段；关闭「移除重复标题」时该段仍
-    // 显示在布局里，但跳转映射必须依旧跳过它，否则段落下标会错位一段。
+    // AI 快照和书源段评始终剔除开头的同标题正文段；关闭「移除重复标题」时该段仍
+    // 显示在布局里，但跳转和段评映射必须依旧跳过它，否则段落下标会错位一段。
     if (!removeSameTitle) {
       if (title.trim().isNotEmpty) {
         for (var i = 0; i < source.blocks.length; i++) {
           final block = source.blocks[i];
           if (block is! ChapterParagraph || block.isImageCaption) continue;
           if (chapterTitlesMatch(block.text, title)) {
-            _snapshotTitleElementIndex = i + 1;
+            _duplicateTitleElementIndex = i + 1;
           }
           break;
         }
@@ -807,7 +807,7 @@ class ReaderChapterLayoutBuilder {
   late final List<ChapterBlock> _elements;
   late final List<ChapterBlock> _display;
   late final Map<int, ({String text, int start})> _ruleContexts;
-  int? _snapshotTitleElementIndex;
+  int? _duplicateTitleElementIndex;
   int? _snapshotTitleBlockIndex;
   late final ReaderRuleResolver _ruleResolver;
   late final int highlightRuleRevision;
@@ -821,6 +821,7 @@ class ReaderChapterLayoutBuilder {
   double _top = 0.0;
   int _generatedTextLength = 0;
   int _paragraphIndex = 0;
+  int _commentOrdinal = 0;
   ReaderChapterLayout? _result;
 
   bool get isDone => _result != null;
@@ -884,13 +885,14 @@ class ReaderChapterLayoutBuilder {
         );
       }
       final paraIndex = element is ChapterParagraph ? element.paraIndex : null;
-      final bubbleParaIndex =
-          paraIndex ??
-          (ordinalParagraphIdeas &&
-                  element is ChapterParagraph &&
-                  elementIndex > 0
-              ? elementIndex - 1
-              : null);
+      final commentOrdinal =
+          ordinalParagraphIdeas &&
+              element is ChapterParagraph &&
+              elementIndex > 0 &&
+              elementIndex != _duplicateTitleElementIndex
+          ? _commentOrdinal++
+          : null;
+      final bubbleParaIndex = paraIndex ?? commentOrdinal;
       final startMs = element is ChapterParagraph ? element.startMs : null;
       final blkSpans = element is ChapterParagraph
           ? element.blkSpans
@@ -906,7 +908,7 @@ class ReaderChapterLayoutBuilder {
           ? null
           : bubbleBuilder!(bubbleParaIndex!, bubbleCount, bubbleVariant);
       final blockIndex = _blocks.length;
-      if (elementIndex == _snapshotTitleElementIndex) {
+      if (elementIndex == _duplicateTitleElementIndex) {
         _snapshotTitleBlockIndex = blockIndex;
       }
       // The title is block 0 and is not an editable paragraph, so the ordinal

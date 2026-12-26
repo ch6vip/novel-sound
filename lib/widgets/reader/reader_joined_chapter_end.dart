@@ -27,7 +27,7 @@ class ReaderJoinedChapterEnd extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final endCount = ideas.total;
+    final endCount = chapterEndIdeaCount(ideas);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -37,7 +37,7 @@ class ReaderJoinedChapterEnd extends StatelessWidget {
             onPressed: onComments,
             icon: const Icon(LucideIcons.message_square, size: 18),
             label: Text(
-              '本章评论 $endCount',
+              endCount > 0 ? '本章评论 $endCount' : '本章评论',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, height: 1.4),
