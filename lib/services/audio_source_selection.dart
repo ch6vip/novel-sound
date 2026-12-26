@@ -219,7 +219,10 @@ extension _AudioSourceSelection on _AudioPlaybackController {
   Future<void> _startResolved() async {
     try {
       await ReaderChapterOrder.instance.load();
-      final choice = await _sourcePreferences.load(request.bookId);
+      // A fixed local loader must not switch to an online work or voice.
+      final choice = request.sourceLoaderToneId == null
+          ? await _sourcePreferences.load(request.bookId)
+          : null;
       if (_closed) return;
       if (choice != null) {
         try {
@@ -844,6 +847,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         shelf = _inShelf,
         previousCompleted = _completed;
     final oldPosition = transaction.oldPlayer?.position ?? _position.value;
+    final oldCheckpoint = _checkpoint;
     final oldDuration = _duration,
         subtitles = _originalSubtitles,
         timeTrack = _timeTrack;
@@ -871,6 +875,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       _inShelf = shelf;
       _completed = previousCompleted;
       _position.value = oldPosition;
+      _checkpoint = oldCheckpoint;
       _duration = oldDuration;
       _subtitles = subtitles;
       _timeTrack = timeTrack;
@@ -913,6 +918,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     _extras = choice.bookId == bookId ? extras : const AudioExtras();
     _voices = choice.bookId == bookId ? voices : defaultAudioVoices;
     _position.value = position;
+    _checkpoint = position;
     _duration = duration;
     _completed = completedTarget;
     if (completedTarget) _wantPlay = false;

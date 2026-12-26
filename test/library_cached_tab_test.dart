@@ -134,6 +134,7 @@ void main() {
     required bool classic,
     VoidCallback? browse,
     NavigatorObserver? observer,
+    MemoryReaderStore? store,
   }) => MaterialApp(
     navigatorObservers: [?observer],
     theme: ThemeData(
@@ -147,7 +148,7 @@ void main() {
     home: LibraryPage(
       cacheStore: novels,
       cachedLibrary: library,
-      readerStore: MemoryReaderStore(),
+      readerStore: store ?? MemoryReaderStore(),
       onBrowse: browse,
       chapterCountLoader: (_) async => 2,
     ),
@@ -471,6 +472,69 @@ void main() {
       expect(page.store, same(library.videos));
       await pumpReaderWidget(tester, const SizedBox.shrink());
     });
+  }
+
+  for (final scenario in [
+    (id: 'b', tone: 'voice', resume: true),
+    (id: 'b', tone: 'another', resume: false),
+    (id: 'missing', tone: 'voice', resume: false),
+  ]) {
+    testWidgets(
+      'cached audio checks chapter ${scenario.id} and tone ${scenario.tone}',
+      (tester) async {
+        library.replace(
+          CachedLibrarySnapshot([
+            CachedContent(
+              item: MediaItem(
+                id: 'sound',
+                title: '有声书',
+                cover: '',
+                author: '',
+                badge: '',
+                ep: '',
+                kind: 'audio',
+              ),
+              chapters: [
+                for (final id in ['a', 'b', 'missing'])
+                  Chapter(itemId: id, title: id, volumeName: ''),
+              ],
+              cachedIds: {'a', 'b'},
+              bytes: 4,
+              toneId: 'voice',
+            ),
+          ]),
+        );
+        final observer = _CaptureEntry();
+        await pumpReaderWidget(
+          tester,
+          app(
+            classic: false,
+            observer: observer,
+            store: MemoryReaderStore(
+              entry: {
+                'id': 'audio:sound',
+                'kind': 'audio',
+                'chapterId': scenario.id,
+                'toneId': scenario.tone,
+                'position': 37.5,
+              },
+            ),
+          ),
+        );
+        await settle(tester);
+        await tester.tap(find.text('已缓存'));
+        await settle(tester);
+        await tester.tap(
+          find.byKey(const ValueKey('cached-audio:sound:voice')),
+        );
+        await settle(tester);
+        final page = observer.entry as AudioPage;
+        expect(page.startIndex, scenario.resume ? 1 : 0);
+        expect(page.resumeSession, scenario.resume);
+        expect(page.sourceLoaderToneId, 'voice');
+        await pumpReaderWidget(tester, const SizedBox.shrink());
+      },
+    );
   }
 
   testWidgets(

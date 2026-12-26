@@ -61,6 +61,10 @@ class _AudioPlaybackController extends ChangeNotifier
   AudioSource? _resolvedStartSource;
   int? _activeIndex;
   bool _hasPlayed = false;
+  // A decoder may briefly report zero while buffering, seeking or stopping.
+  // Keep the last confirmed position only for this player and chapter. A
+  // deliberate seek (including zero) or replay replaces it immediately.
+  Duration _checkpoint = Duration.zero;
   int _generation = 0;
   int _seekGeneration = 0;
   Completer<void>? _trackCancellation;
@@ -945,6 +949,7 @@ class _AudioPlaybackController extends ChangeNotifier
         chapterId: _chapters[_index].itemId,
         // 通知大图 / 媒体卡封面用的是当前书籍封面，不是应用图标。
         coverUrl: _cover,
+        isBookCover: true,
         playing: isPlaying,
         playWhenReady:
             _wantPlay &&
@@ -1237,6 +1242,11 @@ class _AudioPlaybackController extends ChangeNotifier
       _stalls = 0;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
+      // From this point the reused decoder no longer describes the old
+      // chapter. Its reset must not overwrite the checkpoint just saved.
+      _activeIndex = null;
+      _hasPlayed = false;
+      _checkpoint = Duration.zero;
       await player.reopen(source.url, source.keyHex);
       if (!_current(generation, player)) return;
       if (player.lastError case final Object error) throw error;
@@ -1262,6 +1272,7 @@ class _AudioPlaybackController extends ChangeNotifier
         _toneId = source.toneId;
         _duration = duration;
         _position.value = _boundedPosition(player.position, duration);
+        _checkpoint = _position.value;
         _advancing = false;
         _loading = false;
       });
@@ -1384,7 +1395,10 @@ class _AudioPlaybackController extends ChangeNotifier
       if (!_current(generation)) return;
       final savedIndex = resumeAudioChapterIndex(saved, _chapters);
       final sameChapter =
-          savedIndex != null && _chapters[savedIndex].itemId == chapterId;
+          savedIndex != null &&
+          _chapters[savedIndex].itemId == chapterId &&
+          (request.sourceLoaderToneId == null ||
+              saved?['toneId'] == request.sourceLoaderToneId);
       final previous = sameChapter
           ? _savedDuration(saved?['position'])
           : Duration.zero;
@@ -1568,6 +1582,9 @@ class _AudioPlaybackController extends ChangeNotifier
         _toneId = source.toneId;
         _duration = duration;
         _position.value = _boundedPosition(player.position, duration);
+        _checkpoint = _position.value > Duration.zero
+            ? _position.value
+            : restoredPosition;
         _completed = wasCompleted;
         _advancing = false;
         if (wasCompleted) _wantPlay = false;
@@ -2088,6 +2105,7 @@ class _AudioPlaybackController extends ChangeNotifier
         }
         // Notifier-only: the 5Hz tick rebuilds the progress row, not the page.
         _position.value = _boundedPosition(position, _duration);
+        if (_position.value > Duration.zero) _checkpoint = _position.value;
         if (!_loading &&
             player.playing &&
             _wantPlay &&
@@ -2244,7 +2262,9 @@ class _AudioPlaybackController extends ChangeNotifier
     final duration = player.duration > Duration.zero
         ? player.duration
         : _duration;
-    final position = _boundedPosition(player.position, duration);
+    final reported = _boundedPosition(player.position, duration);
+    if (reported > Duration.zero) _checkpoint = reported;
+    final position = _boundedPosition(_checkpoint, duration);
     final seconds =
         _listenTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _listenTime.reset();
@@ -2296,6 +2316,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _player = null;
     _activeIndex = null;
     _hasPlayed = false;
+    _checkpoint = Duration.zero;
     final cancellations = [
       for (final sub in _subscriptions) sub.cancel().catchError((Object _) {}),
     ];
@@ -2524,6 +2545,7 @@ class _AudioPlaybackController extends ChangeNotifier
         if (!_current(generation, player)) return;
         _update(() {
           _position.value = Duration.zero;
+          _checkpoint = Duration.zero;
           _completed = false;
         });
         _publishReadAlong();
@@ -2576,6 +2598,7 @@ class _AudioPlaybackController extends ChangeNotifier
       });
       _seekPreview.value = null;
       _position.value = target;
+      _checkpoint = target;
       if (skippedFrom != null) _notifySkip(skippedFrom, target);
       _publishReadAlong();
       _publishListeningSession(

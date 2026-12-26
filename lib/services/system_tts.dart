@@ -2416,6 +2416,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           chapterId: speechId,
           textProgressPercent: _textPercent,
           coverUrl: book.coverUrl,
+          isBookCover: true,
           playing: wantPlay && !loading && error == null,
           playWhenReady: wantPlay && error == null && !completed,
           hasPrev: directoryIndex > 0,

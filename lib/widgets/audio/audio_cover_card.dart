@@ -23,6 +23,7 @@ class AudioCoverImage extends StatelessWidget {
       color: theme.card,
       child: CachedNetworkImage(
         cacheManager: PosterCache.instance,
+        httpHeaders: PosterCacheFileService.coverHeaders,
         imageUrl: url,
         fit: BoxFit.contain,
         memCacheWidth: 640,
