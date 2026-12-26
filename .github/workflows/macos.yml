@@ -17,6 +17,8 @@ on:
       - 'pubspec.*'
       - 'scripts/*macos*'
       - 'scripts/prepare_core.cjs'
+      - 'scripts/ci_plugin_host.sh'
+      - '.github/actions/apple-pr/**'
       - '.github/workflows/macos.yml'
       - '!lib/**/*.md'
       - '!macos/**/*.md'
@@ -37,13 +39,15 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &mac-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: >-
             ${{ github.event_name == 'workflow_dispatch' &&
             inputs.build_ref || github.sha }}
-      - name: Verify Xcode and macOS SDK
+      - &mac-sdk
+        name: Verify Xcode and macOS SDK
         run: |
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
@@ -53,20 +57,30 @@ jobs:
             echo '::error::connectivity_plus needs macOS SDK 26+ (Xcode 26+).'
             exit 1
           fi
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &mac-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      - uses: ./.github/actions/apple-pr
+        if: github.event_name == 'pull_request'
+        with:
+          plugin: macos
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: github.event_name != 'pull_request'
         with:
           flutter-version: '3.50.0'
           channel: stable
           # 停用整包 Flutter SDK 缓存（单架构约 2 GB），只保留 pub 缓存。
           cache: false
           pub-cache: true
-      - name: Resolve dependencies
-        run: flutter pub get --enforce-lockfile
+      # build_macos.sh resolves the locked packages on PR builds. The test
+      # runner and the inline checks on other events need their own resolution.
+      - if: github.event_name != 'pull_request'
+        name: Resolve dependencies
+        run: &mac-pub flutter pub get --enforce-lockfile
       - name: Analyze and test desktop adapters
-        run: |
+        if: github.event_name != 'pull_request'
+        run: &desktop-checks |
           python3 scripts/test_verify_macos_bundle.py
           flutter analyze --no-pub
           tests=(
@@ -88,8 +102,13 @@ jobs:
           echo "Host arch (uname -m): $(uname -m)"
           echo "lipo -archs fqapp: $(lipo -archs "$app/Contents/MacOS/fqapp")"
           echo "lipo -archs libfqapi_core.dylib: $(lipo -archs "$app/Contents/Frameworks/libfqapi_core.dylib")"
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          node scripts/build_plugin_host.cjs --macos --out="$app/Contents/Frameworks"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash scripts/ci_plugin_host.sh wait
+            cp "$RUNNER_TEMP/ci-plugin-host/libfq_plugin_host.dylib" "$app/Contents/Frameworks/"
+          else
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            node scripts/build_plugin_host.cjs --macos --out="$app/Contents/Frameworks"
+          fi
           echo "lipo -archs libfq_plugin_host.dylib: $(lipo -archs "$app/Contents/Frameworks/libfq_plugin_host.dylib")"
           python3 scripts/smoke_macos_core.py "$app" 2>&1 |
             tee build/validation/macos/smoke.log
@@ -118,6 +137,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novel-sound-macos-universal
+          compression-level: 0
           retention-days: 14
           path: |
             dist/fqapp-macos-universal.zip
@@ -135,6 +155,23 @@ jobs:
             macos/Podfile.lock
           if-no-files-found: ignore
 
+  # Use the same merge commit without competing with Xcode for files in build/.
+  desktop-checks:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - *mac-checkout
+      - *mac-sdk
+      - *mac-node
+      - uses: ./.github/actions/apple-pr
+      - name: Resolve dependencies
+        run: *mac-pub
+      - name: Analyze and test desktop adapters
+        run: *desktop-checks
+
   smoke-intel:
     name: Verify universal app on Intel x64
     needs: build
@@ -145,6 +182,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # This runner verifies the downloaded app. Only the validation
+          # scripts are read from the checkout.
+          sparse-checkout: scripts
           persist-credentials: false
           ref: >-
             ${{ github.event_name == 'workflow_dispatch' &&

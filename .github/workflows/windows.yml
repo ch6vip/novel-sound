@@ -47,58 +47,59 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &win_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &win_node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - name: Ensure unzip is available for Flutter SDK setup
-        shell: bash
+      # Pin the official ZIP digest and revision from releases_windows.json.
+      # Use preinstalled 7-Zip and keep only the lockfile-keyed Pub cache.
+      - &install_flutter
+        name: Install and verify the official Flutter SDK
+        id: flutter
+        shell: pwsh
+        env:
+          SDK_VERSION: '3.50.0'
+          SDK_SHA256: '35fb843409c80a1c69b64bbae1756bba437222f909622d83540e266e1759aab8'
+          SDK_REVISION: 'ab2912035e160d9cad6306df307576da6128ebdb'
         run: |
-          if ! command -v unzip >/dev/null 2>&1; then
-            choco install unzip --yes --no-progress
-          fi
-          unzip -v
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${env:SDK_VERSION}-stable.zip"
+          curl.exe --fail --location --retry 5 --silent --show-error --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter download failed' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:SDK_SHA256) {
+            throw 'Flutter SDK archive SHA-256 mismatch'
+          }
+          7z x -y -bsp0 "-o$env:RUNNER_TEMP" $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          Remove-Item -LiteralPath $zip
+          $revision = git -C $sdk rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:SDK_REVISION) { throw 'Unexpected Flutter SDK revision' }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+          "version=$env:SDK_VERSION" >> $env:GITHUB_OUTPUT
+          "PUB_CACHE=$env:LOCALAPPDATA\Pub\Cache" >> $env:GITHUB_ENV
+          "FLUTTER_ROOT=$sdk" >> $env:GITHUB_ENV
+          "$sdk\bin" >> $env:GITHUB_PATH
+          "$sdk\bin\cache\dart-sdk\bin" >> $env:GITHUB_PATH
+          "$env:LOCALAPPDATA\Pub\Cache\bin" >> $env:GITHUB_PATH
+      - &pub_dependencies
+        name: Cache Windows Pub dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          flutter-version: '3.50.0'
-          channel: stable
-          # 停用整包 Flutter SDK 缓存（约 1.8 GB），只保留 pub 缓存。
-          cache: false
-          pub-cache: true
-      - name: Resolve dependencies on the official unmodified SDK
+          path: ${{ env.PUB_CACHE }}
+          key: flutter-pub-windows-stable-${{ steps.flutter.outputs.version }}-x64-${{ steps.flutter.outputs.revision }}-${{ hashFiles('**/pubspec.lock') }}
+      - &win_packages
+        name: Resolve dependencies on the official unmodified SDK
         run: flutter pub get --enforce-lockfile
       - name: Analyze application
         run: flutter analyze --no-pub
-      - name: Test portable update signatures and interrupted restarts
+      - name: Verify Windows core proxy over real FFI
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
-          $publicKey = (Get-Content windows/portable/public-key.xml -Raw).Trim()
-          $csp = New-Object System.Security.Cryptography.CspParameters 24
-          $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider 3072, $csp
-          try {
-            $rsa.FromXmlString($publicKey)
-            if (-not $rsa.PublicOnly -or $rsa.KeySize -ne 3072 -or $rsa.ToXmlString($false) -cne $publicKey) {
-              throw 'windows/portable/public-key.xml is not a canonical RSA-3072 public key'
-            }
-          } finally {
-            $rsa.Dispose()
-          }
-          $pubKeyOut = Join-Path $env:RUNNER_TEMP 'portable-pubkey-smoke'
-          try {
-            ./windows/portable/build.ps1 -PublicKey $publicKey -OutDir $pubKeyOut
-          } finally {
-            if (Test-Path $pubKeyOut) { Remove-Item $pubKeyOut -Recurse -Force }
-          }
-          ./windows/portable/package_test.ps1
-          ./windows/portable/profile_import_test.ps1
-          ./windows/portable/release_test.ps1
-          ./windows/portable/launcher_test.ps1 -Base $env:RUNNER_TEMP
-          flutter test --no-pub --dart-define=FQAPP_WINDOWS_PORTABLE=true test/windows_portable_profile_test.dart test/windows_portable_update_test.dart test/windows_portable_search_test.dart
-          if ($LASTEXITCODE) { throw 'Portable Windows regressions failed' }
+        run: ./scripts/run_rust_host_tests.ps1
       - name: Verify old-user Hive relocation on Windows paths
         shell: pwsh
         env:
@@ -144,6 +145,44 @@ jobs:
           flutter test --no-pub @testFiles
           if ($LASTEXITCODE -ne 0) { throw 'Layout and playback lifecycle regression failed' }
 
+  portable-tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - *win_checkout
+      - *win_node
+      - *install_flutter
+      - *pub_dependencies
+      - *win_packages
+      - name: Test portable update signatures and interrupted restarts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          $publicKey = (Get-Content windows/portable/public-key.xml -Raw).Trim()
+          $csp = New-Object System.Security.Cryptography.CspParameters 24
+          $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider 3072, $csp
+          try {
+            $rsa.FromXmlString($publicKey)
+            if (-not $rsa.PublicOnly -or $rsa.KeySize -ne 3072 -or $rsa.ToXmlString($false) -cne $publicKey) {
+              throw 'windows/portable/public-key.xml is not a canonical RSA-3072 public key'
+            }
+          } finally {
+            $rsa.Dispose()
+          }
+          $pubKeyOut = Join-Path $env:RUNNER_TEMP 'portable-pubkey-smoke'
+          try {
+            ./windows/portable/build.ps1 -PublicKey $publicKey -OutDir $pubKeyOut
+          } finally {
+            if (Test-Path $pubKeyOut) { Remove-Item $pubKeyOut -Recurse -Force }
+          }
+          ./windows/portable/package_test.ps1
+          ./windows/portable/profile_import_test.ps1
+          ./windows/portable/release_test.ps1
+          ./windows/portable/launcher_test.ps1 -Base $env:RUNNER_TEMP
+          flutter test --no-pub --dart-define=FQAPP_WINDOWS_PORTABLE=true test/windows_portable_profile_test.dart test/windows_portable_update_test.dart test/windows_portable_search_test.dart
+          if ($LASTEXITCODE) { throw 'Portable Windows regressions failed' }
+
   build-windows:
     runs-on: windows-latest
     # Master/tag runs build the portable variant as well (see below).
@@ -152,27 +191,11 @@ jobs:
       FFMPEG_VERSION: '9.1'
       FFMPEG_SHA256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-      - name: Ensure unzip is available for Flutter SDK setup
-        shell: bash
-        run: |
-          if ! command -v unzip >/dev/null 2>&1; then
-            choco install unzip --yes --no-progress
-          fi
-          unzip -v
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          flutter-version: '3.50.0'
-          channel: stable
-          cache: false
-          pub-cache: true
-      - name: Resolve dependencies on the official unmodified SDK
-        run: flutter pub get --enforce-lockfile
+      - *win_checkout
+      - *win_node
+      - *install_flutter
+      - *pub_dependencies
+      - *win_packages
       - name: Verify native archive download recovery
         shell: pwsh
         run: |
@@ -194,15 +217,29 @@ jobs:
         env:
           FQAPP_BUILD_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
           FQAPP_VPS_HMAC_SECRET: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
-        run: >-
-          flutter build windows --release --target lib/main.dart
-          --dart-define="FQAPP_BUILD_CHANNEL=$env:FQAPP_BUILD_CHANNEL"
-          --dart-define="FQAPP_BUILD_SHA=$env:GITHUB_SHA"
-          --dart-define="FQAPP_BUILD_REPOSITORY=$env:GITHUB_REPOSITORY"
-          --dart-define="FQAPP_VPS_HMAC_SECRET=$env:FQAPP_VPS_HMAC_SECRET"
-      - name: Verify Windows core proxy over real FFI
         shell: pwsh
-        run: ./scripts/run_rust_host_tests.ps1
+        run: |
+          # Warm Cargo's own target directory on PRs. The later staging step
+          # still runs its locked build and copies the DLL after verification.
+          $hostBuild = $null
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $env:CMAKE_BUILD_PARALLEL_LEVEL = '4'
+            # CMake schedules projects. Let MSVC compile two source files
+            # concurrently within large projects such as webview_windows.
+            $env:CL = "$env:CL /MP2"
+            $hostBuild = Start-Job -WorkingDirectory $env:GITHUB_WORKSPACE -ScriptBlock {
+              $env:CARGO_BUILD_JOBS = '2'
+              node scripts/build_plugin_host.cjs --windows "--out=$env:RUNNER_TEMP/plugin-host" 2>&1 | ForEach-Object { "$_" }
+              if ($LASTEXITCODE -ne 0) { throw 'Plugin host compilation failed' }
+            }
+          }
+          flutter build windows --release --no-pub --target lib/main.dart `
+            --dart-define="FQAPP_BUILD_CHANNEL=$env:FQAPP_BUILD_CHANNEL" `
+            --dart-define="FQAPP_BUILD_SHA=$env:GITHUB_SHA" `
+            --dart-define="FQAPP_BUILD_REPOSITORY=$env:GITHUB_REPOSITORY" `
+            --dart-define="FQAPP_VPS_HMAC_SECRET=$env:FQAPP_VPS_HMAC_SECRET"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
+          if ($hostBuild) { Receive-Job $hostBuild -Wait -AutoRemoveJob -ErrorAction Stop }
       - name: Cache FFmpeg
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -308,6 +345,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novel-sound-windows-x64-preview
+          compression-level: 0
           retention-days: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && 30 || 14 }}
           path: |
             fqapp-windows-x64-preview.zip
