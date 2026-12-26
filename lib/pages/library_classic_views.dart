@@ -282,6 +282,25 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
+  /// extendBody 把底栏实际高度写入 padding，并扣掉 viewPadding 的安全区。
+  /// 独立页面则从系统安全区和自定义底栏间距计算，取较大值避免重复留白。
+  double _classicDockExtraInset(BuildContext context) {
+    final measured =
+        MediaQuery.paddingOf(context).bottom -
+        _classicRootDockHeight -
+        _classicRootDockBottomGap;
+    final fallback =
+        MediaQuery.viewPaddingOf(context).bottom + ShellDockSpacing.of(context);
+    return measured > fallback ? measured : fallback;
+  }
+
+  double _classicContentBottomInset(BuildContext context) {
+    if (isWindowsDesktop || TabletLayout.activeOf(context)) {
+      return MediaQuery.paddingOf(context).bottom + 24;
+    }
+    return ShelfTokens.contentBottomInset + _classicDockExtraInset(context);
+  }
+
   /// The classic root shell has a 56dp dock plus an 8dp gap and safe-area inset.
   /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
   /// platforms retain the root dock. Edit mode also has its own bottom bar.
@@ -292,9 +311,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     if (!hasRootDock) return 0;
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
-        MediaQuery.viewPaddingOf(context).bottom +
         _classicRootDockBreathingRoom +
-        ShellDockSpacing.of(context);
+        _classicDockExtraInset(context);
   }
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
@@ -305,14 +323,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     Widget? grid;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                  .floor()
-                  .clamp(ShelfTokens.gridColumns, 8)
-            : ShelfTokens.gridColumns;
-        final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context);
+        final columns = shelfGridColumnCount(context, constraints.maxWidth);
+        final bottom = _classicContentBottomInset(context);
         final aspect = shelfGridChildAspectRatio(
           context,
           availableWidth: constraints.maxWidth,
@@ -334,7 +346,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: ShelfTokens.gridSpacing,
-            mainAxisSpacing: ShelfTokens.gridRunSpacing,
+            mainAxisSpacing: shelfWideLayout(context)
+                ? ShelfTokens.gridSpacing
+                : ShelfTokens.gridRunSpacing,
             childAspectRatio: aspect,
           ),
           itemCount: entries.length,
@@ -364,11 +378,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   ) => LayoutBuilder(
     builder: (context, constraints) {
       final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
-      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
-                .floor()
-                .clamp(2, 4)
-          : 2;
+      final columns = shelfDoubleGridColumnCount(context, constraints.maxWidth);
       return GridView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
         key: PageStorageKey('classic-shelf-double-$tab'),
@@ -376,9 +386,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
           ShelfTokens.screenPadding,
-          isWindowsDesktop || TabletLayout.activeOf(context)
-              ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+          _classicContentBottomInset(context),
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
@@ -420,9 +428,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         left: minimal || isWindowsDesktop ? 16 : 0,
         right: minimal || isWindowsDesktop ? 16 : 0,
         top: minimal ? 8 : ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+        bottom: _classicContentBottomInset(context),
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => minimal

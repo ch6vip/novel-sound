@@ -267,8 +267,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       textScaler: MediaQuery.textScalerOf(context),
       maxLines: 1,
     )..layout();
-    // 2dp of padding on each side.
-    final width = painter.width + 2;
+    // 宽屏给标签两侧各留 10dp，点击区域与下划线共用同一份测量。
+    final width = painter.width + (shelfWideLayout(context) ? 20 : 2);
     painter.dispose();
     return width;
   }
@@ -291,7 +291,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   /// Measure the classic tab buttons so the underline can sit on them.
   ///
-  /// 宽度只跟文案 + 字体缩放有关，缓存下来：下划线宽度在横滑期间是逐帧
+  /// 宽度跟文案、字体缩放和窗口宽度有关，缓存下来：下划线宽度在横滑期间是逐帧
   /// 求值的，每次重排全部 `TextPainter` 等于每帧做几次文本布局。
   ///
   /// 测量结果变了要 `setState`：标签按**实时**字号排版、下划线读的是这份

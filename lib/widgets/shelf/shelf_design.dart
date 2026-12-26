@@ -55,6 +55,8 @@ class ShelfTokens {
   // ---- 宫格 ----
 
   static const int gridColumns = 3;
+  static const double gridMaxCellWidth = 136;
+  static const double gridCompactMaxCellWidth = 112;
   static const double gridSpacing = 12.0;
   static const double gridRunSpacing = 20.0;
 
@@ -62,6 +64,9 @@ class ShelfTokens {
   static const double gridCoverRatio = 1.4;
 
   // ---- 双列 ----
+
+  static const double doubleMaxCellWidth = 208;
+  static const double doubleCompactMaxCellWidth = 136;
 
   /// 双列封面同比例（设计上与宫格共用视觉语言）。
   static const double doubleCoverRatio = 1.4;
@@ -177,6 +182,45 @@ Color? bookshelfKindColor(String kind) => _kindColors[kind];
 // 这里的计算保持同一套 token，否则大字号下会溢出或留白）。
 // ---------------------------------------------------------------------------
 
+bool shelfWideLayout(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= 600;
+
+double shelfGridTitleGap(BuildContext context) =>
+    shelfWideLayout(context) ? 6 : 2;
+
+/// 矮窗口缩小封面以露出书名。用窗口高度，避免页头收起时整页换列。
+bool _shortWindow(BuildContext context) =>
+    MediaQuery.sizeOf(context).height < 480;
+
+int shelfGridColumnCount(BuildContext context, double availableWidth) =>
+    _columnCount(
+      availableWidth,
+      minimum: ShelfTokens.gridColumns,
+      maxCellWidth: _shortWindow(context)
+          ? ShelfTokens.gridCompactMaxCellWidth
+          : ShelfTokens.gridMaxCellWidth,
+    );
+
+int shelfDoubleGridColumnCount(BuildContext context, double availableWidth) =>
+    _columnCount(
+      availableWidth,
+      minimum: 2,
+      maxCellWidth: _shortWindow(context)
+          ? ShelfTokens.doubleCompactMaxCellWidth
+          : ShelfTokens.doubleMaxCellWidth,
+    );
+
+/// n 列只有 n - 1 道间距。双列模式的宽度上限包含卡片内边距。
+int _columnCount(
+  double availableWidth, {
+  required int minimum,
+  required double maxCellWidth,
+}) {
+  final width = availableWidth - 2 * ShelfTokens.screenPadding;
+  const gap = ShelfTokens.gridSpacing;
+  return math.max(minimum, ((width + gap) / (maxCellWidth + gap)).ceil());
+}
+
 /// The width of one 宫格 cell, including nothing of the page padding.
 double shelfGridCellWidth(
   double availableWidth, {
@@ -189,7 +233,7 @@ double shelfGridCellWidth(
       columns,
 );
 
-/// Cell height that keeps the 3-column cover at its ratio while the title
+/// Cell height that keeps the grid cover at its ratio while the title
 /// (two lines) and the info line still fit at the current text scale.
 double shelfGridChildAspectRatio(
   BuildContext context, {
@@ -201,7 +245,7 @@ double shelfGridChildAspectRatio(
   final cellWidth = shelfGridCellWidth(availableWidth, columns: columns);
   final cellHeight =
       cellWidth * ShelfTokens.gridCoverRatio +
-      2 +
+      shelfGridTitleGap(context) +
       scaler.scale(ShelfTokens.titleGrid) * ShelfTokens.titleLineHeight * 2 +
       (showInfo
           ? ShelfTokens.spaceXS +

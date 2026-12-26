@@ -661,9 +661,10 @@ class BookshelfGridCard extends StatelessWidget {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 2),
+                  SizedBox(height: shelfGridTitleGap(context)),
                   SizedBox(
-                    height: titleHeight,
+                    // 宽屏短书名让进度紧跟标题，长书名仍可占满预留的两行。
+                    height: shelfWideLayout(context) ? null : titleHeight,
                     width: double.infinity,
                     child: Text(
                       item.title,
