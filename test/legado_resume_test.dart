@@ -57,6 +57,12 @@ class _FakeLegadoService extends LegadoBookService {
   ) async => chapters;
 
   @override
+  Future<List<LegadoChapterItem>?> cachedToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async => chapters;
+
+  @override
   Future<LegadoChapterContent> content(
     LegadoBookSource source,
     LegadoBookItem book,

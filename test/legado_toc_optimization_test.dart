@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -125,6 +126,96 @@ void main() {
       );
       expect(requests, 2);
       expect(changed.first.index, 0);
+    },
+  );
+
+  test(
+    'TOC disk cache survives service restarts and serves cachedToc offline',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fqapp-toc-disk-');
+      addTearDown(() async {
+        try {
+          await dir.delete(recursive: true);
+        } catch (_) {}
+      });
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'rows': [
+                {
+                  'id': 1,
+                  'title': '第1章',
+                  'url': 'https://toc.example.test/disk/1',
+                },
+                {
+                  'id': 2,
+                  'title': '第2章',
+                  'url': 'https://toc.example.test/disk/2',
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      });
+      const source = LegadoBookSource(
+        bookSourceUrl: 'https://toc.example.test',
+        bookSourceName: '磁盘缓存测试',
+        ruleToc: LegadoTocRule(
+          chapterList: r'$.rows[*]',
+          chapterName: r'$.title',
+          chapterUrl: r'$.url',
+        ),
+      );
+      const book = LegadoBookItem(
+        sourceUrl: 'https://toc.example.test',
+        sourceName: '磁盘缓存测试',
+        bookUrl: 'https://toc.example.test/book/2',
+        tocUrl: 'https://toc.example.test/toc/2',
+        name: '磁盘目录',
+        lastChapter: '第2章',
+      );
+
+      final first = LegadoBookService(
+        client: client,
+        tocCacheDirectoryProvider: () async => dir,
+      );
+      expect((await first.toc(source, book)).length, 2);
+      expect(requests, 1);
+      first.close();
+
+      var offlineRequests = 0;
+      final second = LegadoBookService(
+        client: MockClient((_) async {
+          offlineRequests++;
+          return http.Response('offline', 500);
+        }),
+        tocCacheDirectoryProvider: () async => dir,
+      );
+      addTearDown(second.close);
+
+      final cached = await second.cachedToc(source, book);
+      expect(cached?.map((c) => c.title).toList(), ['第1章', '第2章']);
+      final loaded = await second.toc(source, book);
+      expect(loaded.map((c) => c.title).toList(), ['第1章', '第2章']);
+      expect(loaded.first.index, 0);
+      expect(offlineRequests, 0);
+
+      final changed = await second.cachedToc(
+        source,
+        LegadoBookItem(
+          sourceUrl: book.sourceUrl,
+          sourceName: book.sourceName,
+          bookUrl: book.bookUrl,
+          tocUrl: book.tocUrl,
+          name: book.name,
+          lastChapter: '第3章',
+        ),
+      );
+      expect(changed, isNull);
     },
   );
 }

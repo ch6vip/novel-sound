@@ -330,6 +330,36 @@ class LegadoReaderBridge {
       return true;
     }
     if (resume && ModalRoute.isCurrentOf(context) != true) return true;
+    if (resume) {
+      // A warm directory (memory or disk) lets Shelf/History skip the detail
+      // page and its network round-trips entirely. Fall back to the detail
+      // page on a miss or when there is no saved reading position.
+      final bookService = service ?? LegadoBookService.instance;
+      final cached = await bookService.cachedToc(source, remembered);
+      if (cached != null &&
+          cached.isNotEmpty &&
+          context.mounted &&
+          ModalRoute.isCurrentOf(context) == true) {
+        final resumeIndex = await savedChapterIndex(
+          remembered.scopedBookId,
+          cached,
+        );
+        if (resumeIndex != null &&
+            context.mounted &&
+            ModalRoute.isCurrentOf(context) == true) {
+          await openInMainReader(
+            context,
+            source: source,
+            book: remembered,
+            chapters: cached,
+            startIndex: resumeIndex,
+            service: bookService,
+          );
+          return true;
+        }
+      }
+    }
+    if (!context.mounted) return true;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => LegadoBookDetailPage(

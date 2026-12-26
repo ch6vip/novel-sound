@@ -1013,58 +1013,80 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
-      _loadingToc = false;
+      _loading = false;
+      _loadingToc = true;
       _error = null;
     });
     try {
       final service = widget.service ?? LegadoBookService.instance;
-      final info = await service.bookInfo(widget.source, _book);
-      if (!mounted) return;
-      if (!widget.autoOpenReader) {
-        // Show metadata as soon as it arrives; huge catalogues (7000+ chapters)
-        // must not keep the whole detail page behind a full-screen spinner.
-        setState(() {
-          _book = info;
-          _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
-          _loading = false;
-          _loadingToc = true;
-        });
+      final initial = widget.book;
+      final hasTocUrl = initial.tocUrl.trim().isNotEmpty;
+      final infoFuture = service.bookInfo(widget.source, initial);
+      final earlyTocFuture = hasTocUrl
+          ? service.toc(widget.source, initial)
+          : null;
+
+      LegadoBookItem info;
+      List<LegadoChapterItem>? chapters;
+      try {
+        if (earlyTocFuture != null) {
+          chapters = await earlyTocFuture;
+        }
+      } catch (_) {
+        // Fall through to a fresh fetch with the refreshed metadata.
       }
-      final ch = await service.toc(widget.source, info);
+
+      try {
+        info = await infoFuture;
+      } catch (e) {
+        // A cached directory plus remembered metadata is enough to resume,
+        // even if the metadata refresh failed offline.
+        if (chapters == null) rethrow;
+        info = initial;
+      }
+
+      // The remembered book may predate a source/book update; only trust the
+      // early directory when the fresh metadata still matches it.
+      if (earlyTocFuture != null) {
+        final lastChanged =
+            info.lastChapter.isNotEmpty &&
+            info.lastChapter != initial.lastChapter;
+        final tocUrlChanged =
+            info.tocUrl.isNotEmpty && info.tocUrl != initial.tocUrl;
+        if (chapters == null || lastChanged || tocUrlChanged) {
+          chapters = await service.toc(widget.source, info);
+        }
+      } else {
+        chapters = await service.toc(widget.source, info);
+      }
       if (!mounted) return;
-      if (widget.autoOpenReader && ch.isNotEmpty) {
+      final loaded = chapters;
+      setState(() {
+        _book = info;
+        _chapters = loaded;
+        _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
+        _loading = false;
+        _loadingToc = false;
+      });
+      if (widget.autoOpenReader && loaded.isNotEmpty) {
         await LegadoReaderBridge.openInMainReader(
           context,
           source: widget.source,
           book: info,
-          chapters: ch,
+          chapters: loaded,
           service: service,
           resume: true,
         );
-        if (!mounted) return;
-        setState(() {
-          _book = info;
-          _chapters = ch;
-          _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
-          _loading = false;
-          _loadingToc = false;
-        });
         return;
       }
       await LegadoReaderBridge.rememberBook(widget.source, info);
       final resumeIndex = await LegadoReaderBridge.savedChapterIndex(
         info.scopedBookId,
-        ch,
+        loaded,
       );
       if (!mounted) return;
       setState(() {
-        _book = info;
-        _chapters = ch;
         _resumeIndex = resumeIndex;
-        _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
-        _loading = false;
-        _loadingToc = false;
       });
     } catch (e) {
       if (!mounted) return;

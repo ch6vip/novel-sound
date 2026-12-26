@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/book_comment.dart';
 import '../models/chapter_ideas.dart';
@@ -134,8 +137,11 @@ class LegadoChapterContent {
 /// explore, search, book info, paginated TOC, paginated chapter content,
 /// and real end-to-end invalid-source validation.
 class LegadoBookService {
-  LegadoBookService({http.Client? client, LegadoSourceStore? store})
-    : _http = LegadoHttpClient(client: client, store: store) {
+  LegadoBookService({
+    http.Client? client,
+    LegadoSourceStore? store,
+    this.tocCacheDirectoryProvider,
+  }) : _http = LegadoHttpClient(client: client, store: store) {
     _js = LegadoJsEngine(httpClient: _http, store: store);
     _rules = LegadoRuleEngine(jsEngine: _js);
   }
@@ -149,9 +155,14 @@ class LegadoBookService {
   // is immediate. Keyed by lastChapter so a refreshed book bypasses the cache.
   static const _tocCacheTtl = Duration(minutes: 5);
   static const _tocCacheMaxEntries = 6;
+  static const _tocDiskCacheTtl = Duration(hours: 2);
+  static const _tocDiskCacheVersion = 1;
+  static const _tocDiskCacheMaxFiles = 12;
   final Map<String, ({List<LegadoChapterItem> chapters, DateTime cachedAt})>
   _tocCache = {};
+  Future<Directory?>? _tocCacheDirFuture;
 
+  final Future<Directory?> Function()? tocCacheDirectoryProvider;
   final LegadoHttpClient _http;
   late final LegadoJsEngine _js;
   late final LegadoRuleEngine _rules;
@@ -161,7 +172,143 @@ class LegadoBookService {
 
   void close() {
     _tocCache.clear();
+    _tocCacheDirFuture = null;
     _http.close();
+  }
+
+  String _tocCacheKey(LegadoBookSource source, LegadoBookItem book) {
+    final rule = source.ruleToc;
+    final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
+    final ruleHash = md5.convert(utf8.encode(rule?.chapterList ?? ''));
+    return '${source.sourceKey}\u0000$startUrl\u0000${book.lastChapter}'
+        '\u0000$ruleHash';
+  }
+
+  void _rememberToc(String cacheKey, List<LegadoChapterItem> chapters) {
+    _tocCache.remove(cacheKey);
+    _tocCache[cacheKey] = (
+      chapters: List<LegadoChapterItem>.unmodifiable(chapters),
+      cachedAt: DateTime.now(),
+    );
+    while (_tocCache.length > _tocCacheMaxEntries) {
+      _tocCache.remove(_tocCache.keys.first);
+    }
+  }
+
+  /// Memory/disk hit without any network request. Used by Shelf/History to
+  /// open a cached directory straight into the reader.
+  Future<List<LegadoChapterItem>?> cachedToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
+    if (source.ruleToc == null) return null;
+    final cacheKey = _tocCacheKey(source, book);
+    final cached = _tocCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _tocCacheTtl) {
+      return cached.chapters;
+    }
+    final disk = await _readDiskToc(cacheKey);
+    if (disk != null) {
+      _rememberToc(cacheKey, disk);
+      return List<LegadoChapterItem>.unmodifiable(disk);
+    }
+    return null;
+  }
+
+  Future<Directory?> _resolveTocCacheDirectory() {
+    return _tocCacheDirFuture ??= () async {
+      try {
+        final base =
+            await (tocCacheDirectoryProvider?.call() ??
+                getApplicationSupportDirectory());
+        if (base == null) return null;
+        final dir = Directory(p.join(base.path, 'legado_toc_cache'));
+        if (!await dir.exists()) await dir.create(recursive: true);
+        return dir;
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  Future<List<LegadoChapterItem>?> _readDiskToc(String cacheKey) async {
+    try {
+      final dir = await _resolveTocCacheDirectory();
+      if (dir == null) return null;
+      final name = md5.convert(utf8.encode(cacheKey)).toString();
+      final file = File(p.join(dir.path, '$name.json'));
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return null;
+      if (decoded['v'] != _tocDiskCacheVersion || decoded['key'] != cacheKey) {
+        return null;
+      }
+      final savedAt = decoded['savedAt'];
+      if (savedAt is! int ||
+          DateTime.now().millisecondsSinceEpoch - savedAt >
+              _tocDiskCacheTtl.inMilliseconds) {
+        return null;
+      }
+      final rows = decoded['chapters'];
+      if (rows is! List || rows.isEmpty) return null;
+      final out = <LegadoChapterItem>[];
+      for (final row in rows) {
+        if (row is! List || row.length < 2) return null;
+        final title = row[0];
+        final url = row[1];
+        if (title is! String || url is! String || url.isEmpty) return null;
+        out.add(LegadoChapterItem(index: out.length, title: title, url: url));
+      }
+      return out.isEmpty ? null : out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeDiskToc(
+    String cacheKey,
+    List<LegadoChapterItem> chapters,
+  ) async {
+    if (chapters.isEmpty) return;
+    try {
+      final dir = await _resolveTocCacheDirectory();
+      if (dir == null) return;
+      final name = md5.convert(utf8.encode(cacheKey)).toString();
+      final file = File(p.join(dir.path, '$name.json'));
+      final payload = jsonEncode({
+        'v': _tocDiskCacheVersion,
+        'key': cacheKey,
+        'savedAt': DateTime.now().millisecondsSinceEpoch,
+        'chapters': [
+          for (final c in chapters) [c.title, c.url],
+        ],
+      });
+      final tmp = File(
+        p.join(dir.path, '$name.${DateTime.now().microsecondsSinceEpoch}.tmp'),
+      );
+      await tmp.writeAsString(payload, flush: false);
+      await tmp.rename(file.path);
+      await _pruneDiskTocCache(dir);
+    } catch (_) {
+      // Disk cache is an optimization; never fail a directory load for it.
+    }
+  }
+
+  Future<void> _pruneDiskTocCache(Directory dir) async {
+    try {
+      final entries = <({File file, DateTime modified})>[];
+      await for (final entity in dir.list()) {
+        if (entity is File && entity.path.endsWith('.json')) {
+          entries.add((file: entity, modified: await entity.lastModified()));
+        }
+      }
+      if (entries.length <= _tocDiskCacheMaxFiles) return;
+      entries.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final old in entries.take(entries.length - _tocDiskCacheMaxFiles)) {
+        await old.file.delete();
+      }
+    } catch (_) {}
   }
 
   /// Parse `source.exploreUrl` supporting plain `Name::URL` lines, JSON array
@@ -547,13 +694,16 @@ class LegadoBookService {
     }
 
     final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
-    final cacheKey =
-        '${source.sourceKey}\u0000$startUrl\u0000${book.lastChapter}'
-        '\u0000${rule.chapterList.hashCode}';
+    final cacheKey = _tocCacheKey(source, book);
     final cached = _tocCache[cacheKey];
     if (cached != null &&
         DateTime.now().difference(cached.cachedAt) < _tocCacheTtl) {
       return cached.chapters;
+    }
+    final disk = await _readDiskToc(cacheKey);
+    if (disk != null) {
+      _rememberToc(cacheKey, disk);
+      return List<LegadoChapterItem>.unmodifiable(disk);
     }
     final chapters = <LegadoChapterItem>[];
     final visited = <String>{};
@@ -638,14 +788,8 @@ class LegadoBookService {
     }
 
     if (chapters.isNotEmpty) {
-      _tocCache.remove(cacheKey);
-      _tocCache[cacheKey] = (
-        chapters: List<LegadoChapterItem>.unmodifiable(chapters),
-        cachedAt: DateTime.now(),
-      );
-      while (_tocCache.length > _tocCacheMaxEntries) {
-        _tocCache.remove(_tocCache.keys.first);
-      }
+      _rememberToc(cacheKey, chapters);
+      await _writeDiskToc(cacheKey, chapters);
     }
     return chapters;
   }
