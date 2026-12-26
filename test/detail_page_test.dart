@@ -751,8 +751,7 @@ void main() {
 
   testWidgets('continue follows the saved chapter ID', (tester) async {
     final observer = _RouteObserver();
-    await pumpReaderWidget(
-      tester,
+    await tester.pumpWidget(
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -765,22 +764,21 @@ void main() {
         ),
       ),
     );
-    await pumpReaderAndSettle(tester);
+    await tester.pumpAndSettle();
     final context = tester.element(find.byType(DetailPage));
     await tester.tap(find.byKey(const Key('detail_read_button')));
     final page = (observer.lastRoute! as MaterialPageRoute).builder(context);
     expect(page, isA<ReaderPage>());
     expect((page as ReaderPage).startIndex, 1);
     // Inspect the navigation result before mounting the network-backed reader.
-    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('a book resumes listening from the audio-scoped record', (
     tester,
   ) async {
     final observer = _RouteObserver();
-    await pumpReaderWidget(
-      tester,
+    await tester.pumpWidget(
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -799,7 +797,7 @@ void main() {
         ),
       ),
     );
-    await pumpReaderAndSettle(tester);
+    await tester.pumpAndSettle();
     final context = tester.element(find.byType(DetailPage));
     await tester.tap(find.byKey(const Key('detail_action_听书')));
     await tester.idle();
@@ -807,7 +805,7 @@ void main() {
     expect(page, isA<AudioPage>());
     expect((page as AudioPage).startIndex, 1);
     // Inspect the navigation result before mounting the audio player.
-    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final media in [
@@ -819,8 +817,7 @@ void main() {
       (tester) async {
         final observer = _RouteObserver();
         final tabs = <String>[];
-        await pumpReaderWidget(
-          tester,
+        await tester.pumpWidget(
           MaterialApp(
             navigatorObservers: [observer],
             home: DetailPage(
@@ -836,7 +833,7 @@ void main() {
             ),
           ),
         );
-        await pumpReaderAndSettle(tester);
+        await tester.pumpAndSettle();
         expect(tabs, [media.tab, media.tab]);
         expect(find.text(media.action), findsOneWidget);
         final context = tester.element(find.byType(DetailPage));
@@ -854,7 +851,7 @@ void main() {
           expect((page as ComicReaderPage).startIndex, 1);
           expect(page.bookId, 'book');
         }
-        await pumpReaderWidget(tester, const SizedBox.shrink());
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
@@ -862,9 +859,9 @@ void main() {
       testWidgets(
         '${media.kind} checks the saved $savedKind kind before resuming',
         (tester) async {
+          SharedPreferences.setMockInitialValues({});
           final observer = _RouteObserver();
-          await pumpReaderWidget(
-            tester,
+          await tester.pumpWidget(
             MaterialApp(
               navigatorObservers: [observer],
               home: DetailPage(
@@ -883,7 +880,7 @@ void main() {
               ),
             ),
           );
-          await pumpReaderAndSettle(tester);
+          await tester.pumpAndSettle();
           final context = tester.element(find.byType(DetailPage));
           await tester.tap(find.byKey(const Key('detail_read_button')));
           await tester.idle();
@@ -896,7 +893,7 @@ void main() {
             _ => -1,
           };
           expect(index, savedKind == media.kind ? 1 : 0);
-          await pumpReaderWidget(tester, const SizedBox.shrink());
+          await tester.pumpWidget(const SizedBox.shrink());
         },
       );
     }
@@ -906,8 +903,7 @@ void main() {
       (tester) async {
         final store = _PendingHistory();
         final observer = _RouteObserver();
-        await pumpReaderWidget(
-          tester,
+        await tester.pumpWidget(
           MaterialApp(
             navigatorObservers: [observer],
             home: DetailPage(
@@ -918,7 +914,7 @@ void main() {
             ),
           ),
         );
-        await pumpReaderAndSettle(tester);
+        await tester.pumpAndSettle();
         await _revealSecondChapter(tester);
         await tester.tap(find.byKey(const Key('detail_read_button')));
         await tester.tap(find.text('第二章'));
@@ -926,7 +922,7 @@ void main() {
         store.pending.complete({'kind': media.kind, 'chapterId': 'first'});
         await tester.idle();
         expect(observer.pushes, 2);
-        await pumpReaderWidget(tester, const SizedBox.shrink());
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   }
@@ -1204,5 +1200,5 @@ Future<void> _revealSecondChapter(WidgetTester tester) async {
     );
     await tester.pump();
   }
-  await pumpReaderAndSettle(tester);
+  await tester.pumpAndSettle();
 }

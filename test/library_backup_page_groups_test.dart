@@ -100,18 +100,34 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('preview shows the group and assignment counts', (tester) async {
+  testWidgets('preview and restore show group and assignment counts', (
+    tester,
+  ) async {
     mockChannel(tester, open: _groupedBackupBytes());
     await pumpPage(tester);
 
     await tapAndWait(tester, find.text('从备份文件恢复'), find.text('分组'));
 
-    expect(find.text('分组'), findsOneWidget);
-    expect(find.text('归属'), findsOneWidget);
-    expect(find.text('2'), findsOneWidget);
-    expect(find.text('3'), findsOneWidget);
+    void expectCount(String label, String count) {
+      final title = find.text(label);
+      expect(title, findsOneWidget);
+      final cell = find
+          .ancestor(of: title, matching: find.byType(Column))
+          .first;
+      expect(
+        find.descendant(of: cell, matching: find.text(count)),
+        findsOneWidget,
+      );
+    }
+
+    expectCount('分组', '2');
+    expectCount('归属', '3');
     expect(find.textContaining('只补充缺失的收藏、进度与分组'), findsOneWidget);
     expect(find.textContaining('预计新增'), findsNothing);
+
+    await tapAndWait(tester, find.text('确认恢复到本机'), find.textContaining('个分组（'));
+
+    expect(find.textContaining('2 个分组（3 条分类归属）'), findsOneWidget);
   });
 
   testWidgets('preview counts only new reading marks without writing them', (
@@ -196,18 +212,6 @@ void main() {
     final noNewMarks = find.textContaining('预计新增 0 个书签、0 条划线');
     await tapAndWait(tester, openBackup, noNewMarks);
     expect(noNewMarks, findsOneWidget);
-  });
-
-  testWidgets('restore completion message includes group counts', (
-    tester,
-  ) async {
-    mockChannel(tester, open: _groupedBackupBytes());
-    await pumpPage(tester);
-
-    await tapAndWait(tester, find.text('从备份文件恢复'), find.text('分组'));
-    await tapAndWait(tester, find.text('确认恢复到本机'), find.textContaining('个分组（'));
-
-    expect(find.textContaining('2 个分组（3 条分类归属）'), findsOneWidget);
   });
 
   testWidgets('help copy mentions shelf groups', (tester) async {
