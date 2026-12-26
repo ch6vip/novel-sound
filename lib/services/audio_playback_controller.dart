@@ -1781,6 +1781,7 @@ class _AudioPlaybackController extends ChangeNotifier
     String toneId,
     Future<void> cancel, {
     ({Duration target, int seek})? resumeAnchor,
+    Future<SubtitleTrack>? firstAttempt,
   }) async {
     var track = SubtitleTrack.empty;
     var serverAnswered = false;
@@ -1788,7 +1789,9 @@ class _AudioPlaybackController extends ChangeNotifier
     for (var attempt = 0; attempt < _trackRetryAttempts; attempt++) {
       if (!_current(generation)) return;
       try {
-        track = await _loadSubtitles(itemId, toneId, cancel: cancel);
+        track = await (attempt == 0 && firstAttempt != null
+            ? firstAttempt
+            : _loadSubtitles(itemId, toneId, cancel: cancel));
         serverAnswered = true;
         break;
       } catch (error) {
