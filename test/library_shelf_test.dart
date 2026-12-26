@@ -537,6 +537,17 @@ void main() {
       });
       // SnackBar 入场只用短 pump 推进：pumpAndSettle 会快进 4s 计时把撤销条冲掉。
       await tester.pump();
+      // Hive 删除在并发 CI 下可能超过 50ms，等撤销条出现再断言，避免时序抖动。
+      for (
+        var i = 0;
+        i < 50 && find.byKey(const Key('shelf-undo-button')).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       await tester.pump(const Duration(milliseconds: 300));
       expect(ShelfStore.instance.records(), isEmpty);
       final undo = find.byKey(const Key('shelf-undo-button'));
