@@ -15,14 +15,21 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class BookSourceReadsTest {
     private val completions = LinkedBlockingQueue<Runnable>()
+    private val pauseAfterPost = AtomicReference<CountDownLatch?>()
     private val timers = mutableListOf<Runnable>()
     private val delays = mutableListOf<Long>()
     private val main = mock(Handler::class.java, Answer { call ->
         when (call.method.name) {
-            "post" -> completions.add(call.getArgument(0))
+            "post" -> {
+                val gate = pauseAfterPost.getAndSet(null)
+                completions.add(call.getArgument(0))
+                gate?.await()
+                true
+            }
             "postDelayed" -> {
                 delays.add(call.getArgument(1))
                 timers.add(call.getArgument(0))
@@ -152,7 +159,11 @@ class BookSourceReadsTest {
         }
         assertTrue(started.await(5, TimeUnit.SECONDS))
         timers.toList().forEach { it.run() }
+        // The main thread can process a result before the worker that posted
+        // it has returned to the pool. Force that ordering on the last reply.
+        val releaseWorker = CountDownLatch(1)
         for (provider in listOf("cloud", "second.cloud")) {
+            if (provider == "second.cloud") pauseAfterPost.set(releaseWorker)
             reads.read(provider, "old", { read ->
                 read.fromProvider(provider) { error("Provider should not occupy the last worker") }
             }) { replies.add(it.getOrThrow()) }
@@ -161,11 +172,46 @@ class BookSourceReadsTest {
         reads.read("local", "old", { read ->
             read.fromProvider("com.android.externalstorage.documents") { payload }
         }) { replies.add(it.getOrThrow()) }
+        releaseWorker.countDown()
+        assertEquals("Local read must not be rejected during worker handoff", 4, replies.size)
         complete()
         assertEquals(listOf(null, null, null, null, payload), replies)
         blocked.countDown()
         complete()
         complete()
+        assertTrue(timers.isEmpty())
+    }
+
+    @Test
+    fun cancellingQueuedReadFreesTheSingleWaitingSlot() {
+        val started = CountDownLatch(3)
+        val unblock = CountDownLatch(1)
+        repeat(3) { i ->
+            reads.read("busy$i", "old", {
+                started.countDown()
+                unblock.await()
+                null
+            }) { assertNull(it.getOrThrow()) }
+        }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val replies = mutableListOf<String>()
+        reads.read("queued", "old", { error("Cancelled read must not run") }) {
+            assertNull(it.getOrThrow())
+            replies.add("queued")
+        }
+        reads.read("overflow", "old", { error("Queue must stay bounded") }) {
+            assertNull(it.getOrThrow())
+            replies.add("overflow")
+        }
+        assertEquals(listOf("overflow"), replies)
+        reads.forget("queued")
+        reads.read("replacement", "old", { payload }) {
+            assertEquals(payload, it.getOrThrow())
+            replies.add("replacement")
+        }
+        unblock.countDown()
+        repeat(4) { complete() }
+        assertEquals(listOf("overflow", "queued", "replacement"), replies)
         assertTrue(timers.isEmpty())
     }
 

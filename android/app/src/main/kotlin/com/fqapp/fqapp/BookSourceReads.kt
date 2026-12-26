@@ -5,6 +5,7 @@ import android.os.Handler
 import android.util.Log
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -96,6 +97,8 @@ internal class BookSourceReads(
         fun cancel() {
             main.removeCallbacks(this)
             if (job?.cancel(true) == true) {
+                // A cancelled waiter must not keep the handoff slot occupied.
+                workers.purge()
                 try {
                     cancellations.execute(read::cancel)
                 } catch (error: RejectedExecutionException) {
@@ -113,7 +116,11 @@ internal class BookSourceReads(
     }
 
     private val active = mutableListOf<String>()
-    private val workers = ThreadPoolExecutor(0, 3, 30, TimeUnit.SECONDS, SynchronousQueue())
+    // The main thread can open the next book while the last available worker
+    // is still returning from post(). Allow one request to wait for that handoff.
+    private val workers = ThreadPoolExecutor(3, 3, 30, TimeUnit.SECONDS, ArrayBlockingQueue(1)).apply {
+        allowCoreThreadTimeOut(true)
+    }
     private val cancellations = ThreadPoolExecutor(0, 3, 30, TimeUnit.SECONDS, SynchronousQueue())
     private val pending = mutableMapOf<String, Pending>()
     // One verified snapshot at most (32 MiB), consumed once on reopening.
