@@ -997,6 +997,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
   late LegadoBookItem _book;
   List<LegadoChapterItem> _chapters = const [];
   bool _loading = true;
+  bool _loadingToc = false;
   bool _inShelf = false;
   bool _openingExport = false;
   String? _error;
@@ -1013,11 +1014,23 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
   Future<void> _load() async {
     setState(() {
       _loading = true;
+      _loadingToc = false;
       _error = null;
     });
     try {
       final service = widget.service ?? LegadoBookService.instance;
       final info = await service.bookInfo(widget.source, _book);
+      if (!mounted) return;
+      if (!widget.autoOpenReader) {
+        // Show metadata as soon as it arrives; huge catalogues (7000+ chapters)
+        // must not keep the whole detail page behind a full-screen spinner.
+        setState(() {
+          _book = info;
+          _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
+          _loading = false;
+          _loadingToc = true;
+        });
+      }
       final ch = await service.toc(widget.source, info);
       if (!mounted) return;
       if (widget.autoOpenReader && ch.isNotEmpty) {
@@ -1035,6 +1048,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
           _chapters = ch;
           _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
           _loading = false;
+          _loadingToc = false;
         });
         return;
       }
@@ -1050,12 +1064,14 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
         _resumeIndex = resumeIndex;
         _inShelf = LegadoReaderBridge.isInShelf(widget.source, info);
         _loading = false;
+        _loadingToc = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
         _loading = false;
+        _loadingToc = false;
       });
     }
   }
@@ -1211,7 +1227,10 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                           '书源：${widget.source.bookSourceName}',
                           if (_book.author.isNotEmpty) '作者：${_book.author}',
                           if (_book.kind.isNotEmpty) _book.kind,
-                          '共 ${_chapters.length} 章',
+                          if (_loadingToc)
+                            '目录加载中…'
+                          else
+                            '共 ${_chapters.length} 章',
                         ].join(' · '),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
@@ -1303,22 +1322,39 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                 ),
                 const Divider(height: 1),
                 Expanded(
-                  child: ListView.builder(
-                    itemCount: _chapters.length,
-                    itemBuilder: (_, i) {
-                      final ch = _chapters[i];
-                      return ListTile(
-                        dense: true,
-                        selected: i == _resumeIndex,
-                        title: Text(
-                          ch.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  child: _loadingToc
+                      ? const Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                ),
+                              ),
+                              SizedBox(height: 12),
+                              Text('正在加载目录…'),
+                            ],
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: _chapters.length,
+                          itemBuilder: (_, i) {
+                            final ch = _chapters[i];
+                            return ListTile(
+                              dense: true,
+                              selected: i == _resumeIndex,
+                              title: Text(
+                                ch.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => _openChapter(i),
+                            );
+                          },
                         ),
-                        onTap: () => _openChapter(i),
-                      );
-                    },
-                  ),
                 ),
               ],
             ),

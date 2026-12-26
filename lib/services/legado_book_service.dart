@@ -144,6 +144,14 @@ class LegadoBookService {
 
   static const int maxPaginationPages = 20;
 
+  // Catalogues of 7000+ chapters cost seconds of JS parsing per fetch; keep a
+  // few recent directories in memory so re-opening a book from Shelf/History
+  // is immediate. Keyed by lastChapter so a refreshed book bypasses the cache.
+  static const _tocCacheTtl = Duration(minutes: 5);
+  static const _tocCacheMaxEntries = 6;
+  final Map<String, ({List<LegadoChapterItem> chapters, DateTime cachedAt})>
+  _tocCache = {};
+
   final LegadoHttpClient _http;
   late final LegadoJsEngine _js;
   late final LegadoRuleEngine _rules;
@@ -151,7 +159,10 @@ class LegadoBookService {
   LegadoRuleEngine get ruleEngine => _rules;
   LegadoJsEngine get jsEngine => _js;
 
-  void close() => _http.close();
+  void close() {
+    _tocCache.clear();
+    _http.close();
+  }
 
   /// Parse `source.exploreUrl` supporting plain `Name::URL` lines, JSON array
   /// `[{"title":"...","url":"..."}]`, and dynamic `@js:` / `<js>` scripts.
@@ -536,6 +547,14 @@ class LegadoBookService {
     }
 
     final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
+    final cacheKey =
+        '${source.sourceKey}\u0000$startUrl\u0000${book.lastChapter}'
+        '\u0000${rule.chapterList.hashCode}';
+    final cached = _tocCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _tocCacheTtl) {
+      return cached.chapters;
+    }
     final chapters = <LegadoChapterItem>[];
     final visited = <String>{};
     final queue = <String>[startUrl];
@@ -618,6 +637,16 @@ class LegadoBookService {
       }
     }
 
+    if (chapters.isNotEmpty) {
+      _tocCache.remove(cacheKey);
+      _tocCache[cacheKey] = (
+        chapters: List<LegadoChapterItem>.unmodifiable(chapters),
+        cachedAt: DateTime.now(),
+      );
+      while (_tocCache.length > _tocCacheMaxEntries) {
+        _tocCache.remove(_tocCache.keys.first);
+      }
+    }
     return chapters;
   }
 

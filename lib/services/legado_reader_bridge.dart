@@ -156,10 +156,16 @@ class LegadoReaderBridge {
   }) async {
     await rememberBook(source, book);
 
-    final byId = <String, LegadoChapterItem>{
-      for (final c in chapters) c.chapterId: c,
-    };
-    final readerChapters = readerChaptersOf(chapters);
+    // Hash each chapter URL once on this hot path: large catalogues (7000+
+    // chapters) otherwise compute the same SHA-256 twice per chapter before
+    // the reader can open.
+    final byId = <String, LegadoChapterItem>{};
+    final readerChapters = <Chapter>[];
+    for (final c in chapters) {
+      final id = c.chapterId;
+      byId[id] = c;
+      readerChapters.add(Chapter(itemId: id, title: c.title, volumeName: ''));
+    }
 
     if (resume) {
       try {
