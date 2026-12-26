@@ -1784,7 +1784,14 @@ class ApiClient {
           data['content'] as String,
           baseUrl: baseUrl,
         );
-        if (content.isEmpty) throw const ApiException('正文为空');
+        if (content.isEmpty) {
+          // Some non-success codes are tolerated for comments/subtitles.
+          // They cannot confirm an empty novel chapter.
+          if (payload['code'] == 0 || payload['code'] == 200) {
+            throw const EmptyChapterException();
+          }
+          throw const ApiException('正文为空');
+        }
         return content;
       });
     } on Exception {
@@ -2391,6 +2398,12 @@ Future<T> _dramaResponse<T>(
     AppLog.w('drama-contract', '${endpoint.name} ${e.failure.name}');
     rethrow;
   }
+}
+
+/// Only a successfully decoded chapter can confirm that the body is empty.
+/// An upstream error with the same message must still interrupt a download.
+class EmptyChapterException extends ApiException {
+  const EmptyChapterException([super.message = '正文为空']);
 }
 
 class ApiException implements Exception {
