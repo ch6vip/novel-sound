@@ -179,6 +179,7 @@ class _PlayerPageState extends State<_PlayerSession>
   Timer? _decoderRecoveryTimer;
   double? _restoredPlaybackRate;
   NativePlayer? _player;
+  Future<void>? _muteUpdate;
   Timer? _progressTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
@@ -287,6 +288,7 @@ class _PlayerPageState extends State<_PlayerSession>
   void initState() {
     super.initState();
     DramaCalendarPage.registerPlayback(context, _pauseWhileRouteOnTop);
+    PlayerPanelPreferences.defaultMuteListenable.addListener(_syncDefaultMute);
     WidgetsBinding.instance.addObserver(this);
     PipService.instance.inPictureInPicture.addListener(
       _onPictureInPictureChanged,
@@ -426,6 +428,9 @@ class _PlayerPageState extends State<_PlayerSession>
   @override
   void dispose() {
     DramaCalendarPage.unregisterPlayback(context);
+    PlayerPanelPreferences.defaultMuteListenable.removeListener(
+      _syncDefaultMute,
+    );
     WidgetsBinding.instance.removeObserver(this);
     PipService.instance.inPictureInPicture.removeListener(
       _onPictureInPictureChanged,
@@ -536,6 +541,26 @@ class _PlayerPageState extends State<_PlayerSession>
   bool get _appActive {
     final state = WidgetsBinding.instance.lifecycleState;
     return _playbackActive(state);
+  }
+
+  // 详情页下方保留的播放器也要跟随开关，否则返回原集时只更新了界面。
+  void _syncDefaultMute() {
+    final level = PlayerPanelPreferences.defaultMute
+        ? 0.0
+        : PlayerPanelPreferences.takeUnmuteLevel();
+    final player = _player;
+    if (player == null || !player.isCreated) return;
+    _muteUpdate = player.setVolume(level).catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      AppLog.w(
+        'player-volume',
+        'PlayerPage sync default mute failed',
+        error: error,
+        stack: stack,
+      );
+    });
   }
 
   void _resumePendingAutoplay() {
@@ -661,6 +686,7 @@ class _PlayerPageState extends State<_PlayerSession>
     _autoCacheTimerIndex = null;
     final old = _player;
     _player = null;
+    _muteUpdate = null;
     _activeIndex = null;
     _hasDisplayed = false;
     _pendingAutoplay = null;
@@ -1442,7 +1468,9 @@ class _PlayerPageState extends State<_PlayerSession>
             : VideoFit.contain,
         onVideoFitChanged: _page.shortSeries ? _setVideoFit : null,
         defaultMute: PlayerPanelPreferences.defaultMute,
-        onDefaultMuteChanged: _page.shortSeries ? _setDefaultMute : null,
+        onDefaultMuteChanged: _page.shortSeries
+            ? PlayerPanelPreferences.setDefaultMute
+            : null,
         onPlaybackVolumeChanged: _setPlaybackVolume,
         // 听视频（官方 `jm3.d0.y()`）：暂停视频页播放，打开听书页；关闭时
         // 回传进度写回视频页续看。

@@ -1671,9 +1671,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             Positioned(
               left: insets.left,
               right: insets.right,
-              bottom:
-                  insets.bottom +
-                  (widget.shortSeries ? (landscape ? 16 : 56) : 96),
+              bottom: insets.bottom + _informationBottom,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1740,10 +1738,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               key: const ValueKey('video-seek-layer'),
               left: insets.left + (catalogStyle ? 16 : 12),
               right: insets.right + (catalogStyle ? 16 : 12),
-              // 新栏的 30dp 进度触区止于选集/清屏的 48dp 触区上沿。
-              bottom:
-                  insets.bottom +
-                  (catalogStyle ? 60 : (widget.shortSeries ? 41 : 60)),
+              // 竖屏浏览时，进度触区止于选集/清屏触区的上沿。
+              bottom: insets.bottom + _seekBottom,
               child: RepaintBoundary(
                 child: ListenableBuilder(
                   listenable: _timeline,

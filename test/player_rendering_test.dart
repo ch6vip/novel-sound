@@ -185,13 +185,13 @@ void main() {
       PlayerStyleConfig.instance = const PlayerStyleConfig(
         useNewPlayerBottomStyle: true,
       );
-      // 复现 #408 的屏幕比例，三个档位在这里有不同的可见范围。
-      const size = Size(420, 2800 / 3);
+      // 留出进度条后仍足够高，能区分自动适配的 12% 裁剪上限和等比铺满。
+      const size = Size(420, 960);
       final player = await _mount(tester, shortSeries: true, window: size);
       final texture = find.byKey(const ValueKey('player-texture'));
       final box = tester.renderObject<TextureBox>(texture);
       final calls = List<String>.of(player.calls);
-      final viewportHeight = size.height - 64;
+      final viewportHeight = size.height - 90;
       void checkFrame(double width, {bool fullScreen = false}) {
         final rect = tester.getRect(texture);
         expect(rect.width, closeTo(width, .01));
@@ -236,6 +236,65 @@ void main() {
   );
 
   for (final fit in VideoFit.values) {
+    for (final (size, scale) in [
+      (const Size(360, 740), 1.5),
+      (const Size(280, 600), 2.5),
+    ]) {
+      testWidgets(
+        'portrait video clears the controls at ${size.width}dp for $fit',
+        (tester) async {
+          tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+            top: 24,
+            bottom: 24,
+          );
+          addTearDown(tester.view.resetPadding);
+          addTearDown(tester.view.resetViewPadding);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await PlayerPanelPreferences.saveVideoFit(fit);
+          await _mount(tester, shortSeries: true, window: size);
+          await tester.pump(const Duration(seconds: 5));
+
+          final frame = find.byKey(const ValueKey('video-frame'));
+          final viewport = find
+              .ancestor(of: frame, matching: find.byType(Stack))
+              .first;
+          Rect visibleVideo() =>
+              tester.getRect(frame).intersect(tester.getRect(viewport));
+          final seek = find.byKey(const ValueKey('video-seek'));
+          final clear = find.byKey(const ValueKey('player-clear-screen'));
+          final video = visibleVideo();
+          expect(video.bottom, lessThanOrEqualTo(tester.getTopLeft(seek).dy));
+          expect(
+            tester.getBottomLeft(seek).dy,
+            lessThanOrEqualTo(tester.getTopLeft(clear).dy),
+          );
+          await tester.tap(clear);
+          await tester.pumpAndSettle();
+          expect(seek, findsNothing);
+          final cleared = visibleVideo();
+          expect(cleared.bottom, greaterThan(video.bottom));
+          for (final key in [
+            'player-rate-text',
+            'player-clear-screen',
+            'player-settings-text',
+          ]) {
+            final action = find.byKey(ValueKey(key));
+            expect(action.hitTestable(), findsOneWidget);
+            final rect = tester.getRect(action);
+            expect(rect.top, greaterThanOrEqualTo(cleared.bottom));
+            expect(rect.bottom, lessThanOrEqualTo(size.height - 24));
+            expect(rect.shortestSide, greaterThanOrEqualTo(48));
+          }
+          await tester.tap(clear);
+          await tester.pumpAndSettle();
+          expect(visibleVideo(), video);
+          expect(seek.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
     testWidgets('portrait video clears the original book card for $fit', (
       tester,
     ) async {
@@ -557,12 +616,16 @@ void main() {
     (tester) async {
       await PlayerPanelPreferences.saveVideoFit(VideoFit.adaptive);
       final player = await _mount(tester, shortSeries: true);
-      final initial = tester.getRect(find.byKey(const ValueKey('video-frame')));
+      final frame = find.byKey(const ValueKey('video-frame'));
+      // 400×800 留出底栏后，9:16 片源刚好能完整显示。换长屏再验证裁切的恢复。
+      expect(tester.getSize(frame), const Size(710 * 9 / 16, 710));
+      await _resize(tester, const Size(400, 840));
+      await tester.pumpAndSettle();
+      final initial = tester.getRect(frame);
       expect(initial.width, greaterThan(400));
+      expect(initial.size, const Size(750 * 9 / 16, 750));
       await _openEpisodePanel(tester);
-      final openRect = tester.getRect(
-        find.byKey(const ValueKey('video-frame')),
-      );
+      final openRect = tester.getRect(frame);
       // 面板展开时画面被压到上部（transition=1：viewport 只剩面板上方）。
       expect(openRect.height, lessThan(500));
       // 面板里点另一集：收面板动画与换集加载并行——真机上这里出现过
@@ -582,9 +645,7 @@ void main() {
       expect(find.byKey(const ValueKey('story-panel-scrim')), findsNothing);
       expect(find.byKey(const ValueKey('story-panel')), findsNothing);
       // 换集不重置自动适配，收起面板后恢复原来的画幅。
-      final restored = tester.getRect(
-        find.byKey(const ValueKey('video-frame')),
-      );
+      final restored = tester.getRect(frame);
       expect(restored.height, greaterThan(openRect.height));
       expect(restored, initial);
       expect(tester.takeException(), isNull);

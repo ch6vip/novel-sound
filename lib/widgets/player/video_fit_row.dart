@@ -45,7 +45,14 @@ class _VideoFitRowState extends State<VideoFitRow> {
                 VideoFit.fillFrame => '铺满播放区域，可能裁掉字幕',
               }),
               selected: fit == _fit,
-              trailing: fit == _fit ? const Icon(Icons.check_rounded) : null,
+              // ListTile 默认会把标题和说明也染成主色，浅色底上小字对比度不足。
+              selectedColor: Theme.of(context).colorScheme.onSurface,
+              trailing: fit == _fit
+                  ? Icon(
+                      Icons.check_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    )
+                  : null,
               onTap: () => Navigator.pop(context, fit),
             ),
           const Divider(),
@@ -66,10 +73,11 @@ class _VideoFitRowState extends State<VideoFitRow> {
 
   @override
   Widget build(BuildContext context) {
-    final ink = widget.dark
-        ? Colors.white
-        : Theme.of(context).colorScheme.onSurface;
-    final muted = ink.withValues(alpha: .6);
+    final colors = Theme.of(context).colorScheme;
+    final ink = widget.dark ? Colors.white : colors.onSurface;
+    final muted = widget.dark
+        ? Colors.white.withValues(alpha: .6)
+        : colors.onSurfaceVariant;
     return Semantics(
       key: const ValueKey('player-more-video-fit-row'),
       button: true,

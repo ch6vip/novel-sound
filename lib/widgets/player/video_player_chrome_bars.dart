@@ -2,6 +2,12 @@ part of '../video_player_chrome.dart';
 
 const _portraitInformationBottom = 72.0;
 const _originalBookHeight = 44.0;
+const _catalogBottom = 12.0;
+const _legacyCatalogBottom = 8.0;
+const _bottomActionHeight = 48.0;
+const _catalogSeekBottom = _catalogBottom + _bottomActionHeight;
+const _legacySeekBottom = _legacyCatalogBottom + _bottomActionHeight;
+const _legacyActionsBottom = _legacySeekBottom + StorySeekBar.hitHeight;
 
 /// 官方横屏文字/图标阴影（c0i/c0h：@color/da=#33000000，dx/dy 1、半径 1）。
 const _landShadow = Shadow(
@@ -11,6 +17,30 @@ const _landShadow = Shadow(
 );
 
 extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
+  // 清屏把操作行移到原选集栏内。其余时间按实际底栏留位，临时弹层和
+  // 拖动进度不改变画面大小，避免播放中跳动。
+  double get _portraitBottomInset {
+    if (_clearScreen) return 0;
+    if (!_catalogStyle) return _legacyActionsBottom + _bottomActionHeight;
+    final seekTop = _catalogSeekBottom + StorySeekBar.hitHeight;
+    return widget.originalBook == null
+        ? seekTop
+        : math.max(seekTop, _portraitInformationBottom + _originalBookHeight);
+  }
+
+  double get _informationBottom {
+    if (!widget.shortSeries) return 96;
+    if (_windowLandscape) return 16;
+    if (!_portraitBrowse) return 56;
+    return _clearScreen ? _legacyCatalogBottom : _legacyActionsBottom;
+  }
+
+  double get _seekBottom {
+    if (!widget.shortSeries) return 60;
+    if (!_portraitBrowse) return 41;
+    return _catalogStyle ? _catalogSeekBottom : _legacySeekBottom;
+  }
+
   // 画面、封面、控件和统计信息共用一套几何。横屏和全屏都收起浏览栏，
   // 只有竖屏全屏仍可按用户选择放大。
   PlayerVideoLayout _videoLayout({
@@ -30,11 +60,7 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     compact: compact,
     shortSeries: widget.shortSeries,
     windowed: _pictureInPicture || _isWindowed(window),
-    // 新栏的通栏原著卡不透明。清屏时归还空间，临时弹层不改变画面大小。
-    portraitBottomInset:
-        _catalogStyle && !_clearScreen && widget.originalBook != null
-        ? _portraitInformationBottom + _originalBookHeight
-        : 0,
+    portraitBottomInset: _portraitBottomInset,
   );
 
   Widget _positionVideo({
@@ -321,12 +347,29 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     ),
   );
 
-  /// 新底栏文字样式来自 `SingleVideoHolder.q8()`；48dp 点击区是本地取舍。
-  /// 操作行独立于标题高度，窄屏大字可换行（源码对照文档 §32）。
-  Widget _screenTexts() => widget.newPlayerBottomStyle || widget.hasBanner
-      ? Wrap(
+  /// 竖屏浏览时操作留在一行内。窄屏大字只缩放按钮内容，保持 48dp 点击区。
+  Widget _bottomActions({
+    Key? key,
+    double spacing = 0,
+    double runSpacing = 0,
+    required List<Widget> children,
+  }) => _portraitBrowse
+      ? Row(
+          key: key,
+          mainAxisSize: MainAxisSize.min,
+          spacing: spacing,
+          children: [for (final child in children) Flexible(child: child)],
+        )
+      : Wrap(
+          key: key,
           alignment: WrapAlignment.end,
-          spacing: 0,
+          spacing: spacing,
+          runSpacing: runSpacing,
+          children: children,
+        );
+
+  Widget _screenTexts() => widget.newPlayerBottomStyle || widget.hasBanner
+      ? _bottomActions(
           runSpacing: 4,
           children: [
             _screenTextButton(
@@ -358,9 +401,8 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
   /// `oi3/k.P()`），单流不冒充官方恒显的分辨率名。
   Widget _legacyBottomActions() => Padding(
     padding: const EdgeInsets.only(right: 12),
-    child: Wrap(
+    child: _bottomActions(
       key: const ValueKey('player-legacy-actions'),
-      alignment: WrapAlignment.end,
       spacing: 16,
       children: [
         if (widget.qualityVariants.length > 1)
@@ -414,30 +456,37 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     String label,
     Widget icon,
     VoidCallback onTap,
-  ) => Semantics(
-    button: true,
-    child: GestureDetector(
-      key: ValueKey(key),
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            icon,
-            const SizedBox(width: 2),
-            Text(
-              label,
-              style: const TextStyle(fontSize: 14, color: Colors.white),
-            ),
-          ],
-        ),
-      ),
+  ) => _screenAction(
+    key,
+    onTap,
+    Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(width: 2),
+        Text(label, style: const TextStyle(fontSize: 14, color: Colors.white)),
+      ],
     ),
   );
 
   Widget _screenTextButton(String key, String label, VoidCallback onTap) =>
+      _screenAction(
+        key,
+        onTap,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+
+  Widget _screenAction(String key, VoidCallback onTap, Widget child) =>
       Semantics(
         button: true,
         child: GestureDetector(
@@ -445,22 +494,16 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Center(
-                widthFactor: 1,
-                heightFactor: 1,
-                child: Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
+            constraints: const BoxConstraints(
+              minWidth: 48,
+              minHeight: _bottomActionHeight,
             ),
+            child: _portraitBrowse
+                ? SizedBox(
+                    height: _bottomActionHeight,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: child),
+                  )
+                : Center(widthFactor: 1, heightFactor: 1, child: child),
           ),
         ),
       );
@@ -626,10 +669,10 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
       onTap: _openPanel,
       behavior: HitTestBehavior.opaque,
       child: SizedBox(
-        height: 48,
+        height: _bottomActionHeight,
         child: Center(
           child: Container(
-            height: compact ? 40 : 48,
+            height: compact ? 40 : _bottomActionHeight,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
               color: const Color(0xE6222222),
@@ -675,7 +718,7 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     return Positioned(
       left: insets.left + (compact ? 16 : 12),
       right: insets.right + (compact ? (_clearScreenAvailable ? 8 : 16) : 12),
-      bottom: insets.bottom + (compact ? 12 : 8),
+      bottom: insets.bottom + (compact ? _catalogBottom : _legacyCatalogBottom),
       child: compact
           ? Row(
               children: [

@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/video_fit.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/player/playlet_more_panel_light.dart';
 
 void main() {
@@ -264,6 +266,67 @@ void main() {
     expect(find.text('自动适配'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('video fit value and selection are readable in $brightness', (
+      tester,
+    ) async {
+      final theme = AppTheme.createTheme(brightness);
+      final sheet = brightness == Brightness.dark
+          ? const Color(0xFF1C1C1C)
+          : const Color(0xFFFAFAFA);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            backgroundColor: sheet,
+            body: PlayletMorePanelLight(onVideoFitChanged: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Color renderedColor(Finder target) => tester
+          .widget<RichText>(
+            find.descendant(of: target, matching: find.byType(RichText)),
+          )
+          .text
+          .style!
+          .color!;
+
+      void expectReadable(Finder text, Color background) {
+        final ink = Color.alphaBlend(renderedColor(text), background);
+        expect(
+          ThemeColors.contrast(ink, background),
+          greaterThanOrEqualTo(4.5),
+          reason: '$text on $background',
+        );
+      }
+
+      final row = find.byKey(const ValueKey('player-more-video-fit-row'));
+      final card = tester.widget<DecoratedBox>(
+        find.ancestor(of: row, matching: find.byType(DecoratedBox)).first,
+      );
+      final fill = (card.decoration as BoxDecoration).color!;
+      expectReadable(find.text('自动适配'), Color.alphaBlend(fill, sheet));
+
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final selected = find.byKey(const ValueKey('video-fit-auto'));
+      expect(tester.widget<ListTile>(selected).selected, isTrue);
+      final dialog = tester.widget<Material>(
+        find.ancestor(of: selected, matching: find.byType(Material)).first,
+      );
+      Finder inSelection(Finder finder) =>
+          find.descendant(of: selected, matching: finder);
+      expectReadable(inSelection(find.text('自动适配')), dialog.color!);
+      expectReadable(inSelection(find.textContaining('保留完整高度')), dialog.color!);
+      expect(
+        renderedColor(inSelection(find.byIcon(Icons.check_rounded))),
+        theme.colorScheme.primary,
+      );
+    });
+  }
 }
 
 void _noop() {}

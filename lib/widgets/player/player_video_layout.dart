@@ -101,7 +101,7 @@ class PlayerVideoLayout {
   /// 自动适配最多裁掉画面左右合计 12%，始终保留完整高度。
   static const double maxHorizontalCrop = .12;
 
-  /// 竖屏短剧至少给选集栏和进度条留空间。
+  /// 竖屏短剧最少留一行操作区，进度条和原著卡等额外占位由底栏提供。
   static const double _catalogHeight = 64;
 
   /// 面板展开时占整窗的比例。未知尺寸按 16:9 占位，所以跟横版一样给 .64。
