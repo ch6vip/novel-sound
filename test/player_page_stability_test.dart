@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/player_page.dart';
@@ -25,6 +27,33 @@ void main() {
           const MethodChannel('fqapp/native_player'),
           null,
         );
+  });
+
+  testWidgets('Windows logs accepted full-page switches without content IDs', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await tester.binding.setSurfaceSize(const Size(1100, 780));
+      final before = AppLog.instance.entries.length;
+      await tester.pumpWidget(_Session().app());
+      await _flush(tester);
+      await _choose(tester, 0);
+      await _choose(tester, -1);
+      await _choose(tester, 2);
+      expect(
+        AppLog.instance.entries
+            .skip(before)
+            .where((entry) => entry.tag == 'drama')
+            .map((entry) => entry.message),
+        ['episode switch from=1 to=3 automatic=false'],
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+      await tester.binding.setSurfaceSize(null);
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets(

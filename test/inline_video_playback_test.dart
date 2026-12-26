@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/playback_issue.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -80,6 +81,44 @@ void main() {
       },
     );
   }
+
+  test(
+    'Windows inline logs automatic switches but not retries or series changes',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final before = AppLog.instance.entries.length;
+      final session = InlineVideoPlayback(
+        directoryLoader: (id, tab) async => [
+          [
+            for (var i = 1; i <= 2; i++)
+              Chapter(itemId: '$id-$i', title: '第 $i 集', volumeName: ''),
+          ],
+        ],
+        contentLoader: (itemId, tab) async => {
+          'video_url': 'https://example.invalid/$itemId.mp4',
+        },
+        playerFactory: () => ControlledNativePlayer(),
+        historyStore: MemoryReaderStore(),
+      );
+      addTearDown(session.dispose);
+      await session.activate(_series('private'));
+      await session.activate(_series('private'), startEpisodeIndex: 0);
+      await session.activate(
+        _series('private'),
+        startEpisodeIndex: 1,
+        autoAdvance: true,
+      );
+      await session.activate(_series('other'), startEpisodeIndex: 0);
+      expect(
+        AppLog.instance.entries
+            .skip(before)
+            .where((entry) => entry.tag == 'drama-inline')
+            .map((entry) => entry.message),
+        ['episode switch from=1 to=2 automatic=true'],
+      );
+    },
+  );
 
   test(
     'desktop inline volume and mute are applied before the next episode plays',
