@@ -848,6 +848,7 @@ void main() {
         if (media.kind == 'audio') {
           expect(page, isA<AudioPage>());
           expect((page as AudioPage).startIndex, 1);
+          expect(page.resumeSession, isFalse);
           expect(page.bookId, 'book');
         } else {
           expect(page, isA<ComicReaderPage>());
@@ -896,6 +897,9 @@ void main() {
             _ => -1,
           };
           expect(index, savedKind == media.kind ? 1 : 0);
+          if (page is AudioPage) {
+            expect(page.resumeSession, savedKind == 'audio');
+          }
           await pumpReaderWidget(tester, const SizedBox.shrink());
         },
       );

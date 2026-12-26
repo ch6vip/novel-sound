@@ -457,7 +457,7 @@ void main() {
       );
       expect(requests, ['1:0']);
       expect(players.last.calls, contains(startsWith('create:file://')));
-      expect(players.last.calls, contains('seek:37'));
+      expect(players.last.position, const Duration(seconds: 37));
       expect(
         AudioPlaybackScope.jumpToChapter(
           context,
@@ -494,7 +494,7 @@ void main() {
       ),
     );
     expect(requests, isEmpty);
-    expect(players.single.calls, contains('seek:25'));
+    expect(players.single.position, const Duration(seconds: 25));
     expect(
       AudioPlaybackScope.seekActive(context, const Duration(seconds: 53)),
       isTrue,
