@@ -1334,7 +1334,16 @@ class _AudioPlaybackController extends ChangeNotifier
     _saveTimer?.cancel();
     _listenTime.stop();
     if (persistCurrent) unawaited(_persistProgress());
+    // At a native end-of-stream there is no audio left to silence. A warmed
+    // Android player can take over while the completed player is released.
+    // Manual skips and skip-outro still need the normal pause/release barrier.
+    final ended =
+        automaticAdvance &&
+        isAndroidPlatform &&
+        !_skipOutroFired &&
+        _player?.completed == true;
     final released = _releasePlayer(
+      ended: ended,
       preserveMediaIntent:
           isIOSPlatform && (automaticAdvance || automaticRetry),
     );
@@ -1430,7 +1439,6 @@ class _AudioPlaybackController extends ChangeNotifier
         _discardNextAudio();
       }
       final prepared = await claimed?.ready;
-      if (claimed != null) await released;
       if (!_current(generation)) return;
       final warmedPlayer = claimed?.player;
       if (!refreshSource) _toneAttempts = {...?claimed?.attempts};
@@ -1459,7 +1467,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _stalls = 0;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
-      await released;
+      if (!reuse || !ended) await released;
       if (!_current(generation)) return;
       final player = candidate = reuse
           ? warmedPlayer
@@ -2291,7 +2299,10 @@ class _AudioPlaybackController extends ChangeNotifier
     }, listenedSeconds: seconds);
   }
 
-  Future<void> _releasePlayer({bool preserveMediaIntent = false}) {
+  Future<void> _releasePlayer({
+    bool preserveMediaIntent = false,
+    bool ended = false,
+  }) {
     final player = _player;
     _player = null;
     _activeIndex = null;
@@ -2300,6 +2311,17 @@ class _AudioPlaybackController extends ChangeNotifier
       for (final sub in _subscriptions) sub.cancel().catchError((Object _) {}),
     ];
     _subscriptions.clear();
+    if (ended && player != null) {
+      // Retire the finished player synchronously before starting its successor.
+      // Native EOS needs no pause. Keep teardown in the close barrier so a
+      // later manual switch or session close still waits for all releases.
+      _releases = Future.wait<void>([
+        _releases,
+        ...cancellations,
+        Future<void>.sync(player.dispose).catchError((Object _) {}),
+      ]).then((_) {});
+      return _releases;
+    }
     _releases = _releases.then((_) async {
       await Future.wait(cancellations);
       if (player == null) return;
