@@ -377,6 +377,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   void _setEditing(bool editing) {
     if (_editing == editing) return;
+    _backCoordinator?.resetExit();
     _editing = editing;
     widget.onEditingChanged?.call(editing);
   }
@@ -551,6 +552,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// Retained pages stay off the rebuild path while hidden: a write only marks
   /// them dirty and the snapshot is reloaded on the next visit.
   void _onDramaChanged() {
+    final previousTab = _tab;
     final wasCached = _tab == _classicTabKeys.length - 1;
     if (!DramaFeaturePreferences.visible) {
       if (_tab == 2) _tab = 0;
@@ -563,6 +565,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _tabProgress.value = 0;
     }
     if (wasCached) _tab = _cachedTabIndex;
+    if (_tab != previousTab) _backCoordinator?.resetExit();
     _syncClassicTabKeys();
     _scheduleClassicMeasure();
     _presentationChanged();
