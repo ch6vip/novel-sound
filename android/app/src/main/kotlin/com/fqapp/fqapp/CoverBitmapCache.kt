@@ -1,40 +1,44 @@
 package com.fqapp.fqapp
 
-/**
- * 媒体通知大图的单条缓存：只记住「当前这一张封面」。
- *
- * 官方 `dn2/i.java`（`PlayNotificationImpl`）用两个静态字段做同一件事——`f` 记
- * 封面 URL、`g` 记解码好的 Bitmap：URL 没变就复用，变了先清空再异步下载，迟到的
- * 旧结果按 URL 丢弃，免得切书后闪回上一本的封面。
- *
- * 抽成独立类是为了能在 JVM 单测里验证「同 URL 复用 / 换书丢弃迟到结果」这两条
- * 规则，不必把 Bitmap 拖进 Robolectric。
+/** Only the selected book may publish a bitmap. All mutations run on the
+ * main thread. The worker checks the generation before starting queued I/O.
  */
 internal class CoverBitmapCache<T> {
-    var url: String? = null
-        private set
+    class Request(val url: String, val attempt: Int = 0) {
+        val delayMs: Long get() = when (attempt) {
+            1 -> 1_000L
+            2 -> 4_000L
+            else -> 0L
+        }
+    }
 
+    private var url: String? = null
+    @Volatile private var pending: Request? = null
     var value: T? = null
         private set
 
-    /**
-     * 宣告「现在要显示的封面是 [candidate]」。
-     *
-     * 返回 true 表示缓存被判失效（URL 变了），调用方应当重新加载。
-     */
-    fun select(candidate: String): Boolean {
-        if (candidate == url) return false
+    // Repeated progress notifications never restart a download, even after
+    // retries are exhausted. Switching A -> B -> A creates a new identity.
+    fun select(candidate: String): Request? {
+        if (candidate == url) return null
         url = candidate
         value = null
-        return true
+        pending = if (candidate.isBlank()) null else Request(candidate)
+        return pending
     }
 
-    /**
-     * 收下异步加载的结果。返回 true 表示这份结果与当前封面一致、已经采纳；
-     * false 表示加载期间又换了书，这份结果必须丢掉。
-     */
-    fun accept(candidate: String, bitmap: T?): Boolean {
-        if (candidate != url) return false
+    fun isCurrent(request: Request) = request === pending
+
+    fun retry(request: Request): Request? {
+        if (!isCurrent(request) || request.attempt >= 2) return null
+        val next = Request(request.url, request.attempt + 1)
+        pending = next
+        return next
+    }
+
+    fun accept(request: Request, bitmap: T?): Boolean {
+        if (!isCurrent(request)) return false
+        pending = null
         value = bitmap
         return true
     }

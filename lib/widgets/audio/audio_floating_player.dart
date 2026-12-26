@@ -265,17 +265,27 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
           turns: _rotation,
           child: widget.cover.isEmpty
               ? placeholder
-              : CachedNetworkImage(
-                  imageUrl: widget.cover,
-                  cacheManager: PosterCache.instance,
-                  fit: BoxFit.cover,
-                  memCacheWidth: (42 * MediaQuery.devicePixelRatioOf(context))
-                      .ceil(),
-                  fadeInDuration: Duration.zero,
-                  placeholder: (_, _) => placeholder,
-                  errorWidget: (_, _, _) => placeholder,
-                  color: dark ? const Color(0x33000000) : null,
-                  colorBlendMode: BlendMode.darken,
+              : ColoredBox(
+                  color: placeholder.color,
+                  // A square inscribed in the disc keeps all four corners
+                  // visible at every rotation, including square album art.
+                  child: FractionallySizedBox(
+                    widthFactor: math.sqrt1_2,
+                    heightFactor: math.sqrt1_2,
+                    child: CachedNetworkImage(
+                      imageUrl: widget.cover,
+                      cacheManager: PosterCache.instance,
+                      httpHeaders: PosterCacheFileService.coverHeaders,
+                      fit: BoxFit.contain,
+                      memCacheWidth:
+                          (42 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                      fadeInDuration: Duration.zero,
+                      placeholder: (_, _) => placeholder,
+                      errorWidget: (_, _, _) => placeholder,
+                      color: dark ? const Color(0x33000000) : null,
+                      colorBlendMode: BlendMode.darken,
+                    ),
+                  ),
                 ),
         ),
       ),

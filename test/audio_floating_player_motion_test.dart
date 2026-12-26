@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,7 @@ Future<void> _pump(
   double bottomInset = 0,
   EdgeInsets viewPadding = EdgeInsets.zero,
   bool reduceMotion = false,
+  String cover = '',
 }) async {
   tester.view.physicalSize = _surface;
   tester.view.devicePixelRatio = 1;
@@ -38,7 +40,7 @@ Future<void> _pump(
             child: SizedBox.expand(
               child: AudioFloatingPlayer(
                 title: 'test',
-                cover: '',
+                cover: cover,
                 progress: position,
                 readProgress: () => 0,
                 playing: false,
@@ -59,6 +61,20 @@ Future<void> _pump(
 }
 
 void main() {
+  testWidgets('rotating book cover fits entirely inside the disc', (
+    tester,
+  ) async {
+    await _pump(tester, closes: [0], cover: 'https://example.invalid/book.png');
+    final image = find.byType(CachedNetworkImage);
+    expect(tester.widget<CachedNetworkImage>(image).fit, BoxFit.contain);
+    final size = tester.getSize(image);
+    final disc = tester.getSize(find.byType(ClipOval));
+    expect(
+      Offset(size.width, size.height).distance,
+      closeTo(disc.width, 0.001),
+    );
+  });
+
   testWidgets('rests at the bottom-left with a 1dp inset', (tester) async {
     final closes = <int>[0];
     await _pump(tester, closes: closes, bottomInset: 20);

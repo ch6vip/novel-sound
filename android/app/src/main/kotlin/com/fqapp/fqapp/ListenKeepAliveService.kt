@@ -9,7 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -43,17 +44,17 @@ import java.util.concurrent.Executors
  * Note: 通知走 MediaStyle + MediaSessionCompat，不是普通通知——普通通知在 Android 12+
  * 折叠态不显示动作按钮，也不会进系统媒体卡片 / 锁屏媒体控制 / 耳机按键路由。
  *
- * 通知大图保留作品原封面。小米锁屏单独适配媒体会话封面，
+ * 通知与媒体会话共用清晰书封。小米设备在
  * 无图时使用品牌渐变，其他设备仍由系统回退到应用图标。
  */
 class ListenKeepAliveService : Service() {
 
     private var currentTitle: String = ""
     private var currentCoverUrl: String = ""
+    @Volatile private var coverWifiOnly = false
 
     /** 通知大图的缓存（同一张封面只下载 + 解码一次）。 */
-    private data class Cover(val original: Bitmap, val artwork: Bitmap)
-    private val coverCache = CoverBitmapCache<Cover>()
+    private val coverCache = CoverBitmapCache<Bitmap>()
     private val fallbackArtwork by lazy {
         val size = 160
         Bitmap.createBitmap(defaultArtworkPixels(size), size, size, Bitmap.Config.ARGB_8888)
@@ -80,7 +81,7 @@ class ListenKeepAliveService : Service() {
         val chapterId: String,
         val title: String,
         val subtitle: String,
-        val cover: Cover?,
+        val cover: Bitmap?,
         val durationMs: Long,
         val showPause: Boolean,
         val hasPrev: Boolean,
@@ -230,6 +231,7 @@ class ListenKeepAliveService : Service() {
         hasPrev = intent?.getBooleanExtra(EXTRA_HAS_PREV, true) == true
         hasNext = intent?.getBooleanExtra(EXTRA_HAS_NEXT, true) == true
         seekSupported = intent?.getBooleanExtra(EXTRA_SEEK_SUPPORTED, false) == true
+        coverWifiOnly = intent?.getBooleanExtra(EXTRA_COVER_WIFI_ONLY, false) ?: coverWifiOnly
         currentCoverUrl = coverUrl
         ensureCover(coverUrl)
         // Position corrections still reach the system clock even when none
@@ -274,7 +276,7 @@ class ListenKeepAliveService : Service() {
 
         // 大图 = 当前作品封面。没封面（或还没下载完）时不设，系统会用应用
         // 图标补位——这正是 issue #123 里「一大一小两个应用图标」的现状。
-        coverCache.value?.let { builder.setLargeIcon(it.original) }
+        coverCache.value?.let { builder.setLargeIcon(it) }
 
         // 上一章 / 上一集
         val prevIntent = PendingIntent.getService(
@@ -343,25 +345,25 @@ class ListenKeepAliveService : Service() {
         return builder.build()
     }
 
-    /**
-     * 取当前封面的 Bitmap。只在 URL 变了的时候真的去下载；同一个 URL 只解码一次。
-     *
-     * 取到之后刷一次通知与媒体元数据——系统把大图缓存在通知对象里，只 setLargeIcon
-     * 而不重新 notify 是不会更新的（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification`
-     * 就是这一步）。
-     */
     private fun ensureCover(url: String) {
-        if (!coverCache.select(url)) return
-        // 没有封面：`select` 已经把缓存清空了，下一次 buildNotification 自然不
-        // 带大图，不会把上一本的封面留在通知上；此刻也不需要提前 notify。
-        if (url.isBlank()) return
+        coverCache.select(url)?.let { loadCover(it) }
+    }
+
+    private fun loadCover(request: CoverBitmapCache.Request) {
+        if (!coverCache.isCurrent(request) || coverLoader.isShutdown) return
         coverLoader.execute {
-            val cover = downloadCover(url)?.let { Cover(it, listenArtwork(it)) }
-            // 回到主线程再动通知 / 媒体会话。
+            if (!coverCache.isCurrent(request)) return@execute
+            val bitmap = downloadCover(request.url)
             mainHandler.post {
-                // 下载期间又换了书：丢掉这份结果（官方用 URL 比较做同一件事）。
-                if (mediaSession == null || !coverCache.accept(url, cover)) return@post
-                refreshNotification()
+                if (mediaSession == null || !coverCache.isCurrent(request)) return@post
+                if (bitmap == null) {
+                    val next = coverCache.retry(request)
+                    if (next != null) {
+                        mainHandler.postDelayed({ loadCover(next) }, next.delayMs)
+                        return@post
+                    }
+                }
+                if (coverCache.accept(request, bitmap)) refreshNotification()
             }
         }
     }
@@ -400,25 +402,34 @@ class ListenKeepAliveService : Service() {
         return try {
             val source = URL(url)
             if (source.protocol != "https" && source.protocol != "http") return null
-            val connection = source.openConnection() as? HttpURLConnection ?: return null
+            // A delayed retry may run after Wi-Fi disconnected. Pin this
+            // request to the checked network so it cannot fall back to mobile.
+            val connection = if (coverWifiOnly) {
+                val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+                val network = manager.activeNetwork ?: return null
+                val caps = manager.getNetworkCapabilities(network) ?: return null
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                ) return null
+                network.openConnection(source)
+            } else {
+                source.openConnection()
+            } as? HttpURLConnection ?: return null
             connection.connectTimeout = COVER_TIMEOUT_MS
             connection.readTimeout = COVER_TIMEOUT_MS
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "fqapp")
             try {
-                // 通知大图最大也就 256dp@3x 上下，按 512px 采样解码，别把整张
-                // 原图读进内存。
-                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
-                connection.inputStream.use { BitmapFactory.decodeStream(it, null, options) }
+                connection.inputStream.use { decodeListenCover(it) }
             } finally {
                 connection.disconnect()
             }
         } catch (error: IOException) {
-            Log.w(TAG, "listen cover download failed", error)
+            Log.w(TAG, "listen cover download failed (${error.javaClass.simpleName})")
             null
         } catch (error: SecurityException) {
             // 缺少 INTERNET 权限或明文 HTTP 被禁：当作没有封面处理。
-            Log.w(TAG, "listen cover blocked", error)
+            Log.w(TAG, "listen cover blocked")
             null
         }
     }
@@ -487,7 +498,7 @@ class ListenKeepAliveService : Service() {
         if (progress.durationMs > 0) {
             metadata.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, progress.durationMs)
         }
-        val artwork = coverCache.value?.artwork ?: if (useListenArtwork) fallbackArtwork else null
+        val artwork = coverCache.value ?: if (useFallbackArtwork) fallbackArtwork else null
         artwork?.let { metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         session.setMetadata(metadata.build())
     }
@@ -536,6 +547,7 @@ class ListenKeepAliveService : Service() {
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_SPEED = "speed"
         const val EXTRA_COVER_URL = "coverUrl"
+        const val EXTRA_COVER_WIFI_ONLY = "coverWifiOnly"
 
         private const val ACTION_PLAY = "com.fqapp.fqapp.ACTION_PLAY"
         private const val ACTION_PAUSE = "com.fqapp.fqapp.ACTION_PAUSE"
