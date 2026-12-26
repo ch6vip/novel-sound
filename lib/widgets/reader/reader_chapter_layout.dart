@@ -714,12 +714,11 @@ class ReaderChapterLayoutBuilder {
     // AI 快照始终剔除开头的同标题正文段；关闭「移除重复标题」时该段仍
     // 显示在布局里，但跳转映射必须依旧跳过它，否则段落下标会错位一段。
     if (!removeSameTitle) {
-      final titleKey = title.replaceAll(RegExp(r'\s+'), '');
-      if (titleKey.isNotEmpty) {
+      if (title.trim().isNotEmpty) {
         for (var i = 0; i < source.blocks.length; i++) {
           final block = source.blocks[i];
           if (block is! ChapterParagraph || block.isImageCaption) continue;
-          if (block.text.replaceAll(RegExp(r'\s+'), '') == titleKey) {
+          if (chapterTitlesMatch(block.text, title)) {
             _snapshotTitleElementIndex = i + 1;
           }
           break;

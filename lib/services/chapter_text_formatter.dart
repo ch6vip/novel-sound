@@ -51,6 +51,112 @@ const _hiddenTags = {
 final _lineBreaks = RegExp(r'\r\n?|[\u0085\u2028\u2029]');
 final _edgeMarkers = RegExp(r'^[\u200B\uFEFF]+|[\u200B\uFEFF]+$');
 final _titleSpaces = RegExp(r'\s+');
+final _titleSymbols = RegExp(
+  r'''[\s\u3000·・•—–\-_=+~～`'"“”‘’.,，。、:：;；!！?？()（）\[\]【】{}<>〈〉《》「」『』/\\|｜]''',
+);
+final _chapterOrdinalPattern = RegExp(
+  r'^第([0-9零〇○一二两三四五六七八九十百千万廿卅]+)([章节回卷集部篇])',
+);
+const _chineseOrdinalDigits = {
+  '零': 0,
+  '〇': 0,
+  '○': 0,
+  '一': 1,
+  '二': 2,
+  '两': 2,
+  '三': 3,
+  '四': 4,
+  '五': 5,
+  '六': 6,
+  '七': 7,
+  '八': 8,
+  '九': 9,
+};
+const _chineseOrdinalUnits = {'十': 10, '百': 100, '千': 1000, '万': 10000};
+
+/// Canonical key for comparing a catalogue title with the leading title
+/// paragraph kept by many upstream sources. Sources frequently disagree on
+/// numbering style ("第21章 圣洞（上）" vs "第二十一章 圣洞（上）") and
+/// punctuation, so whitespace, symbols and Arabic/Chinese ordinals are folded.
+String chapterTitleKey(String title) {
+  final normalized = _toAsciiDigits(
+    title,
+  ).replaceAll(_titleSymbols, '').toLowerCase();
+  if (normalized.isEmpty) return '';
+  return normalized.replaceFirstMapped(_chapterOrdinalPattern, (match) {
+    final number = _parseChapterOrdinal(match[1]!);
+    return number == null ? match[0]! : '第$number${match[2]}';
+  });
+}
+
+/// Whether [a] and [b] refer to the same chapter heading after folding
+/// numbering style and common punctuation differences.
+bool chapterTitlesMatch(String a, String b) {
+  final key = chapterTitleKey(a);
+  return key.isNotEmpty && key == chapterTitleKey(b);
+}
+
+String _toAsciiDigits(String value) {
+  var changed = false;
+  final buffer = StringBuffer();
+  for (final code in value.codeUnits) {
+    if (code >= 0xFF10 && code <= 0xFF19) {
+      buffer.writeCharCode(code - 0xFF10 + 0x30);
+      changed = true;
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return changed ? buffer.toString() : value;
+}
+
+int? _parseChapterOrdinal(String raw) {
+  if (RegExp(r'^\d+$').hasMatch(raw)) {
+    final value = int.tryParse(raw);
+    return value != null && value > 0 ? value : null;
+  }
+  var total = 0;
+  var section = 0;
+  var number = 0;
+  var sawValue = false;
+  for (final rune in raw.runes) {
+    final char = String.fromCharCode(rune);
+    final digit = _chineseOrdinalDigits[char];
+    if (digit != null) {
+      number = digit;
+      sawValue = true;
+      continue;
+    }
+    if (char == '廿' || char == '卅') {
+      section += char == '廿' ? 20 : 30;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    final unit = _chineseOrdinalUnits[char];
+    if (unit == null) return null;
+    if (unit == 10000) {
+      section = (section + number) * unit;
+      total += section;
+      section = 0;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    if (number == 0) {
+      // "十" is ten on its own; "百"/"千" after a higher unit without a
+      // coefficient are malformed headings rather than implicit ones.
+      if (unit != 10 || section != 0 || total != 0) return null;
+      number = 1;
+    }
+    section += number * unit;
+    number = 0;
+    sawValue = true;
+  }
+  if (!sawValue) return null;
+  final value = total + section + number;
+  return value > 0 ? value : null;
+}
 
 /// Inline content markers that are data for other pages, never 正文. The
 /// audiobook header is the loudest one: `{!-- PGC_VOICE:{...} --}` carries the
@@ -262,7 +368,7 @@ class ChapterContent {
       (refreshImageUrls && needsImageRefresh(now: now));
 
   ChapterContent withoutLeadingTitle(String title) {
-    final wanted = title.replaceAll(_titleSpaces, '');
+    final wanted = chapterTitleKey(title);
     // The upstream title is the first ordinary paragraph; image-alt captions
     // and standalone image blocks may precede it without shifting the match.
     // Only that leading paragraph is removed, never a later body paragraph
@@ -279,10 +385,7 @@ class ChapterContent {
     var legacy = legacyText;
     if (candidate >= 0 &&
         wanted.isNotEmpty &&
-        (blocks[candidate] as ChapterParagraph).text.replaceAll(
-              _titleSpaces,
-              '',
-            ) ==
+        chapterTitleKey((blocks[candidate] as ChapterParagraph).text) ==
             wanted) {
       body.removeAt(candidate);
       legacy = _dropLeadingTitleParagraph(legacyText, blocks, candidate);
@@ -895,8 +998,7 @@ List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
       .toList();
   if (chapterTitle.trim().isNotEmpty &&
       paragraphs.isNotEmpty &&
-      paragraphs.first.replaceAll(_titleSpaces, '') ==
-          chapterTitle.replaceAll(_titleSpaces, '')) {
+      chapterTitlesMatch(paragraphs.first, chapterTitle)) {
     paragraphs.removeAt(0);
   }
   return List.unmodifiable(paragraphs);

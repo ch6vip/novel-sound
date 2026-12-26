@@ -197,6 +197,48 @@ void main() {
   );
 
   test(
+    'leading chapter title variants fold Arabic/Chinese ordinals and punctuation',
+    () {
+      for (final variant in [
+        '第二十一章 圣洞（上）',
+        '第二十一章圣洞(上)',
+        '第 21 章 圣洞（上）',
+        '第021章：圣洞(上)',
+        '第一百零一章 圣洞（上）',
+      ]) {
+        final expectedTitle = variant.startsWith('第一百零一')
+            ? '第101章 圣洞（上）'
+            : '第21章 圣洞（上）';
+        expect(
+          chapterTitlesMatch(expectedTitle, variant),
+          isTrue,
+          reason: '$expectedTitle should match $variant',
+        );
+        final content = parseChapterContent(
+          '<h1>$variant</h1><p>正文</p>',
+        ).withoutLeadingTitle(expectedTitle);
+        expect(_sequence(content), ['正文'], reason: variant);
+        expect(
+          splitChapterParagraphs('$variant\n正文', chapterTitle: expectedTitle),
+          ['正文'],
+          reason: variant,
+        );
+      }
+      expect(chapterTitlesMatch('第1章', '第11章'), isFalse);
+      expect(chapterTitlesMatch('第21章 圣洞', '第22章 圣洞'), isFalse);
+      expect(chapterTitlesMatch('', '第一章'), isFalse);
+    },
+  );
+
+  test('Only the leading title is removed with an ordinal/script variant', () {
+    final content = parseChapterContent(
+      '<img src="https://images.test/a"/>'
+      '<h2>第二十一章 圣洞（上）</h2><p>正文</p><p>第21章 圣洞（上）</p>',
+    ).withoutLeadingTitle('第21章 圣洞（上）');
+    expect(_sequence(content), ['image', '正文', '第21章 圣洞（上）']);
+  });
+
+  test(
     'truncated or unsupported structured caches fail instead of showing JSON',
     () {
       final encoded = ChapterContent.fromPlainText(

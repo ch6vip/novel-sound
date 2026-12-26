@@ -331,8 +331,7 @@ class _ProjectionBuilder {
     if (omitted.isNotEmpty) {
       if (omitted.length != 1 ||
           _blocks[omitted.single].kind != 'paragraph' ||
-          _blocks[omitted.single].text.replaceAll(RegExp(r'\s+'), '') !=
-              title.sourceText.replaceAll(RegExp(r'\s+'), '')) {
+          !chapterTitlesMatch(_blocks[omitted.single].text, title.sourceText)) {
         throw const ReaderEpubProjectionException('原书存在未对应的正文块');
       }
       _bind(_blocks[omitted.single], title);
