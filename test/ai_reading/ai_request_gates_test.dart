@@ -232,6 +232,88 @@ void main() {
     expect(controller.statusFor(bookId, chapterId).success, isTrue);
   });
 
+  for (final hadPreviousStatus in [false, true]) {
+    test('取消预取恢复原状态（已有状态=$hadPreviousStatus）', () async {
+      final bookId = 'gate-prefetch-cancel-$hadPreviousStatus';
+      const chapterId = 'c';
+      final chapter = content();
+      final snapshot = AiChapterSnapshotBuilder.fromContent(chapter, '');
+      if (hadPreviousStatus) {
+        await store.putChapterStatus(
+          AiChapterCheckStatus(
+            bookId: bookId,
+            chapterId: chapterId,
+            chapterVersion: 'v1',
+            state: AiChapterCheckState.checked,
+            canonicalHash: snapshot.canonicalHash,
+            updatedAt: DateTime(2026),
+          ),
+        );
+      }
+      final entered = Completer<void>();
+      final comments = Completer<List<AiReaderComment>>();
+      final cancel = Completer<void>();
+      final pending = controller.maybePrefetch(
+        bookId: bookId,
+        nextChapterId: chapterId,
+        nextChapterTitle: '',
+        nextContent: chapter,
+        chapterProgress: 1,
+        displayModeOverride: AiDisplayMode.aiOptimized,
+        cancelTrigger: cancel.future,
+        commentsLoader: () {
+          entered.complete();
+          return comments.future;
+        },
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 5));
+        cancel.complete();
+        await pending.timeout(const Duration(seconds: 5));
+        final status = controller.statusFor(bookId, chapterId);
+        expect(status.running, isFalse);
+        expect(status.error, isNull);
+        final stored = await controller.chapterStatuses(bookId);
+        if (hadPreviousStatus) {
+          expect(stored.single.state, AiChapterCheckState.checked);
+          expect(stored.single.chapterVersion, 'v1');
+          expect(stored.single.errorCode, isNull);
+        } else {
+          expect(stored, isEmpty);
+        }
+      } finally {
+        if (!cancel.isCompleted) cancel.complete();
+        comments.complete(const []);
+      }
+    });
+  }
+
+  test('本书显示模式只通知一次，且不清除其他书的显示版本', () async {
+    const bookId = 'display-mode-book';
+    const otherBook = 'display-mode-other-book';
+    const chapterId = 'c';
+    final chapter = content();
+    final view = await controller.viewFor(
+      bookId: otherBook,
+      chapterId: chapterId,
+      chapterTitle: '',
+      content: chapter,
+      customSnapshot: TextReplacementSnapshot(),
+    );
+    final revision = controller.revision;
+    await controller.setBookDisplayMode(bookId, AiDisplayMode.original);
+    expect(controller.revision, revision + 1);
+    expect(settings.resolve(bookId).displayMode, AiDisplayMode.original);
+    expect(
+      controller.knownDisplayRevision(
+        otherBook,
+        chapterId,
+        view.snapshot.canonicalHash,
+      ),
+      view.composition.displayRevision,
+    );
+  });
+
   test('requestChapter 门槛不通过时不拉评论', () async {
     final chapter = content();
 

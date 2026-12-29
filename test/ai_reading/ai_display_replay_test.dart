@@ -140,6 +140,80 @@ void main() {
     expect(result.applied?.finalText, contains('共有114魂力。'));
   });
 
+  test('旧保护锚点与正文不符时，仍可保存相同范围的新保护', () async {
+    const bookId = 'stale-protection-book';
+    const chapterId = 'chapter';
+    const text = '他推开门。';
+    final snapshot = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent(blocks: const [ChapterParagraph(text)]),
+      '',
+    );
+    final stale = AiFeedbackProtection(
+      protectionId: 'legacy-protection',
+      sourceFeedbackId: 'legacy-feedback',
+      sourceFeedbackRevision: 1,
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      sourceStart: 0,
+      sourceEnd: text.length,
+      sourceText: '他关上门。',
+      paragraphIndex: 0,
+      policy: AiProtectionPolicy.keepOriginal,
+      status: AiProtectionStatus.active,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await AiStore.instance.putAggregate(
+      AiFeedbackAggregate(
+        bookId: bookId,
+        chapterId: chapterId,
+        canonicalVersion: snapshot.canonicalVersion,
+        canonicalHash: snapshot.canonicalHash,
+        aggregateRevision: 1,
+        cases: const [],
+        protections: [stale],
+        updatedAt: now,
+      ),
+    );
+    final feedback = AiFeedbackService.instance;
+    final created = await feedback.addFromEdit(
+      bookId: bookId,
+      chapterId: chapterId,
+      snapshot: snapshot,
+      span: const AiEditSpan(
+        editIndex: 0,
+        blockIndex: 0,
+        paragraphIndex: 0,
+        sourceStart: 1,
+        sourceEnd: 2,
+        displayStart: 1,
+        displayEnd: 2,
+        original: '推',
+        replacement: '拉',
+        category: '错字',
+        reason: '测试',
+      ),
+      kind: AiFeedbackKind.shouldNotChange,
+    );
+    final aggregate = (await feedback.aggregateForChapter(
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+    ))!;
+    expect(aggregate.protections, hasLength(2));
+    expect(
+      aggregate.protections.first.status,
+      AiProtectionStatus.invalidAnchor,
+    );
+    expect(
+      aggregate.activeProtections.single.sourceFeedbackId,
+      created.feedbackId,
+    );
+  });
+
   test('已认可但超出当前改动上限的旧改法，回放时仍会展示', () async {
     const paragraph = '天色以晚。';
     const replacement = '天色已晚，他抬头看了看窗外那片渐渐沉下来的暮色，心里忽然涌上一阵说不出的怅然。';

@@ -27,6 +27,7 @@ class AiChapterView {
     required this.aiEnabled,
     required this.consent,
     this.lastError,
+    this.isPreview = false,
   });
 
   final String bookId;
@@ -38,6 +39,7 @@ class AiChapterView {
   final bool aiEnabled;
   final bool consent;
   final String? lastError;
+  final bool isPreview;
 
   bool get hasCache => composition.formal != null;
 }
@@ -223,7 +225,7 @@ class AiReadingController extends ChangeNotifier {
     // Settings and feedback can change the effective mode or protection layer.
     // Invalidate the cheap display cache; the composition itself still gates
     // the actual layout rebuild.
-    _invalidateDisplays();
+    _invalidateDisplays(bookId: _settings.changedBookId);
     revision++;
     notifyListeners();
   }
@@ -242,13 +244,38 @@ class AiReadingController extends ChangeNotifier {
     () => ValueNotifier<AiStreamProgress?>(null),
   );
 
-  AiCompositionConfig configFor(String bookId) {
+  AiCompositionConfig configFor(
+    String bookId, {
+    AiDisplayMode? displayModeOverride,
+  }) {
     final effective = _settings.resolve(bookId);
     return AiCompositionConfig(
       aiRequestEnabled: effective.enabled,
-      displayMode: effective.displayMode,
+      displayMode: displayModeOverride ?? effective.displayMode,
     );
   }
+
+  Future<AiCompositionResult> cachedReportFor({
+    required AiChapterView view,
+    required String chapterTitle,
+    required TextReplacementSnapshot customSnapshot,
+    TextReplacementEngine? replacementEngine,
+    TextReplacementContext? replacementContext,
+  }) => _composition.compose(
+    bookId: view.bookId,
+    chapterId: view.chapterId,
+    chapterTitle: chapterTitle,
+    content: view.composition.replacement.source,
+    snapshot: view.snapshot,
+    customSnapshot: customSnapshot,
+    // Report inspection is local and independent of the current reader mode.
+    config: const AiCompositionConfig(
+      aiRequestEnabled: true,
+      displayMode: AiDisplayMode.aiOptimized,
+    ),
+    replacementEngine: replacementEngine,
+    replacementContext: replacementContext,
+  );
 
   Future<AiChapterView> viewFor({
     required String bookId,
@@ -256,7 +283,7 @@ class AiReadingController extends ChangeNotifier {
     required String chapterTitle,
     required ChapterContent content,
     required TextReplacementSnapshot customSnapshot,
-    bool temporaryOriginal = false,
+    AiDisplayMode? displayModeOverride,
     int? previewSourceStart,
     int? previewSourceEnd,
     TextReplacementEngine? replacementEngine,
@@ -287,8 +314,7 @@ class AiReadingController extends ChangeNotifier {
       effective = _settings.resolve(bookId);
       config = AiCompositionConfig(
         aiRequestEnabled: effective.enabled,
-        displayMode: effective.displayMode,
-        temporaryOriginal: temporaryOriginal,
+        displayMode: displayModeOverride ?? effective.displayMode,
         previewSourceStart: previewSourceStart,
         previewSourceEnd: previewSourceEnd,
       );
@@ -325,7 +351,11 @@ class AiReadingController extends ChangeNotifier {
         );
       }
     }
-    if (current && recordStatus) {
+    final isPreview =
+        config.effectiveMode == AiDisplayMode.aiOptimized &&
+        previewSourceStart != null &&
+        previewSourceEnd != null;
+    if (current && recordStatus && !isPreview) {
       _recordDisplay(
         bookId,
         chapterId,
@@ -351,6 +381,7 @@ class AiReadingController extends ChangeNotifier {
       consent:
           _settings.device.hasCloudConsent && !_settings.device.deviceDisabled,
       lastError: status.error ?? composition.error,
+      isPreview: isPreview,
     );
   }
 
@@ -516,6 +547,7 @@ class AiReadingController extends ChangeNotifier {
     }
     bool current() => _isStatusCurrent(bookId, chapterId, generation);
     if (!current()) return null;
+    final previousStatus = _status[key];
     _status[key] = AiChapterRunStatus.running();
     final cancellation = Completer<void>();
     _cancels[key] = cancellation;
@@ -528,17 +560,23 @@ class AiReadingController extends ChangeNotifier {
         ? cancellation.future
         : Future.any<void>([cancellation.future, externalCancel]);
     try {
-      await _putChapterStatus(
-        AiChapterCheckStatus(
-          bookId: bookId,
-          chapterId: chapterId,
-          chapterVersion: chapterVersion ?? '',
-          state: AiChapterCheckState.running,
-          canonicalHash: snapshot.canonicalHash,
-          updatedAt: DateTime.now(),
-        ),
-        generation,
-      );
+      AiChapterCheckStatus? previousStoredStatus;
+      await _mutateStatus(() async {
+        if (!current()) return;
+        if (automatic) {
+          previousStoredStatus = _store.chapterStatus(bookId, chapterId);
+        }
+        await _store.putChapterStatus(
+          AiChapterCheckStatus(
+            bookId: bookId,
+            chapterId: chapterId,
+            chapterVersion: chapterVersion ?? '',
+            state: AiChapterCheckState.running,
+            canonicalHash: snapshot.canonicalHash,
+            updatedAt: DateTime.now(),
+          ),
+        );
+      });
       if (!current()) return null;
       progress.value = null;
       notifyListeners();
@@ -572,6 +610,31 @@ class AiReadingController extends ChangeNotifier {
         },
       );
       if (!current()) return null;
+      if (automatic && result.errorCodes.contains('REQUEST_ABORTED')) {
+        await _mutateStatus(() async {
+          if (!current()) return;
+          final stored = _store.chapterStatus(bookId, chapterId);
+          // A concurrent cache hit may have already published a checked row.
+          if (stored?.state != AiChapterCheckState.running) return;
+          final previous = previousStoredStatus;
+          if (previous == null ||
+              previous.state == AiChapterCheckState.running) {
+            await _store.clearChapterStatus(bookId, chapterId);
+          } else {
+            await _store.putChapterStatus(previous);
+          }
+        });
+        if (!current()) return null;
+        if (previousStatus == null) {
+          _status.remove(key);
+        } else {
+          _status[key] = previousStatus;
+        }
+        progress.value = null;
+        revision++;
+        notifyListeners();
+        return result;
+      }
       _status[key] = AiChapterRunStatus(
         running: false,
         success: result.ok,
@@ -791,6 +854,8 @@ class AiReadingController extends ChangeNotifier {
     required ChapterContent nextContent,
     String? nextChapterVersion,
     required double chapterProgress,
+    AiDisplayMode? displayModeOverride,
+    Future<void>? cancelTrigger,
     // 预取章节的读者留言，使预取结果与按需请求一致。
     List<AiReaderComment>? comments,
     // 读者留言的惰性加载器：只有全部门禁与正式缓存检查都通过后才会调用。
@@ -801,14 +866,24 @@ class AiReadingController extends ChangeNotifier {
     final epoch = _prefetchEpoch;
     final generation =
         statusGeneration ?? _statusGeneration(bookId, nextChapterId);
+    var cancelled = false;
+    unawaited(
+      cancelTrigger?.then<void>((_) {
+        cancelled = true;
+      }),
+    );
     bool current() =>
+        !cancelled &&
         epoch == _prefetchEpoch &&
         _isStatusCurrent(bookId, nextChapterId, generation);
     await init();
     if (!isReady || !current()) return;
     final effective = _settings.resolve(bookId);
     if (!effective.enabled || !effective.prefetchEnabled) return;
-    if (effective.displayMode != AiDisplayMode.aiOptimized) return;
+    if ((displayModeOverride ?? effective.displayMode) !=
+        AiDisplayMode.aiOptimized) {
+      return;
+    }
     if (!_settings.device.hasCloudConsent || _settings.device.deviceDisabled) {
       return;
     }
@@ -859,19 +934,12 @@ class AiReadingController extends ChangeNotifier {
       automatic: true,
       comments: comments,
       commentsLoader: commentsLoader,
+      cancelTrigger: cancelTrigger,
     );
   }
 
-  Future<void> setBookDisplayMode(String bookId, AiDisplayMode? mode) async {
-    if (mode == null) {
-      await _settings.clearBookOverride(bookId, 'displayMode');
-    } else {
-      await _settings.setBookOverride(bookId, 'displayMode', mode.name);
-    }
-    _invalidateDisplays();
-    revision++;
-    notifyListeners();
-  }
+  Future<void> setBookDisplayMode(String bookId, AiDisplayMode? mode) =>
+      _settings.setBookOverride(bookId, 'displayMode', mode?.name);
 
   Future<void> setCloudConsent(bool value) async {
     if (!value) cancelPrefetch();
