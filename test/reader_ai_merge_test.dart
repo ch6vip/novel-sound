@@ -238,6 +238,89 @@ void main() {
     expect(adopted.chapter.layout.blocks[1].text, _snapshotB.paragraphs.first);
   });
 
+  testWidgets(
+    'joined adoption clears pending mode when its chapter already uses the requested mode',
+    (tester) async {
+      const bookId = 'local:ai-merge-adopted-mode';
+      await _prepare(tester, bookId: bookId);
+      setSingleChapterPrefs({
+        'reader_page_mode': 'scroll',
+        'reader_scroll_chapter_mode': 'joined',
+      });
+      await _enableAi(tester, bookId);
+      final replacements = TextReplacementStore();
+      await replacements.save(
+        enabled: true,
+        rules: const [
+          TextReplacementRule(id: 'window', pattern: '窗', replacement: '门'),
+        ],
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(_reader(bookId, replacements: replacements)),
+      );
+      await pumpReaderAndSettle(tester);
+      final joined = find.byType(ReaderJoinedScroll);
+      final neighbour = tester
+          .state<ReaderJoinedScrollState>(joined)
+          .chapterAt(1)!;
+      final listening = ListeningSession.instance;
+      addTearDown(listening.clear);
+      listening.update(
+        bookId: bookId,
+        chapterId: 'a',
+        chapterTitle: '甲章',
+        position: Duration.zero,
+        duration: const Duration(minutes: 1),
+        playing: true,
+      );
+      final original = await _openAiPanel(tester);
+      await tester.tap(original);
+      await pumpReaderAndSettle(tester);
+      final pending = find.text('等待正文更新；如果正在朗读，请先暂停朗读。');
+      expect(pending, findsOneWidget);
+      // Deliver a neighbour already composed by the background window in the
+      // newly selected mode while the current chapter is held by narration.
+      final view = await AiReadingController.instance.viewFor(
+        bookId: bookId,
+        chapterId: 'b',
+        chapterTitle: '乙章',
+        content: neighbour.content,
+        customSnapshot: replacements.snapshot,
+        displayModeOverride: AiDisplayMode.original,
+      );
+      final replacement = view.composition.replacement;
+      final adopted = JoinedReaderChapter(
+        neighbour.text,
+        neighbour.content,
+        replacement,
+        ReaderChapterLayout(
+          title: '乙章',
+          content: neighbour.content,
+          replacement: replacement,
+          spec: neighbour.layout.spec,
+        ),
+        aiView: view,
+        displayRevision: view.composition.displayRevision,
+        sceneRevision: neighbour.sceneRevision,
+      );
+      final current = tester.widget<ReaderJoinedScroll>(joined);
+      final start = tester
+          .state<ReaderJoinedScrollState>(joined)
+          .chapterStart(1);
+      current.controller.jumpTo(start);
+      current.onPosition(JoinedReaderPosition(1, adopted, 0, start));
+      await tester.pump();
+      expect(pending, findsNothing);
+      await _closePanel(tester, original);
+      await pumpReaderAndSettle(tester);
+      final shown = tester.widget<ReaderJoinedScroll>(joined);
+      expect(shown.index, 1);
+      expect(shown.chapter.aiView!.mode, AiDisplayMode.original);
+      expect(shown.chapter.layout.blocks[1].text, _snapshotB.paragraphs.first);
+    },
+  );
+
   testWidgets('display mode stays pending until narration is paused', (
     tester,
   ) async {

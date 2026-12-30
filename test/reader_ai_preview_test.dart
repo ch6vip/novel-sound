@@ -8,7 +8,9 @@ import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/services/ai_reading/ai_feedback.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
+import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,11 +48,18 @@ void main() {
     ].join('\n');
     final chapterCache = MemoryChapterCache();
     final engine = _DelayedReportEngine();
+    final replacements = TextReplacementStore();
     Completer<String>? refresh;
     late AiFeedbackCase feedback;
     setSingleChapterPrefs({'reader_page_mode': 'paged'});
     await prepareReaderPortTestConfiguration(tester);
     await completeReaderIo(tester, () async {
+      await replacements.save(
+        enabled: true,
+        rules: const [
+          TextReplacementRule(id: 'path', pattern: '小路', replacement: '山路'),
+        ],
+      );
       final snapshot = await seedReaderAiCorrections(const [
         bookId,
       ], chapterText: chapterText);
@@ -84,6 +93,7 @@ void main() {
                     readerStore: MemoryReaderStore(),
                     chapterCache: chapterCache,
                     replacementEngine: engine,
+                    replacementStore: replacements,
                   ),
                 ),
               ),
@@ -163,9 +173,30 @@ void main() {
     }
 
     await startPreview();
+    final listening = ListeningSession.instance;
+    addTearDown(listening.clear);
+    listening.update(
+      bookId: bookId,
+      chapterId: 'a',
+      chapterTitle: longTitle,
+      position: Duration.zero,
+      duration: const Duration(minutes: 1),
+      playing: true,
+    );
+    await pumpReaderAndSettle(tester);
     await changeAiDisplay(find.text('原文'));
     expect(body(), readerAiOriginal);
     expect(find.text('退出预览'), findsNothing);
+    expect(
+      page().layout.blocks[1].text,
+      contains('山路'),
+      reason:
+          'Preview exit preserves the body used by the playing audio queue.',
+    );
+    expect(find.text('等待正文更新；如果正在朗读，请先暂停朗读。'), findsOneWidget);
+    listening.clear();
+    await pumpReaderAndSettle(tester);
+    expect(page().layout.blocks[1].text, contains('小路'));
     final releaseReport = engine.delay = Completer<void>();
     await openAiPanel();
     final punctuation = find.textContaining('标点与符号（');
@@ -189,6 +220,34 @@ void main() {
     await gesture.up();
     await pumpReaderAndSettle(tester);
     expect(find.text('1 处锁定，当前显示模式不应用 AI 修改'), findsOneWidget);
+    final transforms = engine.calls;
+    await completeReaderIo(
+      tester,
+      () => AiReadingController.instance.setBookDisplayMode(
+        'unrelated-report-book',
+        AiDisplayMode.original,
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    expect(
+      engine.calls,
+      transforms,
+      reason:
+          'Unrelated controller notifications must reuse the cached report.',
+    );
+    await completeReaderIo(
+      tester,
+      () => AiReadingController.instance.setBookDisplayMode(
+        bookId,
+        AiDisplayMode.aiOptimized,
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    expect(
+      engine.calls,
+      greaterThan(transforms),
+      reason: 'Changes affecting this book must still refresh its report.',
+    );
     final disabledPreview = await expandBlocked();
     expect(
       tester
@@ -230,7 +289,9 @@ void main() {
     final stalePreview = await expandBlocked();
     const updated = '甲舟停在码头。';
     refresh.complete(chapterText.replaceFirst(readerAiOriginal, updated));
-    await pumpReaderAndSettle(tester);
+    for (var attempt = 0; attempt < 30 && body() != updated; attempt++) {
+      await pumpReaderAndSettle(tester);
+    }
     expect(body(), updated);
     await tester.tap(stalePreview);
     await pumpReaderAndSettle(tester);
@@ -258,7 +319,9 @@ void main() {
     await tester.tap(edits);
     await pumpReaderAndSettle(tester);
     refresh.complete(chapterText.replaceFirst(readerAiOriginal, updated));
-    await pumpReaderAndSettle(tester);
+    for (var attempt = 0; attempt < 30 && body() != updated; attempt++) {
+      await pumpReaderAndSettle(tester);
+    }
     expect(body(), updated);
     final oldEdit = find.text('$readerAiOriginal → $readerAiCorrected');
     await tester.ensureVisible(oldEdit);
@@ -336,6 +399,7 @@ void main() {
 
 class _DelayedReportEngine extends TextReplacementEngine {
   Completer<void>? delay;
+  int calls = 0;
 
   @override
   Future<TextReplacementResult> transform({
@@ -347,6 +411,7 @@ class _DelayedReportEngine extends TextReplacementEngine {
     TextReplacementTarget target = TextReplacementTarget.content,
     bool includeTitle = true,
   }) async {
+    calls++;
     await delay?.future;
     return super.transform(
       source: source,

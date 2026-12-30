@@ -16,6 +16,31 @@ import 'ai_request_foreground.dart';
 import 'ai_settings.dart';
 import 'ai_store.dart';
 
+// A shared chapter request can outlive the reader that prefetched it. Once an
+// active caller joins, only active callers and explicit chapter stops own it.
+class _AiRequestCancellation {
+  _AiRequestCancellation({required this.automatic});
+
+  bool automatic;
+  final signal = Completer<void>();
+
+  void listen(Future<void>? trigger, {required bool automatic}) {
+    if (trigger == null) return;
+    void cancel() {
+      if ((!automatic || this.automatic) && !signal.isCompleted) {
+        signal.complete();
+      }
+    }
+
+    unawaited(
+      trigger.then<void>(
+        (_) => cancel(),
+        onError: (Object _, StackTrace _) => cancel(),
+      ),
+    );
+  }
+}
+
 class AiChapterView {
   const AiChapterView({
     required this.bookId,
@@ -65,6 +90,7 @@ class AiReadingController extends ChangeNotifier {
   final _status = <String, AiChapterRunStatus>{};
   final _inflight = <String, Future<AiTaskResult?>>{};
   final _cancels = <String, Completer<void>>{};
+  final _requestCancellations = <String, _AiRequestCancellation>{};
   final _forcedRefreshQueued = <String, Object>{};
   final _progress = <String, ValueNotifier<AiStreamProgress?>>{};
   final _statusRecorded = <String>{};
@@ -128,6 +154,7 @@ class AiReadingController extends ChangeNotifier {
     // cancelled request. Its finally block uses identity checks.
     _inflight.removeWhere((key, _) => matches(key));
     _forcedRefreshQueued.removeWhere((key, _) => matches(key));
+    _requestCancellations.removeWhere((key, _) => matches(key));
     final cancelled = [
       for (final key in _cancels.keys.where(matches).toList())
         _cancels.remove(key)!,
@@ -174,7 +201,31 @@ class AiReadingController extends ChangeNotifier {
     );
   }
 
+  int _displayGeneration = 0;
+  final _bookDisplayGenerations = <String, int>{};
+  final _hashDisplayGenerations = <(String?, String), int>{};
+
+  /// Changes only when this chapter's composition inputs can have changed.
+  /// Status notifications for other chapters do not require report synthesis.
+  (int, int, int, int) displayGenerationFor(String bookId, String hash) => (
+    _displayGeneration,
+    _bookDisplayGenerations[bookId] ?? 0,
+    _hashDisplayGenerations[(bookId, hash)] ?? 0,
+    _hashDisplayGenerations[(null, hash)] ?? 0,
+  );
+
   void _invalidateDisplays({String? bookId, String? hash}) {
+    if (hash != null) {
+      final key = (bookId, hash);
+      _hashDisplayGenerations[key] = (_hashDisplayGenerations[key] ?? 0) + 1;
+    } else if (bookId != null) {
+      _bookDisplayGenerations[bookId] =
+          (_bookDisplayGenerations[bookId] ?? 0) + 1;
+    } else {
+      _displayGeneration++;
+      _bookDisplayGenerations.clear();
+      _hashDisplayGenerations.clear();
+    }
     if (bookId == null && hash == null) {
       _knownDisplays.clear();
       return;
@@ -471,6 +522,13 @@ class AiReadingController extends ChangeNotifier {
     final existing = _inflight[key];
     if (existing != null) {
       if (!forceRefresh || _forcedRefreshQueued.containsKey(key)) {
+        if (!automatic) {
+          final cancellation = _requestCancellations[key];
+          if (cancellation != null) {
+            cancellation.automatic = false;
+            cancellation.listen(cancelTrigger, automatic: false);
+          }
+        }
         final result = await existing;
         return _isStatusCurrent(bookId, chapterId, generation) ? result : null;
       }
@@ -500,6 +558,9 @@ class AiReadingController extends ChangeNotifier {
         cancelTrigger: cancelTrigger,
       );
     }
+    final cancellation = _AiRequestCancellation(automatic: automatic);
+    cancellation.listen(cancelTrigger, automatic: automatic);
+    _requestCancellations[key] = cancellation;
     final future = _runRequest(
       bookId: bookId,
       chapterId: chapterId,
@@ -513,7 +574,7 @@ class AiReadingController extends ChangeNotifier {
       confirmedOverBudget: confirmedOverBudget,
       comments: comments,
       commentsLoader: commentsLoader,
-      cancelTrigger: cancelTrigger,
+      cancellation: cancellation,
     );
     _inflight[key] = future;
     try {
@@ -521,6 +582,9 @@ class AiReadingController extends ChangeNotifier {
       return _isStatusCurrent(bookId, chapterId, generation) ? result : null;
     } finally {
       if (identical(_inflight[key], future)) _inflight.remove(key);
+      if (identical(_requestCancellations[key], cancellation)) {
+        _requestCancellations.remove(key);
+      }
     }
   }
 
@@ -537,7 +601,7 @@ class AiReadingController extends ChangeNotifier {
     required bool confirmedOverBudget,
     List<AiReaderComment>? comments,
     Future<List<AiReaderComment>> Function()? commentsLoader,
-    Future<void>? cancelTrigger,
+    required _AiRequestCancellation cancellation,
   }) async {
     final key = _chapterKey(bookId, chapterId);
     final effective = _settings.resolve(bookId);
@@ -549,16 +613,8 @@ class AiReadingController extends ChangeNotifier {
     if (!current()) return null;
     final previousStatus = _status[key];
     _status[key] = AiChapterRunStatus.running();
-    final cancellation = Completer<void>();
-    _cancels[key] = cancellation;
+    _cancels[key] = cancellation.signal;
     final progress = progressFor(bookId, chapterId);
-    final externalCancel = cancelTrigger?.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    final abortSignal = externalCancel == null
-        ? cancellation.future
-        : Future.any<void>([cancellation.future, externalCancel]);
     try {
       AiChapterCheckStatus? previousStoredStatus;
       await _mutateStatus(() async {
@@ -592,7 +648,7 @@ class AiReadingController extends ChangeNotifier {
         confirmedOverBudget: confirmedOverBudget,
         comments: comments,
         commentsLoader: commentsLoader,
-        cancelTrigger: abortSignal,
+        cancelTrigger: cancellation.signal.future,
         onState: (state) {
           if (!current()) return;
           final status = _status[key];
@@ -610,7 +666,8 @@ class AiReadingController extends ChangeNotifier {
         },
       );
       if (!current()) return null;
-      if (automatic && result.errorCodes.contains('REQUEST_ABORTED')) {
+      if (cancellation.automatic &&
+          result.errorCodes.contains('REQUEST_ABORTED')) {
         await _mutateStatus(() async {
           if (!current()) return;
           final stored = _store.chapterStatus(bookId, chapterId);
@@ -694,7 +751,7 @@ class AiReadingController extends ChangeNotifier {
       notifyListeners();
       return null;
     } finally {
-      if (identical(_cancels[key], cancellation)) {
+      if (identical(_cancels[key], cancellation.signal)) {
         _cancels.remove(key);
       }
     }
@@ -792,6 +849,7 @@ class AiReadingController extends ChangeNotifier {
     );
     final prefix = '$bookId\u0000';
     _forgetStatusWhere((key) => key.startsWith(prefix));
+    _invalidateDisplays(bookId: bookId);
     _statusRecorded.removeWhere((key) => key.startsWith(prefix));
     revision++;
     try {
@@ -818,6 +876,7 @@ class AiReadingController extends ChangeNotifier {
       ifAbsent: () => 1,
     );
     _forgetStatusWhere((candidate) => candidate == key);
+    _invalidateDisplays(bookId: bookId);
     _statusRecorded.removeWhere(
       (candidate) => candidate.startsWith('$key\u0000'),
     );

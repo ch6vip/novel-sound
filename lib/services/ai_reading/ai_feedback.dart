@@ -273,12 +273,15 @@ class AiFeedbackService extends ChangeNotifier {
     final protection = _protectionFromExisting(feedback: updated, now: now);
 
     // Check the destination before touching the old aggregate.
-    final destination = await _store.aggregate(
+    final storedDestination = await _store.aggregate(
       bookId: feedback.bookId,
       chapterId: feedback.chapterId,
       canonicalVersion: snapshot.canonicalVersion,
       canonicalHash: snapshot.canonicalHash,
     );
+    final destination = storedDestination == null
+        ? null
+        : _revokeInvalidProtections(storedDestination, snapshot);
     if (protection != null && destination != null) {
       final overlap = destination.protections.where(
         (p) =>
@@ -324,24 +327,29 @@ class AiFeedbackService extends ChangeNotifier {
       chapterId: feedback.chapterId,
       canonicalVersion: snapshot.canonicalVersion,
       canonicalHash: snapshot.canonicalHash,
-      mutate: (current) => _aggregate(
-        current,
-        bookId: feedback.bookId,
-        chapterId: feedback.chapterId,
-        canonicalVersion: snapshot.canonicalVersion,
-        canonicalHash: snapshot.canonicalHash,
-        cases: [
-          for (final c in current?.cases ?? const <AiFeedbackCase>[])
-            if (c.feedbackId != feedback.feedbackId) c,
-          updated,
-        ],
-        protections: [
-          for (final p
-              in current?.protections ?? const <AiFeedbackProtection>[])
-            if (p.sourceFeedbackId != feedback.feedbackId) p,
-          ?protection,
-        ],
-      ),
+      mutate: (stored) {
+        final current = stored == null
+            ? null
+            : _revokeInvalidProtections(stored, snapshot);
+        return _aggregate(
+          current,
+          bookId: feedback.bookId,
+          chapterId: feedback.chapterId,
+          canonicalVersion: snapshot.canonicalVersion,
+          canonicalHash: snapshot.canonicalHash,
+          cases: [
+            for (final c in current?.cases ?? const <AiFeedbackCase>[])
+              if (c.feedbackId != feedback.feedbackId) c,
+            updated,
+          ],
+          protections: [
+            for (final p
+                in current?.protections ?? const <AiFeedbackProtection>[])
+              if (p.sourceFeedbackId != feedback.feedbackId) p,
+            ?protection,
+          ],
+        );
+      },
     );
     notifyListeners();
     return updated;

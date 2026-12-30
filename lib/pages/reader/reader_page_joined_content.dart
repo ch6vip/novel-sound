@@ -470,6 +470,8 @@ extension _ReaderJoinedContent on _ReaderPageState {
             : chapter.displayRevision;
         _layoutDisplayRevision = chapter.displayRevision;
         _clearAiPreview();
+        _aiDisplayModePending.value =
+            chapter.aiView?.mode != _effectiveAiDisplayMode;
         _keepChapterEndAnchor = false;
         _chapterLayout = chapter.layout;
         _ideas = chapter.ideas;

@@ -62,8 +62,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   Future<TextReplacementResult> _replaceContent(
     ChapterContent content,
-    String title,
-  ) async {
+    String title, {
+    AiDisplayMode? displayModeOverride,
+  }) async {
     _replacementCancellation?.cancel();
     final cancellation = _replacementCancellation =
         TextReplacementCancellation();
@@ -80,7 +81,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       // A cache refresh may compose a new body before installing it. The
       // preview offsets belong to the currently displayed body only.
       final preview = identical(content, _chapterContent) ? _aiPreview : null;
-      final modeOverride = _aiDisplayModeOverride;
+      final requestedModeOverride = _aiDisplayModeOverride;
+      final modeOverride = displayModeOverride ?? requestedModeOverride;
       final view = await controller.viewFor(
         bookId: widget.bookId,
         chapterId: chapterId,
@@ -104,7 +106,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         );
       }
       if (snapshot.revision != _replacementStore.snapshot.revision ||
-          modeOverride != _aiDisplayModeOverride) {
+          requestedModeOverride != _aiDisplayModeOverride) {
         continue;
       }
       _aiView = view;
@@ -562,17 +564,16 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         known == _aiRevision) {
       // No composition change for this chapter. A prefetch status for another
       // chapter still gets the joined-window refresh below.
+      _aiDisplayModePending.value = false;
       _aiDeferredForListening = false;
       _scheduleJoinedAiRefresh();
       return;
     }
     final previousRevision = _aiRevision;
-    // TTS never uses temporary previews. Restoring normal text for this mode
-    // can bring it back into sync with the existing audio queue.
-    final restoringPreview =
-        view?.isPreview == true &&
-        _aiPreview == null &&
-        view?.mode == _effectiveAiDisplayMode;
+    // TTS never uses temporary previews. Restore the mode used by its current
+    // queue immediately; a newly requested mode still waits for playback to
+    // pause so other edits cannot shift the narration offsets.
+    final restoringPreview = view?.isPreview == true && _aiPreview == null;
     final listening = ListeningSession.instance;
     final listeningToChapter =
         listening.matchesBook(widget.bookId) &&
@@ -608,7 +609,13 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     final beforeAnchor = _aiAnchorOffset();
     final preview = _aiPreview;
     final displayModeOverride = _aiDisplayModeOverride;
-    final result = await _replaceContent(_chapterContent, _chapter.title);
+    final result = await _replaceContent(
+      _chapterContent,
+      _chapter.title,
+      displayModeOverride: restoringPreview && listeningToChapter
+          ? view?.mode
+          : null,
+    );
     if (!mounted || _loading || _error != null) return;
     // A chapter switch may have landed while composing.
     if (result.source != _chapterContent) return;
@@ -686,6 +693,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _showMessage('本章替换失败，已显示原文：${result.error}');
     }
     _aiDeferredForListening = false;
+    if (restoringPreview && composed?.mode != _effectiveAiDisplayMode) {
+      _aiChangeQueued = true;
+    }
     _scheduleJoinedAiRefresh();
   }
 

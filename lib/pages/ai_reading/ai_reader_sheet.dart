@@ -169,6 +169,8 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
   AiCompositionResult? _cachedReport;
   late AiDisplayMode? _displayModeOverride = widget.displayModeOverride;
   int _viewRequest = 0;
+  (int, int, int, int)? _reportGeneration;
+  (bool, bool, String?, AiRunState?)? _reportStatus;
   bool get _modePending => widget.displayModePending?.value ?? false;
   AiDisplayMode get _selectedMode => _displayModeOverride == null
       ? _view.mode
@@ -726,6 +728,25 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
       return;
     }
     if (!_running) _stopping = false;
+    final generation = widget.controller.displayGenerationFor(
+      widget.bookId,
+      _view.snapshot.canonicalHash,
+    );
+    final status = widget.controller.statusFor(widget.bookId, widget.chapterId);
+    final reportStatus = (
+      status.running,
+      status.success,
+      status.error,
+      status.state,
+    );
+    if (!force &&
+        generation == _reportGeneration &&
+        reportStatus == _reportStatus) {
+      setState(() {});
+      return;
+    }
+    _reportGeneration = generation;
+    _reportStatus = reportStatus;
     final request = ++_viewRequest;
     _readyCachedReport = null;
     final view = await widget.controller.viewFor(
