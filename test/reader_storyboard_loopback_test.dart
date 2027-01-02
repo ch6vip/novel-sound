@@ -33,6 +33,196 @@ import 'support/fakes.dart' show MemoryReaderStore;
 
 class _RealLoopbackHttp extends HttpOverrides {}
 
+class _NativeStoryboardPlan {
+  _NativeStoryboardPlan._(
+    this.root,
+    this._previousPlatform,
+    this._previousPreferences,
+  );
+
+  static const _ttsChannel = MethodChannel('fqapp/system_tts');
+  static const _nativeChannel = MethodChannel('fqapp/native_player');
+
+  final Directory root;
+  final TargetPlatform? _previousPlatform;
+  final SystemTtsPreferences _previousPreferences;
+  final ttsCalls = <MethodCall>[];
+  final nativeCalls = <MethodCall>[];
+  Map<String, dynamic>? _nativeState;
+  SystemTtsPlayback? _playback;
+
+  SystemTtsPlayback get playback => _playback!;
+
+  static Future<_NativeStoryboardPlan> create(
+    String bookId,
+    List<String> texts,
+  ) async {
+    final fixture = _NativeStoryboardPlan._(
+      await Directory.systemTemp.createTemp('storyboard-native-plan-'),
+      debugDefaultTargetPlatformOverride,
+      await SystemTtsPreferences.load(),
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    messenger.setMockMethodCallHandler(_ttsChannel, (call) async {
+      fixture.ttsCalls.add(call);
+      if (call.method == 'engines') {
+        return {'defaultEngine': 'loopback-engine'};
+      }
+      if (call.method == 'voices') {
+        return [
+          {
+            'name': 'native-female',
+            'locale': 'zh-CN',
+            'label': '中文女声',
+            'network': false,
+            'quality': 300,
+          },
+        ];
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(_nativeChannel, (call) async {
+      fixture.nativeCalls.add(call);
+      if (call.method == 'nativeNarrationRoot') return fixture.root.path;
+      if (call.method == 'nativeNarrationSnapshot') {
+        final state = fixture._nativeState;
+        return state == null ? null : Map<String, dynamic>.of(state);
+      }
+      if (call.method == 'nativeNarrationStart') {
+        final args = call.arguments as Map;
+        final path = args['plan'] as String;
+        final manifest =
+            jsonDecode(await File('$path/manifest.json').readAsString()) as Map;
+        final chapter =
+            jsonDecode(
+                  await File('$path/${args['chapter']}.json').readAsString(),
+                )
+                as Map;
+        fixture._nativeState = {
+          'owner': manifest['owner'],
+          'bookId': manifest['bookId'],
+          'plan': path,
+          'chapterId': chapter['id'],
+          'text': chapter['text'],
+          'titleEnd': chapter['titleEnd'],
+          'pageRanges': chapter['pageRanges'],
+          'chapter': args['chapter'],
+          'start': 0,
+          'end': 0,
+          'wantPlay': args['autoplay'] != false,
+          'loading': false,
+          'ended': false,
+        };
+        return true;
+      }
+      if (call.method == 'nativeNarrationCommand') {
+        final args = call.arguments as Map;
+        if (args['owner'] != fixture._nativeState?['owner']) return false;
+        if (args['action'] == 'pause') {
+          fixture._nativeState!['wantPlay'] = false;
+        }
+        if (args['action'] == 'play') fixture._nativeState!['wantPlay'] = true;
+        if (args['action'] == 'stop') fixture._nativeState = null;
+        return true;
+      }
+      if (call.method == 'nativeNarrationConfigure') return true;
+      return null;
+    });
+    try {
+      await const SystemTtsPreferences(engine: 'loopback-engine').save();
+      fixture._playback = SystemTtsPlayback(
+        SystemTtsBook(
+          bookId: bookId,
+          title: '本机分镜计划',
+          startIndex: 0,
+          localOnly: true,
+          chapters: [
+            for (var number = 0; number < texts.length; number++)
+              Chapter(
+                itemId: 'storyboard-plan-$number',
+                title: '',
+                volumeName: '',
+              ),
+          ],
+          initialContent: ChapterContent.fromPlainText(texts.first),
+          textLoader: (chapter) async {
+            final number = int.parse(
+              chapter.itemId.substring('storyboard-plan-'.length),
+            );
+            return texts[number];
+          },
+          historyStore: MemoryReaderStore(),
+        ),
+        beforePlay: () async {},
+        onStop: () {},
+      );
+      await fixture.playback.openChapter(0, autoplay: false);
+      expect(fixture.playback.error, isNull);
+      expect(fixture.playback.roles?.enabled, isTrue);
+      return fixture;
+    } catch (_) {
+      await fixture.close();
+      rethrow;
+    }
+  }
+
+  Future<({List<Map<String, dynamic>> chapters, List<String> contents})>
+  plan() async {
+    final start = nativeCalls
+        .where((call) => call.method == 'nativeNarrationStart')
+        .single;
+    final path = (start.arguments as Map)['plan'] as String;
+    final manifestText = await File('$path/manifest.json').readAsString();
+    final manifest = jsonDecode(manifestText) as Map;
+    final contents = [manifestText];
+    final chapters = <Map<String, dynamic>>[];
+    for (var number = 0; number < (manifest['count'] as int); number++) {
+      final content = await File('$path/$number.json').readAsString();
+      contents.add(content);
+      chapters.add(jsonDecode(content) as Map<String, dynamic>);
+    }
+    return (chapters: chapters, contents: contents);
+  }
+
+  Future<void> close() async {
+    try {
+      await _playback?.close();
+    } finally {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(_ttsChannel, null);
+      messenger.setMockMethodCallHandler(_nativeChannel, null);
+      debugDefaultTargetPlatformOverride = _previousPlatform;
+      await _previousPreferences.save();
+      await root.delete(recursive: true);
+    }
+  }
+}
+
+void _expectNativePlanHasNoAiCredentials(List<String> contents, int port) {
+  for (final content in contents) {
+    for (final privateValue in [
+      'test-loopback-only',
+      'loopback-key',
+      'https://127.0.0.1:$port',
+      'castDestination',
+      'storyboardDestination',
+      'confirmedPlanDestination',
+      'confirmedStoryboardDestination',
+      'local_cast_consent_v1',
+      'credentialRef',
+      'providerId',
+      'baseUrl',
+      'modelId',
+      'Authorization',
+    ]) {
+      expect(content, isNot(contains(privateValue)));
+    }
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ReaderAiFeaturesStore features;
@@ -562,11 +752,18 @@ void main() {
     },
   );
 
-  for (final selected in [false, true]) {
+  for (final scenario in [
+    'disabled',
+    'confirmed',
+    'same-target-reauthorized',
+  ]) {
+    final selected = scenario != 'disabled';
+    final reauthorize = scenario == 'same-target-reauthorized';
     test(
-      'native background export with casting $selected persists recipes through HTTPS',
+      'native background export with casting $selected${reauthorize ? ' reauthorized between chapters' : ''} persists recipes through HTTPS',
       () async {
-        final bookId = 'cast-native-export-$selected';
+        final bookId =
+            'cast-native-export-$selected${reauthorize ? '-reauthorized' : ''}';
         final chapters = [
           await createPlanChapter(bookId, 0),
           await createPlanChapter(bookId, 1),
@@ -582,6 +779,7 @@ void main() {
         final previousPreferences = await SystemTtsPreferences.load();
         Map<String, dynamic>? nativeState;
         SystemTtsPlayback? playback;
+        var reauthorized = false;
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         messenger.setMockMethodCallHandler(ttsChannel, (call) async {
           ttsCalls.add(call);
@@ -666,7 +864,33 @@ void main() {
                   Chapter(itemId: chapter.chapterId, title: '', volumeName: ''),
               ],
               initialContent: ChapterContent.fromPlainText(chapters[0].text),
-              textLoader: (_) async => chapters[1].text,
+              textLoader: (chapter) async {
+                expect(chapter.itemId, chapters[1].chapterId);
+                if (reauthorize && !reauthorized) {
+                  expect(received, hasLength(1));
+                  final first = await loadPlanChapter(bookId, 0);
+                  expect(first.voices['林雨'], isNotNull);
+                  // The settings UI may own another session for the same book.
+                  // Restoring the identical destination must retire the plan's
+                  // earlier one-time confirmation, while keeping the grant on.
+                  final other = ReadAloudCastSession(bookId);
+                  addTearDown(other.cancel);
+                  final destination = other.destination;
+                  final revision = other.grantRevision;
+                  await other.authorize(null);
+                  expect(other.grantRevision, isNot(same(revision)));
+                  final revokedRevision = other.grantRevision;
+                  await other.authorize(destination);
+                  expect(other.grantRevision, isNot(same(revokedRevision)));
+                  expect(await other.planDestination(), destination);
+                  expect(
+                    playback!.castSession.grantRevision,
+                    same(other.grantRevision),
+                  );
+                  reauthorized = true;
+                }
+                return chapters[1].text;
+              },
               historyStore: MemoryReaderStore(),
             ),
             beforePlay: () async {},
@@ -713,6 +937,7 @@ void main() {
           ).encode();
           final planContents = [manifestText];
           for (var number = 0; number < chapters.length; number++) {
+            final castHere = selected && (!reauthorize || number == 0);
             final content = await File('$path/$number.json').readAsString();
             planContents.add(content);
             final chapter = jsonDecode(content) as Map;
@@ -734,15 +959,15 @@ void main() {
             expect(recipeContaining('大家好')['voice'], 'saved');
             final assigned = recipeContaining('你好');
             expect(assigned['engine'], 'loopback-engine');
-            expect(assigned['voice'], selected ? 'native-female' : null);
+            expect(assigned['voice'], castHere ? 'native-female' : null);
             final persisted = await loadPlanChapter(bookId, number);
             expect(persisted.voices['手动人物'], 'manual');
             expect(persisted.automatic('手动人物'), isFalse);
             expect(persisted.voices['已存人物'], 'saved');
             expect(persisted.automatic('已存人物'), isTrue);
             final name = number == 0 ? '林雨' : '苏雨';
-            expect(persisted.voices[name], selected ? encodedBinding : null);
-            expect(persisted.automatic(name), selected);
+            expect(persisted.voices[name], castHere ? encodedBinding : null);
+            expect(persisted.automatic(name), castHere);
           }
           // The socket uses AI credentials. The standalone service receives
           // only resolved TTS recipes, without AI grants or provider secrets.
@@ -763,12 +988,17 @@ void main() {
               expect(content, isNot(contains(privateValue)));
             }
           }
-          expect(names, selected ? ['林雨', '苏雨'] : isEmpty);
-          expect(received, hasLength(selected ? 2 : 0));
+          final requests = selected ? (reauthorize ? 1 : 2) : 0;
+          expect(reauthorized, reauthorize);
+          expect(
+            names,
+            selected ? (reauthorize ? ['林雨'] : ['林雨', '苏雨']) : isEmpty,
+          );
+          expect(received, hasLength(requests));
           expect(catalogue, isEmpty);
           expect(
             ttsCalls.where((call) => call.method == 'voices'),
-            hasLength(selected ? 4 : 0),
+            hasLength(requests * 2),
           );
           expect(
             ttsCalls.where(
@@ -780,7 +1010,7 @@ void main() {
           final records = (await AiStore.instance.requests())
               .where((record) => !before.contains(record.requestId))
               .toList();
-          expect(records, hasLength(selected ? 2 : 0));
+          expect(records, hasLength(requests));
           expect(
             records.every(
               (record) =>
@@ -790,8 +1020,8 @@ void main() {
           );
           final budgetAfter = await AiBudgetService.instance.snapshot(bookId);
           if (selected) {
-            expect(budgetAfter.book.requestCount, 2);
-            expect(budgetAfter.book.tokenSum, 120);
+            expect(budgetAfter.book.requestCount, requests);
+            expect(budgetAfter.book.tokenSum, requests * 60);
             expect(budgetAfter.book.reservedRequestCount, 0);
             expect(budgetAfter.book.reservedTokenSum, 0);
           } else {
@@ -815,6 +1045,241 @@ void main() {
             await root.delete(recursive: true);
           }
         }
+      },
+    );
+  }
+
+  for (final confirmed in [false, true]) {
+    test(
+      'native background storyboard confirmation $confirmed fills only the missing chapter over HTTPS',
+      () async {
+        final bookId = 'storyboard-native-export-$confirmed';
+        const texts = [
+          '已存人物说：“旧章对白。”\n手改人物说：“旧章手改。”',
+          '新人物说：“缺失章第一句。”\n手改人物说：“缺失章手改。”',
+        ];
+        await settings.setBookOverride(bookId, 'enabled', true);
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        final first = NarrationRoles(
+          bookId,
+          'storyboard-plan-0',
+          texts[0],
+          'loopback-engine',
+          position: (chapter: 0, base: 0),
+        );
+        await first.load();
+        first.enabled = true;
+        final existing = first.generationSource.decodeResult(
+          'R [["R1","已存人物"]]\nA\nD1|R1\nD2|R1',
+          performanceFields: const {},
+        );
+        await first.storyboardCache.save(
+          existing.source ?? first.generationSource,
+          existing.parts,
+        );
+        await first.reloadStoryboard();
+        first.manual[1] = '手工修正';
+        first.bindVoice('已存人物', 'saved-story-voice');
+        first.bindVoice('手工修正', 'manual-correction-voice');
+        first.bindVoice('生成角色', 'generated-story-voice');
+        await first.save();
+        final second = NarrationRoles(
+          bookId,
+          'storyboard-plan-1',
+          texts[1],
+          'loopback-engine',
+          position: (chapter: 1, base: 0),
+        );
+        await second.load();
+        second.manual[1] = '手工修正';
+        await second.save();
+        final prefs = await SharedPreferences.getInstance();
+        final oldCache = (await StoryboardCache.chapters(bookId)).single;
+        final oldBytes = prefs.getString(oldCache.cacheId);
+        final fixture = await _NativeStoryboardPlan.create(bookId, texts);
+        addTearDown(fixture.close);
+        final playback = fixture.playback;
+        expect(await playback.castSession.planDestination(), isNull);
+        final destination = await playback.planStoryboardDestination();
+        expect(
+          destination,
+          features.portraitDestination(ReaderAiFeature.characters),
+        );
+        expect(destination, isNotNull);
+        final before = await requestIds();
+        reply = (request, body) async {
+          expect(
+            request.headers.value('authorization'),
+            'Bearer test-loopback-only',
+          );
+          final data =
+              jsonDecode((body['messages'] as List).last['content'] as String)
+                  as Map;
+          expect(data['紧凑分镜正文'], contains('缺失章第一句'));
+          expect(data['紧凑分镜正文'], isNot(contains('旧章对白')));
+          expect(data.containsKey('r'), isFalse);
+          await respond(request, compactReply(body).replaceAll('林雨', '生成角色'));
+        };
+
+        await playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardDestination: confirmed ? destination : null,
+        );
+
+        expect(playback.nativeBackground, isTrue);
+        expect(playback.wantPlay, isFalse);
+        expect(received, hasLength(confirmed ? 1 : 0));
+        expect(catalogue, isEmpty);
+        final caches = await StoryboardCache.chapters(bookId);
+        expect(caches, hasLength(confirmed ? 2 : 1));
+        expect(prefs.getString(oldCache.cacheId), oldBytes);
+        final restored = NarrationRoles(
+          bookId,
+          second.chapterId,
+          texts[1],
+          'loopback-engine',
+          position: (chapter: 1, base: 0),
+        );
+        await restored.load();
+        expect(restored.manual[1], '手工修正');
+        expect(restored.speaker(1), '手工修正');
+        expect(restored.storyboard != null, confirmed);
+        if (confirmed) {
+          expect(restored.storyboard!.values.first.speaker, '生成角色');
+        }
+        final plan = await fixture.plan();
+        final recipes = [
+          for (final chapter in plan.chapters)
+            [
+              for (final clip in chapter['clips'] as List)
+                clip['recipe'] as Map,
+            ],
+        ];
+        Map recipe(int chapter, String text) => recipes[chapter]
+            .where((value) => (value['text'] as String).contains(text))
+            .single;
+        expect(recipe(0, '旧章对白')['voice'], 'saved-story-voice');
+        expect(recipe(0, '旧章手改')['voice'], 'manual-correction-voice');
+        expect(recipe(1, '缺失章手改')['voice'], 'manual-correction-voice');
+        expect(
+          recipe(1, '缺失章第一句')['voice'],
+          confirmed ? 'generated-story-voice' : null,
+        );
+        _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+        expect(
+          fixture.ttsCalls.where(
+            (call) => call.method == 'speak' || call.method == 'synthesizeFile',
+          ),
+          isEmpty,
+        );
+        final records = (await AiStore.instance.requests())
+            .where((record) => !before.contains(record.requestId))
+            .toList();
+        expect(records, hasLength(confirmed ? 1 : 0));
+        expect(
+          records.every(
+            (record) =>
+                record.errorCode == null && record.usage.totalTokens == 60,
+          ),
+          isTrue,
+        );
+      },
+    );
+  }
+
+  for (final approveWindows in [false, true]) {
+    test(
+      'native background storyboard long chapter windows require explicit approval $approveWindows',
+      () async {
+        final bookId = 'storyboard-native-windows-$approveWindows';
+        final texts = [
+          '林雨说：“首章新分镜应当保存。”',
+          [for (var i = 0; i < 80; i++) '林雨说：“第$i次${'台词' * 30}。”'].join('\n'),
+        ];
+        await features.saveRoute(
+          ReaderAiFeature.characters,
+          route.copyWith(contextWindow: 4096, outputTokenLimit: 512),
+        );
+        await settings.setBookOverride(bookId, 'enabled', true);
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        final roles = NarrationRoles(
+          bookId,
+          'storyboard-plan-0',
+          texts[0],
+          'loopback-engine',
+        );
+        await roles.load();
+        roles.enabled = true;
+        await roles.save();
+        final fixture = await _NativeStoryboardPlan.create(bookId, texts);
+        addTearDown(fixture.close);
+        final destination = await fixture.playback.planStoryboardDestination();
+        expect(destination, isNotNull);
+        expect(await fixture.playback.castSession.planDestination(), isNull);
+        var confirmations = 0, windows = 0;
+        reply = (request, body) async {
+          expect(
+            request.headers.value('authorization'),
+            'Bearer test-loopback-only',
+          );
+          await respond(request, compactReply(body));
+        };
+        final preparation = fixture.playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardDestination: destination,
+          confirmStoryboardWindows: (title, requests, maximumRequests) async {
+            confirmations++;
+            expect(title, '');
+            expect(requests, greaterThan(1));
+            expect(maximumRequests, greaterThanOrEqualTo(requests));
+            expect(received, hasLength(1));
+            expect(await StoryboardCache.chapters(bookId), hasLength(1));
+            windows = requests;
+            return approveWindows;
+          },
+        );
+        if (approveWindows) {
+          await preparation;
+          expect(fixture.playback.nativeBackground, isTrue);
+          expect(received, hasLength(1 + windows));
+          final plan = await fixture.plan();
+          _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+        } else {
+          await expectLater(
+            preparation,
+            throwsA(
+              isA<AiNetworkException>().having(
+                (error) => error.code,
+                'code',
+                'WINDOW_CONSENT_REQUIRED',
+              ),
+            ),
+          );
+          expect(fixture.playback.nativeBackground, isFalse);
+          expect(received, hasLength(1));
+          expect(
+            fixture.nativeCalls.where(
+              (call) => call.method == 'nativeNarrationStart',
+            ),
+            isEmpty,
+          );
+          final committed = await fixture.root
+              .list(recursive: true)
+              .where(
+                (entry) =>
+                    entry is File && entry.path.endsWith('manifest.json'),
+              )
+              .toList();
+          expect(committed, isEmpty);
+        }
+        expect(confirmations, 1);
+        final caches = await StoryboardCache.chapters(bookId);
+        expect(caches, hasLength(approveWindows ? 2 : 1));
+        expect(caches.first.chapterId, 'storyboard-plan-0');
+        expect(caches.first.parts.values.first.speaker, '林雨');
+        final budget = await AiBudgetService.instance.snapshot(bookId);
+        expect(budget.book.reservedRequestCount, 0);
+        expect(budget.book.reservedTokenSum, 0);
       },
     );
   }
@@ -993,6 +1458,7 @@ void main() {
     'consent-revoked',
     'model-changed',
     'revoked-during-catalogue',
+    'same-target-reauthorized-during-catalogue',
     'model-changed-during-catalogue',
   ]) {
     test('a session rejects $gate without HTTP or ledger usage', () async {
@@ -1032,6 +1498,14 @@ void main() {
           if (gate == 'revoked-during-catalogue') {
             await session.authorize(null);
           }
+          if (gate == 'same-target-reauthorized-during-catalogue') {
+            final other = ReadAloudCastSession(bookId);
+            addTearDown(other.cancel);
+            final destination = other.destination;
+            await other.authorize(null);
+            await other.authorize(destination);
+            expect(valid(), isFalse);
+          }
           if (gate == 'model-changed-during-catalogue') {
             await features.saveRoute(
               ReaderAiFeature.characters,
@@ -1043,7 +1517,12 @@ void main() {
       );
       expect(result, isNull);
       expect(catalogues, gate.contains('during-catalogue') ? 1 : 0);
-      expect(await session.planDestination(), isNull);
+      expect(
+        await session.planDestination(),
+        gate == 'same-target-reauthorized-during-catalogue'
+            ? session.destination
+            : isNull,
+      );
       expect(received, isEmpty);
       expect(await requestIds(), before);
       expect((await loadRoles(bookId)).voices, isEmpty);
@@ -1115,6 +1594,43 @@ void main() {
       }
     });
   }
+
+  test(
+    'native background storyboard reserves the full prompt before sending',
+    () async {
+      const bookId = 'native-boards-no-budget';
+      final roles = await createRoles(bookId);
+      await settings.setBookOverride(bookId, 'bookTokenLimit', 1);
+      final before = await requestIds();
+      await expectLater(
+        features.generateStoryboardResult(
+          bookId: bookId,
+          chapterId: roles.chapterId,
+          chapter: roles.generationSource,
+          automatic: true,
+          hints: const {},
+          canSend: () => true,
+          cancellation: token,
+          confirmedDestination: features.portraitDestination(
+            ReaderAiFeature.characters,
+          ),
+        ),
+        throwsA(
+          isA<AiNetworkException>().having(
+            (e) => e.code,
+            'reason',
+            contains('BUDGET'),
+          ),
+        ),
+      );
+      expect(received, isEmpty);
+      expect(await requestIds(), before);
+      expect(
+        (await AiBudgetService.instance.snapshot(bookId)).book.reservedTokenSum,
+        0,
+      );
+    },
+  );
 
   test('automatic casting rejects its token estimate before sending', () async {
     const bookId = 'cast-session-over-budget';

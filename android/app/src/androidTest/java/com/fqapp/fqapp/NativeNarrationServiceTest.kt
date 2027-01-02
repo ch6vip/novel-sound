@@ -5,6 +5,7 @@ import android.os.Build
 import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.MediaPlayer
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
@@ -166,6 +167,11 @@ class NativeNarrationServiceTest {
         }
         fun snapshot() = NativeNarrationService.instance?.snapshot()
         fun position() = (snapshot()?.get("positionMs") as? Number)?.toLong() ?: 0
+        fun mixPlaying(expected: Boolean): Boolean {
+            val state = snapshot() ?: return false
+            assertEquals("native background layers must not report a playback error", false, state["mixError"])
+            return state["mixMusicPlaying"] == expected && state["mixEffectPlaying"] == expected
+        }
         fun shell(command: String): String = android.os.ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand(command)
         ).use { it.readBytes().toString(Charsets.UTF_8) }
@@ -213,6 +219,10 @@ class NativeNarrationServiceTest {
         File(directory, "manifest.json").writeText(JSONObject().put("version", 1)
             .put("owner", owner).put("bookId", owner).put("title", "原生队列测试")
             .put("count", 2).put("chapters", chapters).toString())
+        // Keep the detached-engine mix test quiet while exercising real asset decoders.
+        val initialOptions = if (paginate) NativeNarrationOptions(wakeLock = true,
+            mix = NativeNarrationMixSettings(score = "dawn", effect = "rain",
+                musicVolume = 0.01f, effectVolume = 0.01f)) else null
         var engine: FlutterEngine? = null
         val started = CountDownLatch(1)
         var error: String? = null
@@ -220,7 +230,8 @@ class NativeNarrationServiceTest {
             if (Build.VERSION.SDK_INT >= 29) instrumentation.uiAutomation.adoptShellPermissionIdentity()
             engine = main { FlutterEngine(context).also { it.plugins.add(NativePlayerPlugin()) } }
             main {
-                NativeNarrationService.start(context, directory.path, 0, 0, 0, true) {
+                NativeNarrationService.start(context, directory.path, 0, 0, 0, true,
+                    options = initialOptions?.toJson()?.toString()) {
                     error = it; started.countDown()
                 }
             }
@@ -238,9 +249,46 @@ class NativeNarrationServiceTest {
                 .get(service) as? android.net.wifi.WifiManager.WifiLock
             assertTrue("playback holds the CPU wake lock", lock.isHeld)
             if (paginate) {
+                awaitState("both built-in background layers must play after engine destruction") {
+                    snapshot()?.get("playing") == true && mixPlaying(true)
+                }
+                fun privateValue(owner: Any, name: String): Any? = owner.javaClass
+                    .getDeclaredField(name).apply { isAccessible = true }.get(owner)
+                val loops = main {
+                    val mix = checkNotNull(privateValue(service, "mix"))
+                    listOf("music", "effect").map { layer ->
+                        privateValue(checkNotNull(privateValue(mix, layer)), "loop") as NarrationLoop
+                    }
+                }
+                val mixPlayers = main { loops.map { checkNotNull(privateValue(it, "player")) as MediaPlayer } }
+                fun assertSameMixPlayers() {
+                    loops.forEachIndexed { index, loop ->
+                        assertSame("pause and resume must retain each background decoder", mixPlayers[index],
+                            privateValue(loop, "player"))
+                    }
+                }
+                main { service.command("pause") }
+                awaitState("manual pause must pause narration and both background layers") {
+                    snapshot()?.get("playing") == false && snapshot()?.get("wantPlay") == false && mixPlaying(false)
+                }
+                val pausedAt = main { position() }
+                Thread.sleep(300)
+                main {
+                    assertEquals("paused narration must retain its position", pausedAt, position())
+                    assertTrue("background layers must stay paused", mixPlaying(false))
+                    assertSameMixPlayers()
+                    service.command("play")
+                }
+                awaitState("resume must restore narration and both background layers") {
+                    snapshot()?.get("playing") == true && mixPlaying(true) && position() > pausedAt + 150
+                }
+                main { assertSameMixPlayers() }
+                // Reset the fixture position so the existing midpoint gate stays independent
+                // of asynchronous asset preparation and pause/resume timing on this device.
+                main { service.command("seek", positionMs = 1500) }
                 val configured = CountDownLatch(1)
                 val layout = NativeNarrationOptions(readByPage = true, wakeLock = true,
-                    pageChapterId = "0", pageRanges = listOf(0..0, 1..1))
+                    pageChapterId = "0", pageRanges = listOf(0..0, 1..1), mix = initialOptions!!.mix)
                 main {
                     service.configure(layout.toJson()) {
                         error = it
@@ -256,16 +304,31 @@ class NativeNarrationServiceTest {
                 awaitState("layout change pauses inside the same recording") {
                     val state = snapshot()
                     state?.get("playing") == false && state["wantPlay"] == true &&
-                        state["loading"] == false && position() in 5900L..6900L
+                        state["loading"] == false && position() in 5900L..6900L && mixPlaying(false)
                 }
                 val pageEnd = main { position() }
                 awaitState("page two resumes from the page boundary") {
-                    snapshot()?.get("playing") == true && position() in (pageEnd + 150)..(pageEnd + 1800)
+                    snapshot()?.get("playing") == true && position() in (pageEnd + 150)..(pageEnd + 1800) && mixPlaying(true)
                 }
                 assertEquals(0, main { snapshot()?.get("chapter") })
+                main { assertSameMixPlayers() }
                 main { service.command("stop") }
                 awaitState("page test releases native service") { NativeNarrationService.instance == null }
                 assertFalse(lock.isHeld)
+                assertFalse("page test releases the Wi-Fi wake lock", wifiLock?.isHeld == true)
+                main {
+                    loops.forEachIndexed { index, loop ->
+                        assertNull("stop must detach each background decoder", privateValue(loop, "player"))
+                        val state = loop.snapshot()
+                        assertNull("stop must clear the selected background track", state["trackId"])
+                        assertEquals(false, state["playing"])
+                        assertEquals(false, state["loading"])
+                        assertEquals(false, state["seekable"])
+                        var released = false
+                        try { mixPlayers[index].isPlaying } catch (_: IllegalStateException) { released = true }
+                        assertTrue("stop must release the real MediaPlayer", released)
+                    }
+                }
                 return
             }
             main { service.command("pause") }

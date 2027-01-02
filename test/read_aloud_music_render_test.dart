@@ -22,7 +22,10 @@ class _Playback extends ChangeNotifier implements SystemTtsPlayback {
   @override
   bool get closed => false;
   @override
-  bool get supportsMix => true;
+  bool get supportsMix => !independent;
+  bool independent = false;
+  @override
+  bool get supportsNativeMix => independent;
   @override
   String? get mixError => null;
   @override
@@ -47,6 +50,55 @@ class _Playback extends ChangeNotifier implements SystemTtsPlayback {
 }
 
 void main() {
+  testWidgets(
+    'independent music uses only service controls and keeps the local queue',
+    (tester) async {
+      final playback = _Playback(
+        const NarrationMix(
+          localEnabled: true,
+          localQueue: [
+            LocalNarrationTrack(id: 'one', title: '甲', path: '/owned/one.mp3'),
+          ],
+        ),
+      )..independent = true;
+      addTearDown(playback.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showReadAloudMusic(context, playback),
+                child: const Text('打开配乐'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开配乐'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReadAloudMusicPanel), findsNothing);
+      final queue = find.byKey(const ValueKey('native-mix-queue'));
+      expect(tester.widget<ChoiceChip>(queue).selected, isTrue);
+      expect(
+        tester.widget<Slider>(find.byType(Slider).first).onChanged,
+        isNotNull,
+      );
+      await tester.tap(find.text('晨光'));
+      await tester.pumpAndSettle();
+      expect(playback.mix.score, Score.dawn);
+      expect(playback.mix.localEnabled, isFalse);
+      await tester.tap(queue);
+      await tester.pumpAndSettle();
+      expect(playback.mix.localEnabled, isTrue);
+      expect(playback.mix.localTrack!.id, 'one');
+      await tester.ensureVisible(find.text('细雨'));
+      await tester.tap(find.text('细雨'));
+      await tester.pumpAndSettle();
+      expect(playback.mix.effect, Ambience.rain);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'independent controls keep pause on track changes and stop previews when hidden',
     (tester) async {

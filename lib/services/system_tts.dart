@@ -42,6 +42,7 @@ import 'narration_scheduler.dart';
 import 'narration_mode.dart';
 import 'narration_roles.dart';
 import 'read_aloud_cast_session.dart';
+import 'read_aloud_plan_storyboard.dart';
 import 'reader_ai_features.dart' show PortraitDestination;
 import 'read_aloud_live_audio.dart';
 import 'read_aloud_storyboard.dart';
@@ -665,6 +666,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   void cancelNativePreparation() {
     if (nativePreparing) castSession.cancel();
+    _planStoryboard?.cancel();
     ++_nativePreparation;
     _nativeExportRequest?.cancel();
     if (_nativeOwner != null) {
@@ -679,6 +681,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   BackendRequest? _nativeExportRequest;
+  ReadAloudPlanStoryboard? _planStoryboard;
+
+  Future<PortraitDestination?> planStoryboardDestination() async {
+    if (closed || _roles?.enabled != true) return null;
+    return ReadAloudPlanStoryboard.available(book.bookId);
+  }
+
   final Set<String> _nativeHttpSources = {};
 
   /// Resolve chapter sources once. Scripted voices defer expiring requests to
@@ -686,13 +695,17 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> prepareNativeBackground({
     bool autoplay = true,
     PortraitDestination? castDestination,
+    PortraitDestination? storyboardDestination,
+    ConfirmStoryboardWindows? confirmStoryboardWindows,
   }) async {
     if (nativePreparing || closed || !isAndroidPlatform) return;
+    final castRevision = castSession.grantRevision;
     if (nativeBackground) {
       await _nativeCommand(autoplay ? 'play' : 'pause');
       return;
     }
     await pause();
+    if (nativePreparing || closed || nativeBackground) return;
     final preparation = ++_nativePreparation;
     nativePreparing = true;
     nativePreparationProgress = '正在准备章节文本';
@@ -704,6 +717,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final startOffset = _spokenBase + (_httpPaused?.range.start ?? _offset);
     var positionMs = _httpPaused?.position.inMilliseconds ?? 0;
     try {
+      if (storyboardDestination != null) {
+        _planStoryboard = ReadAloudPlanStoryboard(
+          book.bookId,
+          storyboardDestination,
+          confirmStoryboardWindows,
+        );
+      }
       await cacheSettings.load();
       await playbackSettings.load();
       final voicePreferences = _voicePreferences ??=
@@ -781,10 +801,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
                 },
               );
           if (cancelled()) throw StateError('准备已取消');
-          final spoken = systemTtsSpokenText(
-            entry.title,
-            display.bodyBlocks(entry.title),
-          );
+          final blocks = display.bodyBlocks(entry.title);
+          final spoken = systemTtsSpokenText(entry.title, blocks);
           final text = spoken.text;
           final engine = isHttpTts ? 'http:${httpRule!.id}' : prefs.engine;
           Future<NarrationRoles> loadScript() async {
@@ -800,6 +818,25 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           }
 
           var script = await loadScript();
+          final boards = _planStoryboard;
+          if (boards != null &&
+              await boards.prepare(
+                roles: script,
+                title: entry.title,
+                paragraphs: blocks.whereType<ChapterParagraph>().map(
+                  (p) => p.text,
+                ),
+                performanceFields: _performanceFields(script),
+                current: () => !cancelled(),
+                onRequest: () {
+                  nativePreparationProgress =
+                      '正在为第 ${number + 1} / ${entries.length} 章生成分镜';
+                  notifyListeners();
+                },
+              )) {
+            if (cancelled()) throw StateError('准备已取消');
+            script = await loadScript();
+          }
           if (castDestination != null &&
               script.enabled &&
               script.castingTargets.isNotEmpty &&
@@ -811,7 +848,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
               roles: script,
               confirmedPlanDestination: castDestination,
               current: () =>
-                  !cancelled() && castSession.destination == castDestination,
+                  !cancelled() &&
+                  castSession.grantRevision == castRevision &&
+                  castSession.destination == castDestination,
               reload: loadScript,
               catalogue: castingOptions,
               speakers: castingSpeakers,
@@ -1129,6 +1168,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       rethrow;
     } finally {
+      _planStoryboard?.dispose();
+      _planStoryboard = null;
       _nativeExportRequest = null;
       nativePreparing = false;
       nativePreparationProgress = null;
@@ -1215,6 +1256,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         final position =
             jsonDecode(await File('$path/position.json').readAsString()) as Map;
+        if (_mix.localEnabled) await _restoreNativeMixIndex(path);
         _nativeDormantState = {
           'chapter': position['chapter'],
           'clip': position['clip'],
@@ -1293,6 +1335,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             : chapter + _sleepChoice.chapters!,
         options: _nativePlaybackOptions,
       );
+      _startedMixPlan = path;
       if (revision != _sleepRevision) await _sendNativeSleep(poll: false);
     } finally {
       _nativeSleepHandoff = false;
@@ -1360,10 +1403,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         _nativePoll?.cancel();
         _nativePoll = null;
         _nativeOwner = null;
+        _nativeMixAvailable = false;
         _ready = false;
         _systemFileSynthesis = false;
         _publish(notification: false);
         return;
+      }
+      _nativeMixAvailable = state.containsKey('mixError');
+      if (_nativeMixAvailable) {
+        _readNativeMix(state);
       }
       final next = _chapters.indexWhere((c) => c.itemId == state['chapterId']);
       final chapterChanged = next >= 0 && next != index;
@@ -1515,6 +1563,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     await NativeNarration.command(owner, 'stop');
     if (!current()) return false;
     _nativeOwner = null;
+    _nativeMixAvailable = false;
+    mixError = null;
     _ready = false;
     _systemFileSynthesis = false;
     _nativeDormantState = null;
@@ -1762,6 +1812,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Map<String, dynamic> get _nativePlaybackOptions => {
+    'mix': _mix.nativeSettings(),
     'cacheBytes': cacheSettings.capacityBytes,
     'concurrency': cacheSettings.concurrency,
     'ignoreAudioFocus': playbackSettings.ignoreAudioFocus,
@@ -1989,9 +2040,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   String get httpVoiceId => _bookVoice?.selectedToneId ?? '';
   LegadoHttpTtsRule? get effectiveHttpRule => _bookVoice ?? httpRule;
 
-  Set<String> get storyboardPerformanceFields {
+  Set<String> get storyboardPerformanceFields => _performanceFields(_roles);
+
+  Set<String> _performanceFields(NarrationRoles? roles) {
     final fields = <String>{...?effectiveHttpRule?.performanceFields};
-    for (final voice in _roles?.allVoices.toSet() ?? const <String>{}) {
+    for (final voice in roles?.allVoices.toSet() ?? const <String>{}) {
       if (!HttpTtsVoiceBinding.isEncoded(voice)) continue;
       try {
         fields.addAll(_resolveHttpVoice(voice).performanceFields);
@@ -2705,6 +2758,61 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  bool _nativeMixAvailable = false;
+  String? _startedMixPlan;
+  bool get supportsNativeMix =>
+      nativeBackground && !nativePreparing && _nativeMixAvailable && !closed;
+
+  Future<void> _restoreNativeMixIndex(String path) async {
+    final file = File('$path/playback-options.json');
+    try {
+      if (!await file.exists() || await file.length() > 2 * 1024 * 1024) return;
+      final saved = jsonDecode(await file.readAsString());
+      if (saved is Map) _mix = _mix.restoreNativeIndex(saved['mix']);
+    } on IOException {
+      // A missing or unreadable music cursor must not prevent speech resume.
+    } on FormatException {
+      // Keep the book's current queue when an older plan is damaged.
+    }
+  }
+
+  void _readNativeMix(Map<String, dynamic> state) {
+    final index = state['mixIndex'];
+    if (index is int &&
+        _mix.localEnabled &&
+        index != _mix.localIndex &&
+        index >= 0 &&
+        index < _mix.localQueue.length) {
+      final track = _mix.localQueue[index];
+      // An online slot is intentionally anonymous. It can only be identified
+      // while this instance still owns the queue it sent to the service.
+      final onlineSlot =
+          track.isOnline &&
+          _startedMixPlan != null &&
+          _startedMixPlan == _nativePlan?.path &&
+          state['mixTrackId'] == null &&
+          state['mixError'] == true;
+      if (onlineSlot ||
+          (!track.isOnline && state['mixTrackId'] == track.nativeTrackId)) {
+        _mix = _mix.copyWith(localIndex: index);
+        unawaited(_saveMixCursor(_mix));
+      }
+    }
+    mixError = state['mixError'] == true ? '当前配乐或音效无法在独立后台播放，正文将继续朗读。' : null;
+  }
+
+  Future<void> _saveMixCursor(NarrationMix value) async {
+    try {
+      if (await value.save(book.bookId)) return;
+    } on Exception {
+      // Keep speech running even if the preferences store is unavailable.
+    }
+    if (!closed && identical(value, _mix)) {
+      mixError = '未能保存本书配乐进度';
+      notifyListeners();
+    }
+  }
+
   bool get supportsMix =>
       (isAndroidPlatform || isIOSPlatform) &&
       !nativeBackground &&
@@ -2717,21 +2825,37 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   String? _onlineResolving;
   String? _onlineFailedKey;
   int _mixRevision = 0;
+  int _mixEdit = 0;
   String get musicOwner => _mediaOwner;
   String get _mixRequest => '$_mediaOwner-$_mixRevision';
   String? mixError;
 
   Future<void> setMix(NarrationMix value) async {
-    if (closed || !supportsMix) return;
+    if (closed || (!supportsMix && !supportsNativeMix)) return;
+    final edit = ++_mixEdit;
+    final previous = _mix;
     if (value.localTrack?.queueKey != _mix.localTrack?.queueKey ||
         (value.localEnabled && !_mix.localEnabled)) {
       _onlineFailedKey = null;
     }
     _mix = value;
     if (!value.localEnabled || _onlineFailedKey == null) mixError = null;
-    _syncMix();
+    if (supportsNativeMix) {
+      final owner = _nativeOwner!;
+      try {
+        if (!await NativeNarration.configure(owner, _nativePlaybackOptions)) {
+          throw StateError('独立后台朗读已停止');
+        }
+      } catch (_) {
+        if (edit == _mixEdit) _mix = previous;
+        rethrow;
+      }
+      if (closed || owner != _nativeOwner || edit != _mixEdit) return;
+    } else {
+      _syncMix();
+    }
     notifyListeners();
-    if (!await value.save(book.bookId)) throw StateError('未能保存配乐');
+    if (!await _mix.save(book.bookId)) throw StateError('未能保存配乐');
   }
 
   Future<void> _resolveOnlineMusic(LocalNarrationTrack track) async {

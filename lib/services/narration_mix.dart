@@ -234,6 +234,92 @@ class NarrationMix {
       effect != Ambience.off ||
       (localEnabled && localTrack != null);
 
+  static final _invalidLocalText = RegExp(r'[\x00-\x1f\x7f]');
+  static final _networkId = RegExp(r'^https?:', caseSensitive: false);
+
+  static Map<String, String> _nativeEntry(LocalNarrationTrack track) {
+    final path = track.source;
+    if (track.isOnline ||
+        path.length > 8192 ||
+        track.id.length > 512 ||
+        track.id.trim().isEmpty ||
+        _invalidLocalText.hasMatch(path) ||
+        _invalidLocalText.hasMatch(track.id) ||
+        _networkId.hasMatch(track.id)) {
+      return const {};
+    }
+    if (!path.startsWith('/') || path.startsWith('//')) {
+      if (!path.startsWith('content://')) return const {};
+      final uri = Uri.tryParse(path);
+      if (uri == null ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        return const {};
+      }
+    }
+    return {'id': track.id, 'path': path};
+  }
+
+  /// A stopped service can advance the cursor, but cannot supply new sources.
+  NarrationMix restoreNativeIndex(Object? saved) {
+    if (!localEnabled || saved is! Map || saved['localEnabled'] != true) {
+      return this;
+    }
+    final queue = saved['localQueue'];
+    final index = saved['localIndex'];
+    if (queue is! List ||
+        queue.length != localQueue.length ||
+        queue.length > 1000 ||
+        index is! int ||
+        index < 0 ||
+        index >= queue.length ||
+        index == localIndex) {
+      return this;
+    }
+    for (var i = 0; i < queue.length; i++) {
+      final entry = queue[i];
+      final expected = _nativeEntry(localQueue[i]);
+      if (entry is! Map ||
+          entry.length != expected.length ||
+          (i == index && expected.isEmpty) ||
+          entry['id'] != expected['id'] ||
+          entry['path'] != expected['path']) {
+        return this;
+      }
+    }
+    return copyWith(localIndex: index);
+  }
+
+  /// Only stable local references belong in a service intent or a saved plan.
+  /// Keep holes in mixed queues so a cloud song never becomes a different song.
+  Map<String, Object> nativeSettings() {
+    final queue = <Map<String, String>>[];
+    var remaining = 256 * 1024 - 2;
+    final useQueue = localEnabled;
+    if (useQueue) {
+      for (final track in localQueue.take(1000)) {
+        final entry = _nativeEntry(track);
+        final cost = utf8.encode(jsonEncode(entry)).length + 1;
+        if (remaining < cost) break;
+        remaining -= cost;
+        queue.add(entry);
+      }
+    }
+    final complete = queue.length == localQueue.length;
+    return {
+      'score': useQueue ? 'off' : score.name,
+      'effect': effect.name,
+      'musicVolume': musicVolume,
+      'effectVolume': effectVolume,
+      'localEnabled': useQueue,
+      'musicMode': musicMode.name,
+      'localQueue': complete ? queue : const [],
+      'localIndex': useQueue && complete && queue.isNotEmpty ? localIndex : -1,
+    };
+  }
+
   NarrationMix copyWith({
     Score? score,
     Ambience? effect,

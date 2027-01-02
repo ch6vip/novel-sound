@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/narration_mix.dart';
+import 'package:fqapp/services/music/music_models.dart';
 import 'package:fqapp/services/read_aloud_music.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -43,6 +44,61 @@ void main() {
     title: '第三曲',
     path: '/private/three.mp3',
     bytes: 30,
+  );
+
+  test(
+    'service export keeps local indices without any cloud or cover data',
+    () {
+      const mix = NarrationMix(
+        score: Score.night,
+        effect: Ambience.rain,
+        localQueue: [
+          first,
+          LocalNarrationTrack(
+            id: 'private-id',
+            title: 'private-title',
+            platform: MusicPlatform.qq,
+            path: 'https://example.invalid/signed?token=secret',
+            coverUrl: 'private-art',
+            mediaId: 'private-media',
+          ),
+          second,
+          LocalNarrationTrack(
+            id: 'bad',
+            title: 'bad',
+            path: 'https://invalid.test/secret',
+          ),
+        ],
+        localEnabled: true,
+        localIndex: 2,
+        musicMode: NarrationMusicMode.shuffle,
+      );
+      final data = mix.nativeSettings();
+      expect(data['score'], 'off');
+      expect(data['effect'], 'rain');
+      expect(data['localQueue'], [
+        {'id': 'one', 'path': first.path},
+        {},
+        {'id': 'two', 'path': second.path},
+        {},
+      ]);
+      expect(data['localIndex'], 2);
+      expect(data['musicMode'], 'shuffle');
+      final empty = mix.copyWith(localQueue: const []).nativeSettings();
+      expect(empty['localEnabled'], true);
+      expect(empty['score'], 'off');
+      expect(empty['localIndex'], -1);
+      expect(
+        mix.copyWith(localEnabled: false).nativeSettings()['localQueue'],
+        isEmpty,
+      );
+      expect(
+        mix
+            .copyWith(localQueue: List.filled(1001, first))
+            .nativeSettings()['localIndex'],
+        -1,
+      );
+    },
   );
 
   test('local queue and playback mode round-trip per book', () async {

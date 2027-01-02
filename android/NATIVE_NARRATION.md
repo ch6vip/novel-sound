@@ -12,10 +12,23 @@ automatic-casting grant, both preparation controls offer an unchecked option
 for this export only. It identifies the provider, endpoint and model and
 discloses the possible cost per chapter. An opted-in export can submit
 missing voices through the ordinary budget and consent checks, once per
-eligible chapter. A change of destination invalidates the confirmation.
+eligible chapter. A change of destination or a new grant invalidates the
+confirmation, including reauthorization of the same model.
 Cancellation stops outstanding work and keeps earlier saved assignments.
 The plan contains neither the AI grant nor an AI key. Automatic rebuilds
 and prefetch do not request casting.
+
+With role reading, cloud consent and this book's AI setting enabled, the
+export dialog offers a separate, initially unchecked storyboard option.
+The user approves this export's provider, endpoint, model and chapter scope.
+Only chapters missing a valid storyboard can send their text. At most seven
+complete paragraphs within 500 characters of the preceding prepared chapter
+can be used for early dialogue. No additional chapter fetch is needed.
+Every long chapter requires confirmation of its window and request counts
+before its first window. The budget covers each request, including the one
+possible format repair per window. A declined request interrupts export.
+Completed chapters stay cached. Manual speaker corrections and existing
+boards take priority. The plan writer reloads the saved board before casting.
 
 After adoption `NativeNarrationService` owns the queue, ExoPlayer, file TTS engine,
 HTTP executor, bounded audio cache, focus, noisy receiver, notification, CPU/Wi-Fi
@@ -119,9 +132,19 @@ and a recreated UI reads the active service timer without resetting it.
   excluded by the existing backup policy; successful preparation removes older
   generated plans. No source books are deleted.
 * Native playback uses physical chapters from the selected chapter order. EPUB
-  logical navigation is not exported as a separate native queue. Ambient music
-  mixing remains on the existing Flutter playback path; this service supports the
-  system/HTTP **speech voice pool**, not the ambient mixer.
+  logical navigation is not exported as a separate native queue.
+* Two service-owned `NarrationLoop` players follow actual speech playback,
+  interruption and the sleep fade. They share speech focus. Built-in music,
+  ambient effects and the book's existing local queue can continue without
+  the Flutter UI. This differs from NG's grace period during buffering.
+  File ownership and SAF access are checked by the same player as ordinary
+  playback. Queue management and online playback remain in ordinary mode.
+  Online slots carry no URLs or credentials. An unavailable slot stops the
+  music layer and leaves speech and the other layer running.
+* The private options file retains the automatic queue position. Cold resume
+  only accepts a local cursor after checking the saved queue against the
+  current book. File damage or an obsolete queue cannot replace music paths
+  or prevent the book from resuming.
 
 ## Compatibility checklist
 
@@ -141,10 +164,14 @@ separate checks, including separate tests of synthesis and decoding.
 | Background ownership and interruption | Implemented | The device CI service test exercises screen-off playback, focus, chapter changes and release. OEM battery management, calls and physical Bluetooth remain device checks. |
 | Select voices across chapters | Verified | Local TLS fixtures and storage tests cover scoped opt-in, withdrawal, budget reservation, saved choices and hidden future roles. Manual changes take priority. |
 | Allocate AI context and recognize scenes | Partial | Compatible model catalogues, bounded prompts and approved multi-window requests were tested locally. Token estimates and model quality require provider validation. |
-| Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. Missing storyboards are not generated automatically. |
+| Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. |
+| Fill missing storyboards during export | Verified | With a local HTTPS provider, the two-chapter fixture with one saved chapter sent zero requests by default and one after confirmation. A separate long chapter sent zero requests after rejection or three windows after approval. Disk checks cover the existing cache, manual corrections and exported voice recipes. An insufficient token budget prevented the first request. Native method channels were simulated. |
+| Generate during detached playback | Not implemented | The independent service consumes the prepared plan. It cannot upload text for new AI analysis or obtain the user's consent after the UI is gone. |
 | Play compressed audio before EOF | Verified | On MuMu Android 12 the foreground bridge advanced past 250 ms on each of MP3, ADTS AAC and Ogg Opus with the last fifth withheld. The service HTTP producer played a partial MP3 and the complete cache matched the server bytes. |
 | Group voice metadata and preserve casting across chapters | Verified | Tests exercise byte and token budgets, private metadata filtering, the 12-chapter pending window and isolation of a same-name guest from future or expired voices. Older saved roles remain stable. |
 | Change pagination after engine destruction | Verified | The running service persisted a two-page layout, paused midway through a twelve-second WAV, kept play intent and resumed within the same chapter on MuMu Android 12. This checks the estimated midpoint, not word alignment. |
+| Service music and ambience | Verified | On MuMu Android 12 the built-in music and rain decoders survived Flutter teardown, paused and resumed with speech and at the page boundary, and released on stop. The check reads actual player state. |
+| Local music and online queue handoff | Partial | JVM and Flutter tests cover queue policy, cold cursor validation and switching back to ordinary playback. A real external SAF provider and online account playback still need device checks. |
 | Player, roles and storyboards | Partial | Flutter rendering covers the two playback tabs, mode changes, gestures, light and dark themes, narrow layouts and e-ink mode. Flutter refraction and device refresh still need hardware comparison. |
 
 ## Verification

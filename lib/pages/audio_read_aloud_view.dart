@@ -1628,7 +1628,7 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
               ],
             ),
           ),
-          if (tts.supportsMix)
+          if (tts.supportsMix || tts.supportsNativeMix)
             circle(
               '配乐',
               Icons.music_note_rounded,

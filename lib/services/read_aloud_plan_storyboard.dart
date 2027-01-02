@@ -1,0 +1,135 @@
+import 'dart:convert';
+
+import 'ai_reading/ai_client.dart' show AiNetworkException;
+import 'ai_reading/ai_settings.dart';
+import 'narration_roles.dart';
+import 'read_aloud_storyboard.dart';
+import 'reader_ai_features.dart';
+
+typedef ConfirmStoryboardWindows =
+    Future<bool> Function(
+      String chapterTitle,
+      int requests,
+      int maximumRequests,
+    );
+
+/// Holds only the current export's approval. Neither this object nor its
+/// provider configuration is serialized into the Android playback plan.
+class ReadAloudPlanStoryboard {
+  ReadAloudPlanStoryboard(this.bookId, this.destination, this.confirmWindows) {
+    _route = _routeSnapshot;
+    _settings.addListener(_checkConsent);
+    _service.addListener(_checkConsent);
+    _checkConsent();
+  }
+
+  final String bookId;
+  final PortraitDestination destination;
+  final ConfirmStoryboardWindows? confirmWindows;
+  final _settings = AiSettingsStore.instance;
+  final _service = ReaderAiFeaturesStore.instance;
+  final _token = ReaderAiRequestCancellation();
+  late final String _route;
+  String _previousTail = '';
+
+  static PortraitDestination? _allowed(String bookId) {
+    final settings = AiSettingsStore.instance;
+    if (settings.device.deviceDisabled ||
+        !settings.device.hasCloudConsent ||
+        !settings.resolve(bookId).enabled) {
+      return null;
+    }
+    return ReaderAiFeaturesStore.instance.portraitDestination(
+      ReaderAiFeature.characters,
+    );
+  }
+
+  static Future<PortraitDestination?> available(String bookId) async {
+    await ReaderAiFeaturesStore.instance.load();
+    return _allowed(bookId);
+  }
+
+  String get _routeSnapshot =>
+      jsonEncode(_service.route(ReaderAiFeature.characters).toJson());
+
+  void _checkConsent() {
+    if (_allowed(bookId) != destination || _routeSnapshot != _route) cancel();
+  }
+
+  void cancel() => _token.cancel();
+
+  void dispose() {
+    _settings.removeListener(_checkConsent);
+    _service.removeListener(_checkConsent);
+    cancel();
+  }
+
+  Future<bool> prepare({
+    required NarrationRoles roles,
+    required String title,
+    required Iterable<String> paragraphs,
+    required Set<String> performanceFields,
+    required bool Function() current,
+    required void Function() onRequest,
+  }) async {
+    final previous = _previousTail;
+    _previousTail = StoryboardSource.previousTail(paragraphs);
+    // Empty parts can be a complete narrator-only storyboard.
+    if (!roles.enabled || roles.storyboard != null) return false;
+    bool valid() =>
+        !_token.isCancelled &&
+        current() &&
+        roles.bookId == bookId &&
+        _allowed(bookId) == destination &&
+        _routeSnapshot == _route;
+    void verify() {
+      if (!valid()) {
+        throw const AiNetworkException('STALE_POSITION', '分镜准备已取消或授权已变化，未继续发送');
+      }
+    }
+
+    verify();
+    await NarrationRoles.prepareNames();
+    verify();
+    final source = roles.generationSource;
+    if (source.units.isEmpty) return false;
+    onRequest();
+    final confirm = confirmWindows;
+    final result = await _service.generateStoryboardResult(
+      bookId: bookId,
+      chapterId: roles.chapterId,
+      chapter: source,
+      previousTail: source.needsPreviousChapter(title) ? previous : '',
+      performanceFields: performanceFields,
+      automatic: true,
+      allowStructuralRepair: true,
+      confirmedDestination: destination,
+      position: roles.position,
+      hints: roles.speakerHints,
+      canSend: valid,
+      cancellation: _token,
+      confirmWindowedRequests: confirm == null
+          ? null
+          : (requests, maximum) async {
+              verify();
+              final approved = await confirm(title, requests, maximum);
+              verify();
+              return approved;
+            },
+    );
+    verify();
+    await roles.storyboardCache.save(
+      result.source ?? source,
+      result.parts,
+      title: title,
+      scenes: result.scenes,
+      stageEvidence: result.stageEvidence,
+      performances: result.performances,
+      speakerProfiles: result.speakerProfiles,
+      aliasHints: result.aliasHints,
+      beforeInsert: verify,
+    );
+    verify();
+    return true;
+  }
+}

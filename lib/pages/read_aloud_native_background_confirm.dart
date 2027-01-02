@@ -4,20 +4,26 @@ import '../services/reader_ai_features.dart' show PortraitDestination;
 import 'read_aloud_surface.dart';
 
 class ReadAloudNativeBackgroundSelection {
-  const ReadAloudNativeBackgroundSelection({this.castDestination});
+  const ReadAloudNativeBackgroundSelection({
+    this.castDestination,
+    this.storyboardDestination,
+  });
 
   final PortraitDestination? castDestination;
+  final PortraitDestination? storyboardDestination;
 }
 
-/// The optional selection belongs only to this invocation. Dismissing the
-/// dialog never grants permission to send a casting request.
+/// Optional selections belong only to this invocation. Dismissing the dialog
+/// never grants permission to send storyboard or casting requests.
 Future<ReadAloudNativeBackgroundSelection?>
 showReadAloudNativeBackgroundConfirmation(
   BuildContext context, {
   required int chapterCount,
   PortraitDestination? castDestination,
+  PortraitDestination? storyboardDestination,
 }) {
   var cast = false;
+  var storyboard = false;
   return showDialog<ReadAloudNativeBackgroundSelection>(
     context: context,
     builder: (dialog) => StatefulBuilder(
@@ -29,7 +35,7 @@ showReadAloudNativeBackgroundConfirmation(
           children: [
             const Text(
               '将暂停当前朗读并读取全书文本，在线书籍可能消耗流量。支持的音源可边合成边播放。\n\n'
-              '默认使用已保存的角色音色。背景音乐与音效暂停，切回普通朗读后可继续使用。',
+              '默认使用已保存的角色音色。内置配乐、本地音乐和环境声随朗读播放。在线歌曲需切回普通朗读。',
             ),
             if (castDestination case final destination?) ...[
               const SizedBox(height: 16),
@@ -61,6 +67,44 @@ showReadAloudNativeBackgroundConfirmation(
               const SizedBox(height: 12),
               const Text('此次准备不会请求 AI 选音。'),
             ],
+            if (storyboardDestination case final destination?) ...[
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 8),
+              const Text('生成缺失分镜'),
+              const SizedBox(height: 8),
+              if (destination != castDestination)
+                Text(
+                  '服务商 ${destination.providerId}\n'
+                  '模型 ${destination.modelId}\n'
+                  '服务地址 ${destination.baseUrl}',
+                  key: const ValueKey(
+                    'read-aloud-native-storyboard-destination',
+                  ),
+                )
+              else
+                const Text('分镜与选音使用上方同一服务商及模型。'),
+              const SizedBox(height: 12),
+              Text(
+                '本次最多检查 $chapterCount 章。仅为缺失分镜的章节发送正文、前章末尾、'
+                '已有人物与声音阶段信息。普通章节含重试最多请求 2 次，逐次可能收费，请先检查预算。\n\n'
+                '长章节需分段时，会逐章展示分段数和请求上限，再次确认后才发送。'
+                '保留已有分镜和手动修改，成功结果立即缓存。'
+                '取消准备或拒绝后续确认会中止本次准备，已成功缓存的分镜保留。',
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                key: const ValueKey('read-aloud-native-storyboard-once'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('仅本次为全书生成缺失分镜'),
+                value: storyboard,
+                onChanged: (value) => update(() => storyboard = value == true),
+              ),
+            ] else ...[
+              const SizedBox(height: 12),
+              const Text('此次准备不会生成缺失分镜。'),
+            ],
           ],
         ),
         actions: [
@@ -74,12 +118,61 @@ showReadAloudNativeBackgroundConfirmation(
               dialog,
               ReadAloudNativeBackgroundSelection(
                 castDestination: cast ? castDestination : null,
+                storyboardDestination: storyboard
+                    ? storyboardDestination
+                    : null,
               ),
             ),
-            child: Text(cast ? '准备并单次选音' : '准备全书'),
+            child: Text(
+              storyboard
+                  ? cast
+                        ? '准备并生成分镜及选音'
+                        : '准备并生成分镜'
+                  : cast
+                  ? '准备并单次选音'
+                  : '准备全书',
+            ),
           ),
         ],
       ),
     ),
   );
+}
+
+/// Each long chapter needs its own confirmation before any of its requests.
+/// Back, barrier dismissal and a retired caller all decline the request.
+Future<bool> showReadAloudNativeStoryboardWindowsConfirmation(
+  BuildContext context, {
+  required String chapterTitle,
+  required int requests,
+  required int maximumRequests,
+  bool Function()? current,
+}) async {
+  if (!context.mounted || current?.call() == false) return false;
+  final accepted = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => ReadAloudDialog(
+      title: const Text('确认长章节分镜请求？'),
+      content: Text(
+        '章节 $chapterTitle\n\n'
+        '本章将分成 $requests 段依次发送，含重试最多 $maximumRequests 次。'
+        '每次会发送对应正文、前章末尾、人物与声音阶段信息，逐次可能收费。\n\n'
+        '仅生成缺失分镜，已有分镜和手动修改保持不变。'
+        '成功结果会缓存。取消或关闭此确认会中止本次准备，已成功缓存的分镜保留。',
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('read-aloud-native-storyboard-windows-cancel'),
+          onPressed: () => Navigator.pop(dialog, false),
+          child: const Text('取消准备'),
+        ),
+        TextButton(
+          key: const ValueKey('read-aloud-native-storyboard-windows-confirm'),
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('仅确认本章并继续'),
+        ),
+      ],
+    ),
+  );
+  return accepted == true && context.mounted && current?.call() != false;
 }

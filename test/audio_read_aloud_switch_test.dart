@@ -32,6 +32,8 @@ import 'package:fqapp/services/read_aloud_display.dart';
 import 'package:fqapp/services/read_aloud_playback_settings.dart';
 import 'package:fqapp/services/read_aloud_background.dart';
 import 'package:fqapp/services/read_aloud_scene_assets.dart';
+import 'package:fqapp/services/reader_ai_features.dart'
+    show PortraitDestination;
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/narration_mix.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -356,6 +358,7 @@ void main() {
       expect(completed, 1);
       expect(selection, isNotNull);
       expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, isNull);
 
       await open();
       await useControl(tester, checkbox);
@@ -377,11 +380,218 @@ void main() {
       await useControl(tester, confirm);
       expect(completed, 4);
       expect(selection!.castDestination, destination);
+      expect(selection!.storyboardDestination, isNull);
 
       await open();
       await useControl(tester, find.text('取消'));
       expect(completed, 5);
       expect(selection, isNull);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant({TargetPlatform.android}));
+  }
+
+  for (final mode in ['light', 'dark', 'eink', 'large']) {
+    testWidgets('background storyboard consent stays independent in $mode', (
+      tester,
+    ) async {
+      await loadReadAloudPreviewFonts(tester);
+      const first = (
+        providerId: 'shared-ai-provider',
+        modelId: 'shared-ai-model',
+        baseUrl: 'https://shared.example.invalid/v1',
+      );
+      const second = (
+        providerId: 'storyboard-provider',
+        modelId: 'storyboard-model',
+        baseUrl: 'https://storyboard.example.invalid/v1',
+      );
+      PortraitDestination? castDestination = first;
+      PortraitDestination? storyboardDestination = first;
+      ReadAloudNativeBackgroundSelection? selection;
+      bool? windowsAccepted;
+      var active = true;
+      final size = mode == 'large'
+          ? const Size(320, 700)
+          : const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await pumpReaderWidget(
+        tester,
+        RepaintBoundary(
+          key: _boundary,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: _previewTheme(
+              AppTheme.createTheme(
+                mode == 'dark' ? Brightness.dark : Brightness.light,
+                einkMode: mode == 'eink',
+              ),
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(mode == 'large' ? 2.2 : 1),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Column(
+                  children: [
+                    TextButton(
+                      onPressed: () async {
+                        selection =
+                            await showReadAloudNativeBackgroundConfirmation(
+                              context,
+                              chapterCount: 2,
+                              castDestination: castDestination,
+                              storyboardDestination: storyboardDestination,
+                            );
+                      },
+                      child: const Text('打开双重授权'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        windowsAccepted =
+                            await showReadAloudNativeStoryboardWindowsConfirmation(
+                              context,
+                              chapterTitle: '第三章 山雨将至',
+                              requests: 3,
+                              maximumRequests: 6,
+                              current: () => active,
+                            );
+                      },
+                      child: const Text('打开长章确认'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final cast = find.byKey(const ValueKey('read-aloud-native-cast-once'));
+      final storyboard = find.byKey(
+        const ValueKey('read-aloud-native-storyboard-once'),
+      );
+      final confirm = find.byKey(const ValueKey('read-aloud-native-confirm'));
+      Future<void> open() async {
+        await useControl(tester, find.text('打开双重授权'));
+        if (castDestination != null) {
+          expect(tester.widget<CheckboxListTile>(cast).value, isFalse);
+        }
+        if (storyboardDestination != null) {
+          expect(tester.widget<CheckboxListTile>(storyboard).value, isFalse);
+        }
+      }
+
+      await open();
+      expect(find.textContaining(first.baseUrl), findsOneWidget);
+      expect(find.textContaining(first.providerId), findsOneWidget);
+      expect(find.textContaining('普通章节含重试最多请求 2 次'), findsOneWidget);
+      expect(find.textContaining('正文、前章末尾'), findsOneWidget);
+      expect(find.textContaining('已有人物与声音阶段'), findsOneWidget);
+      expect(find.textContaining('逐次可能收费'), findsOneWidget);
+      expect(find.textContaining('保留已有分镜和手动修改'), findsOneWidget);
+      await tester.ensureVisible(storyboard);
+      await _flush(tester);
+      await _capture(tester, 'background-storyboard-$mode');
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, isNull);
+
+      await open();
+      await useControl(tester, storyboard);
+      expect(find.text('准备并生成分镜'), findsOneWidget);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, first);
+
+      await open();
+      await useControl(tester, cast);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, first);
+      expect(selection!.storyboardDestination, isNull);
+
+      await open();
+      await useControl(tester, cast);
+      await useControl(tester, storyboard);
+      expect(find.text('准备并生成分镜及选音'), findsOneWidget);
+      await useControl(tester, storyboard);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, first);
+      expect(selection!.storyboardDestination, isNull);
+
+      await open();
+      await useControl(tester, cast);
+      await useControl(tester, storyboard);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, first);
+      expect(selection!.storyboardDestination, first);
+
+      await open();
+      await useControl(tester, cast);
+      await useControl(tester, storyboard);
+      await useControl(tester, find.text('取消'));
+      expect(selection, isNull);
+
+      storyboardDestination = second;
+      await open();
+      expect(find.textContaining(first.baseUrl), findsOneWidget);
+      expect(find.textContaining(second.baseUrl), findsOneWidget);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, isNull);
+
+      castDestination = null;
+      await open();
+      expect(cast, findsNothing);
+      expect(find.textContaining(second.baseUrl), findsOneWidget);
+      await useControl(tester, storyboard);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, second);
+
+      storyboardDestination = null;
+      await open();
+      expect(cast, findsNothing);
+      expect(storyboard, findsNothing);
+      await useControl(tester, confirm);
+      expect(selection!.castDestination, isNull);
+      expect(selection!.storyboardDestination, isNull);
+
+      final windowsConfirm = find.byKey(
+        const ValueKey('read-aloud-native-storyboard-windows-confirm'),
+      );
+      final windowsCancel = find.byKey(
+        const ValueKey('read-aloud-native-storyboard-windows-cancel'),
+      );
+      await useControl(tester, find.text('打开长章确认'));
+      expect(find.textContaining('第三章 山雨将至'), findsOneWidget);
+      expect(find.textContaining('分成 3 段依次发送，含重试最多 6 次'), findsOneWidget);
+      await _capture(tester, 'background-storyboard-windows-$mode');
+      await useControl(tester, windowsCancel);
+      expect(windowsAccepted, isFalse);
+
+      await useControl(tester, find.text('打开长章确认'));
+      await tester.binding.handlePopRoute();
+      await _flush(tester);
+      expect(windowsAccepted, isFalse);
+
+      await useControl(tester, find.text('打开长章确认'));
+      await useControl(tester, windowsConfirm);
+      expect(windowsAccepted, isTrue);
+
+      await useControl(tester, find.text('打开长章确认'));
+      active = false;
+      await useControl(tester, windowsConfirm);
+      expect(windowsAccepted, isFalse);
+      await useControl(tester, find.text('打开长章确认'));
+      expect(windowsConfirm, findsNothing);
+      expect(windowsAccepted, isFalse);
       expect(tester.takeException(), isNull);
     }, variant: TargetPlatformVariant({TargetPlatform.android}));
   }

@@ -383,7 +383,7 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
               ],
             ),
             const SizedBox(height: 12),
-            if (tts.supportsMix) ...[
+            if (tts.supportsMix || tts.supportsNativeMix) ...[
               SettingsPresentation(
                 child: AudioSettingsCard(
                   child: SettingsRow(

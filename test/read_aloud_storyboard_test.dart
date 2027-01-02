@@ -18,6 +18,42 @@ void main() {
       )..enabled = true;
   setUp(() => SharedPreferences.setMockInitialValues({}));
   test(
+    'late batch generation cannot overwrite a manually saved board',
+    () async {
+      final roles = script(0, text: '林雨说：“好久不见！”');
+      final source = roles.generationSource;
+      final manual = source.decodeResult(
+        'R [["R1","林雨"]]\nA\nD1|R1',
+        performanceFields: const {},
+      );
+      final other = source.decodeResult(
+        'R [["R1","赵梅"]]\nA\nD1|R1',
+        performanceFields: const {},
+      );
+      await roles.storyboardCache.save(manual.source ?? source, manual.parts);
+      final before = (await StoryboardCache.chapters('A')).single.revision;
+      var checks = 0;
+      await roles.storyboardCache.save(
+        other.source ?? source,
+        other.parts,
+        beforeInsert: () => checks++,
+      );
+      expect(checks, 1);
+      expect((await StoryboardCache.chapters('A')).single.revision, before);
+      await roles.reloadStoryboard();
+      expect(roles.storyboard!.values.single.speaker, '林雨');
+      await expectLater(
+        script(1).storyboardCache.save(
+          other.source ?? source,
+          other.parts,
+          beforeInsert: () => throw StateError('retired'),
+        ),
+        throwsStateError,
+      );
+      expect(await StoryboardCache.chapters('A'), hasLength(1));
+    },
+  );
+  test(
     'regeneration keeps manual attribution when one unit becomes two',
     () async {
       const text = '她心想：我该怎么办？她转身离开。';

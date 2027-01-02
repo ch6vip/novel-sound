@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../services/ai_reading/ai_client.dart' show AiNetworkException;
 import '../services/read_aloud_display.dart';
 import '../services/desktop_platform.dart';
 import '../services/system_tts.dart';
@@ -97,10 +98,13 @@ class _OptionsState extends State<_Options> {
       } else {
         final destination = await tts.castSession.planDestination();
         if (!mounted || tts.closed || tts != widget.tts) return;
+        final storyboardDestination = await tts.planStoryboardDestination();
+        if (!mounted || tts.closed || tts != widget.tts) return;
         final confirmed = await showReadAloudNativeBackgroundConfirmation(
           context,
           chapterCount: tts.book.chapters.length,
           castDestination: destination,
+          storyboardDestination: storyboardDestination,
         );
         if (confirmed == null ||
             !mounted ||
@@ -112,11 +116,28 @@ class _OptionsState extends State<_Options> {
         await tts.prepareNativeBackground(
           autoplay: tts.wantPlay,
           castDestination: confirmed.castDestination,
+          storyboardDestination: confirmed.storyboardDestination,
+          confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
+              showReadAloudNativeStoryboardWindowsConfirmation(
+                context,
+                chapterTitle: chapterTitle,
+                requests: requests,
+                maximumRequests: maximumRequests,
+                current: () =>
+                    mounted &&
+                    !tts.closed &&
+                    tts == widget.tts &&
+                    tts.nativePreparing,
+              ),
         );
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        _error = leaving ? '未能切回普通朗读，请检查播放状态。' : '独立后台准备失败，请检查章节、音源和网络。';
+        _error = error is AiNetworkException
+            ? error.message
+            : leaving
+            ? '未能切回普通朗读，请检查播放状态。'
+            : '独立后台准备失败，请检查章节、音源和网络。';
         ScaffoldMessenger.maybeOf(
           context,
         )?.showSnackBar(SnackBar(content: Text(_error!)));
@@ -142,7 +163,7 @@ class _OptionsState extends State<_Options> {
           tts.nativePreparing
               ? tts.nativePreparationProgress
               : active
-              ? '已启用独立后台，切回后可使用配乐和自动选音'
+              ? '已启用独立后台，切回后可播放在线歌曲'
               : '准备全书文本，兼容的音源可边合成边播放',
         ),
         trailing: Icon(
@@ -385,7 +406,8 @@ class _OptionsState extends State<_Options> {
         if (isAndroidPlatform) _background(),
         ListenableBuilder(
           listenable: widget.tts,
-          builder: (context, _) => widget.tts.supportsMix
+          builder: (context, _) =>
+              widget.tts.supportsMix || widget.tts.supportsNativeMix
               ? _link(
                   Icons.music_note_outlined,
                   '背景音乐与音效',

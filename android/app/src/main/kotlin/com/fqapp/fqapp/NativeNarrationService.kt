@@ -44,6 +44,7 @@ class NativeNarrationService : Service() {
     private var options = NativeNarrationOptions()
     private var audio: NativeNarrationAudio? = null
     private var thought: ThoughtAudioProcessor? = null
+    private var mix: NativeNarrationMix? = null
     private lateinit var phone: ReadAloudPhoneState
     private var persistenceEpoch = 0L
     private var startRequest = 0L
@@ -161,6 +162,7 @@ class NativeNarrationService : Service() {
 
     private fun install(next: NativeNarrationPlan, intent: Intent, startId: Int, nextOptions: NativeNarrationOptions) {
         try {
+            mix?.close(); mix = null
             queue?.close(); focus.session.clear()
             plan = next; owner = next.manifest.getString("owner")
             options = nextOptions
@@ -173,6 +175,18 @@ class NativeNarrationService : Service() {
             thought = effect
             val decoder = buildPlayer(this, PlayerBuildOptions.forNarrationService(owner, effect))
             player = decoder
+            decoder.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (player === decoder) syncMix()
+                }
+            })
+            mix = NativeNarrationMix(this) {
+                val active = mix
+                if (active != null) {
+                    options = options.copy(mix = active.settings)
+                    persistOptions(options) {}
+                }
+            }.also { it.configure(options.mix) }
             val adapter = object : NativeNarrationQueue.Player {
                 private var listener: Player.Listener? = null
                 private var activeStream: NativeNarrationGrowingStream? = null
@@ -233,6 +247,7 @@ class NativeNarrationService : Service() {
                     } else begin(1f)
                 }
                 override fun stop() {
+                    mix?.hold()
                     listener?.let { decoder.removeListener(it) }; listener = null
                     recovery?.cancel(); recovery = null
                     activeStream = null
@@ -266,6 +281,7 @@ class NativeNarrationService : Service() {
     }
 
     private fun pauseFor(reason: String) {
+        mix?.hold()
         interruptions.pause(reason, queue?.state()?.wantPlay == true)
         queue?.pause()
     }
@@ -286,7 +302,7 @@ class NativeNarrationService : Service() {
         var resumeFocus = false
         if (focusChanged) { current.pause(); focus.session.release(owner); resumeFocus = interruptions.resume("focus") }
         val phoneDisabled = options.ignoreAudioFocus && options.pauseOnCall && !(next.ignoreAudioFocus && next.pauseOnCall)
-        options = next
+        options = next.copy(mix = mix?.configure(next.mix) ?: next.mix)
         current.updateReadingOptions(next.readByPage, next.skipChapterTitle,
             next.pageChapterId, next.pageRanges)
         audio?.updateBudget(next.cacheBytes)
@@ -297,6 +313,10 @@ class NativeNarrationService : Service() {
         if (phoneDisabled) resumeAfter("phone")
         if (focusChanged && (playing || resumeFocus) && !interruptions.blocked && focus.session.acquire(owner)) current.resume()
         publish(current.state())
+        persistOptions(options, done)
+    }
+
+    private fun persistOptions(next: NativeNarrationOptions, done: (String?) -> Unit) {
         val directory = plan?.directory ?: run { done("原生朗读计划不可用"); return }
         val epoch = persistenceEpoch
         storage.execute {
@@ -322,8 +342,8 @@ class NativeNarrationService : Service() {
                     if (active.state().ended) active.open(active.state().chapter) else active.resume()
                 }
             }
-            "pause" -> { interruptions.manualPause(); active.pause(); focus.session.release(owner) }
-            "stop" -> { command("pause"); stopSelf() }
+            "pause" -> { mix?.hold(); interruptions.manualPause(); active.pause(); focus.session.release(owner) }
+            "stop" -> { command("pause"); mix?.close(); mix = null; stopSelf() }
             "next", "prev", "chapter" -> {
                 interruptions.manualPause()
                 val index = chapter ?: (active.state().chapter + if (action == "next") 1 else -1)
@@ -349,6 +369,7 @@ class NativeNarrationService : Service() {
             "sleep" -> {
                 sleep.set(positionMs, chapter ?: -1)
                 if (sleep.consumeIfDue(active.state().chapter)) command("pause")
+                else syncMix()
             }
         }
     }
@@ -383,6 +404,7 @@ class NativeNarrationService : Service() {
             command("pause"); return
         }
         if (state.ended) sleep.completed()
+        syncMix()
         try {
             wake.update(state.wantPlay && options.wakeLock)
             foreground(state.error ?: queue?.currentChapter()?.title ?: "正在准备", state.wantPlay)
@@ -419,6 +441,15 @@ class NativeNarrationService : Service() {
         }
     }
 
+    private fun syncMix() {
+        val state = queue?.state()
+        mix?.updatePlayback(
+            state?.wantPlay == true && player?.isPlaying == true &&
+                !interruptions.blocked && focus.session.canPlay(owner),
+            sleep.remainingMs.takeIf { it > 0 },
+        )
+    }
+
     // Read on the platform thread. Never forward snapshot() to diagnostics:
     // its chapter text, plan path and owner belong only to the playback UI.
     internal fun playbackStatus(): Map<String, Boolean>? {
@@ -448,7 +479,9 @@ class NativeNarrationService : Service() {
             "offset" to queue?.currentTextOffset(),
             "positionMs" to state.positionMs, "durationMs" to state.durationMs, "wantPlay" to state.wantPlay,
             "playing" to state.playing, "loading" to state.loading, "ended" to state.ended, "error" to state.error,
-            "sleepRemainingMs" to sleep.remainingMs, "sleepChapter" to sleep.chapter)
+            "sleepRemainingMs" to sleep.remainingMs, "sleepChapter" to sleep.chapter) +
+            (mix?.snapshot() ?: mapOf("mixIndex" to null, "mixTrackId" to null, "mixError" to false,
+                "mixMusicPlaying" to false, "mixEffectPlaying" to false))
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) { command("stop"); super.onTaskRemoved(rootIntent) }
@@ -458,6 +491,7 @@ class NativeNarrationService : Service() {
         // queue, or on a startId that a later command may already supersede.
         ++startEpoch
         try {
+            mix?.close(); mix = null
             interruptions.manualPause()
             queue?.pause()
         } finally {
@@ -469,6 +503,7 @@ class NativeNarrationService : Service() {
     }
     override fun onDestroy() {
         ++startEpoch
+        mix?.close(); mix = null
         try { queue?.close() } finally {
             queue = null; player = null; audio = null; thought = null
             phone.close(); interruptions.clear()

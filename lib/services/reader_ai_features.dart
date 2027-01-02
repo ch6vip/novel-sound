@@ -545,6 +545,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
 
   /// 复用人物卡的服务商、预算、授权和账本。模型只返回编号对应的人名。
   Future<Map<int, StoryPart>> generateStoryboard({
+    bool automatic = false,
     required String bookId,
     required String chapterId,
     required StoryboardSource chapter,
@@ -552,6 +553,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     required bool Function() canSend,
     required ReaderAiRequestCancellation cancellation,
   }) async => (await generateStoryboardResult(
+    automatic: automatic,
     bookId: bookId,
     chapterId: chapterId,
     chapter: chapter,
@@ -561,6 +563,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
   )).parts;
 
   Future<StoryboardResult> generateStoryboardResult({
+    bool automatic = false,
     required String bookId,
     required String chapterId,
     required StoryboardSource chapter,
@@ -580,6 +583,41 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     final selectedRoute = route(ReaderAiFeature.characters);
     final destination =
         confirmedDestination ?? portraitDestination(ReaderAiFeature.characters);
+    final routeSnapshot = jsonEncode(selectedRoute.toJson());
+    void verify() {
+      cancellation.throwIfCancelled();
+      if (!canSend()) {
+        throw const AiNetworkException('STALE_POSITION', '朗读章节已变化，未继续发送分镜');
+      }
+      if (jsonEncode(route(ReaderAiFeature.characters).toJson()) !=
+          routeSnapshot) {
+        throw const AiNetworkException(
+          'PROVIDER_CHANGED',
+          '模型或窗口设置已变化，未继续发送分镜',
+        );
+      }
+      if (automatic) {
+        _verifyDestination(
+          destination,
+          portraitDestination(ReaderAiFeature.characters),
+        );
+        final settings = AiSettingsStore.instance;
+        if (!settings.resolve(bookId).enabled) {
+          throw const AiNetworkException('DISABLED', '本书 AI 已关闭，未继续生成分镜');
+        }
+        if (settings.device.deviceDisabled) {
+          throw const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求');
+        }
+        if (!settings.device.hasCloudConsent) {
+          throw AiNetworkException(
+            'NO_CONSENT',
+            settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
+          );
+        }
+      }
+    }
+
+    if (automatic) verify();
     final budget = selectedRoute.contextBudget;
     final instruction = compactStoryboardSystemPrompt(performanceFields);
     bool fits(StoryboardSource part) {
@@ -609,7 +647,8 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     }
     final windows = planStoryboardWindows(input, fits);
     if (windows.length == 1) {
-      return _generateStoryboardSingleResult(
+      final result = await _generateStoryboardSingleResult(
+        automatic: automatic,
         bookId: bookId,
         chapterId: chapterId,
         chapter: input,
@@ -618,10 +657,17 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
         allowStructuralRepair: allowStructuralRepair,
         confirmedDestination: destination,
         hints: hints,
-        canSend: canSend,
+        canSend: automatic
+            ? () {
+                verify();
+                return true;
+              }
+            : canSend,
         cancellation: cancellation,
         position: position,
       );
+      if (automatic) verify();
+      return result;
     }
     // Single-chapter consent does not silently authorize a batch of calls.
     if (confirmWindowedRequests == null ||
@@ -634,21 +680,6 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
         '长章需确认分段请求次数与费用，尚未发送',
       );
     }
-    final routeSnapshot = jsonEncode(selectedRoute.toJson());
-    void verify() {
-      cancellation.throwIfCancelled();
-      if (!canSend()) {
-        throw const AiNetworkException('STALE_POSITION', '朗读章节已变化，未继续发送分镜');
-      }
-      if (jsonEncode(route(ReaderAiFeature.characters).toJson()) !=
-          routeSnapshot) {
-        throw const AiNetworkException(
-          'PROVIDER_CHANGED',
-          '模型或窗口设置已变化，未继续发送分镜',
-        );
-      }
-    }
-
     verify();
     var opening = (await StoryboardCache(
       bookId,
@@ -660,6 +691,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     for (final window in windows) {
       verify();
       final result = await _generateStoryboardSingleResult(
+        automatic: automatic,
         bookId: bookId,
         chapterId: chapterId,
         chapter: window.source,
@@ -713,6 +745,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       '上一次分镜未通过结构校验。重新返回完整R/A分区及要求的S分区，检查编号、场景覆盖和证据格式，不要解释。';
 
   Future<StoryboardResult> _generateStoryboardSingleResult({
+    bool automatic = false,
     required String bookId,
     required String chapterId,
     required StoryboardSource chapter,
@@ -804,60 +837,67 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       admit('前序主线变化证据（不属于本章）', context.jumpEvidence);
     }
     final source = jsonEncode(data);
-    Future<StoryboardResult> send({required bool repair}) =>
-        _run<StoryboardResult>(
-          feature: ReaderAiFeature.characters,
-          countTask: !repair,
-          bookId: bookId,
-          chapterId: chapterId,
-          source: source,
-          kind: AiRunKind.readerCharacters,
-          confirmedOverBudget: false,
-          canSend: canSend,
-          cancellation: cancellation,
-          preflight: (profile, key, model) => _verifyDestination(destination, (
+    Future<StoryboardResult> send({required bool repair}) {
+      final messages = [
+        {'role': 'system', 'content': instruction},
+        if (repair) {'role': 'system', 'content': repairInstruction},
+        {'role': 'user', 'content': source},
+      ];
+      return _run<StoryboardResult>(
+        feature: ReaderAiFeature.characters,
+        countTask: !repair,
+        automatic: automatic,
+        estimatedTokens: automatic
+            ? estimateAiMessagesTokens(messages) + outputTokens + 512
+            : null,
+        bookId: bookId,
+        chapterId: chapterId,
+        source: source,
+        kind: AiRunKind.readerCharacters,
+        confirmedOverBudget: false,
+        canSend: canSend,
+        cancellation: cancellation,
+        preflight: (profile, key, model) => _verifyDestination(destination, (
+          providerId: profile.id,
+          baseUrl: profile.baseUrl,
+          modelId: model,
+        )),
+        operation: (profile, key, model, timeout, abort, report) async {
+          _verifyDestination(destination, (
             providerId: profile.id,
             baseUrl: profile.baseUrl,
             modelId: model,
-          )),
-          operation: (profile, key, model, timeout, abort, report) async {
-            _verifyDestination(destination, (
-              providerId: profile.id,
-              baseUrl: profile.baseUrl,
-              modelId: model,
-            ));
-            final response = await _chatClient.complete(
-              profile: profile,
-              apiKey: key,
-              model: model,
-              messages: [
-                {'role': 'system', 'content': instruction},
-                if (repair) {'role': 'system', 'content': repairInstruction},
-                {'role': 'user', 'content': source},
-              ],
-              outputMode: AiOutputMode.jsonObject,
-              jsonResponse: false,
-              maxTokens: outputTokens,
-              timeout: timeout,
-              abortTrigger: abort,
+          ));
+          final response = await _chatClient.complete(
+            profile: profile,
+            apiKey: key,
+            model: model,
+            messages: messages,
+            outputMode: AiOutputMode.jsonObject,
+            jsonResponse: false,
+            maxTokens: outputTokens,
+            timeout: timeout,
+            abortTrigger: abort,
+          );
+          report(response.usage);
+          try {
+            final result = chapter.decodeResult(
+              response.content,
+              performanceFields: performanceFields,
+              knownNames: {...hints.keys, ...hints.values},
             );
-            report(response.usage);
-            try {
-              final result = chapter.decodeResult(
-                response.content,
-                performanceFields: performanceFields,
-                knownNames: {...hints.keys, ...hints.values},
-              );
-              if (chapter.units.isNotEmpty && result.scenes.isEmpty) {
-                throw const FormatException('分镜未返回场景');
-              }
-              return result;
-            } on FormatException {
-              // Never echo the provider's raw output or exception back to it.
-              throw const _InvalidStoryboardReply();
+            if (chapter.units.isNotEmpty && result.scenes.isEmpty) {
+              throw const FormatException('分镜未返回场景');
             }
-          },
-        );
+            return result;
+          } on FormatException {
+            // Never echo the provider's raw output or exception back to it.
+            throw const _InvalidStoryboardReply();
+          }
+        },
+      );
+    }
+
     try {
       return await send(repair: false);
     } on _InvalidStoryboardReply {

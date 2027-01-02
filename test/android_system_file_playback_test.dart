@@ -27,6 +27,8 @@ import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/narration_delivery.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/narration_mode.dart';
+import 'package:fqapp/services/narration_mix.dart';
+import 'package:fqapp/services/music/music_models.dart' show MusicPlatform;
 import 'package:fqapp/services/playback_clock.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/system_tts_file_synthesizer.dart';
@@ -693,6 +695,144 @@ void main() {
       expect(players, isEmpty);
     },
   );
+
+  test(
+    'native mix options reach the plan, survive edits and hand back to the foreground',
+    () async {
+      final playback = await launch(paused: true);
+      await until(() => playback.spokenText.isNotEmpty && !playback.loading);
+      const mix = NarrationMix(
+        effect: Ambience.rain,
+        localEnabled: true,
+        localQueue: [
+          LocalNarrationTrack(id: 'one', title: '甲', path: '/owned/one.mp3'),
+          LocalNarrationTrack(id: 'two', title: '乙', path: '/owned/two.mp3'),
+        ],
+      );
+      await playback.setMix(mix);
+      await playback.prepareNativeBackground(autoplay: false);
+      final plan = nativeState!['plan'] as String;
+      final manifest =
+          jsonDecode(await File('$plan/manifest.json').readAsString()) as Map;
+      expect(manifest['playbackOptions']['mix'], mix.nativeSettings());
+      final start = nativeCalls.lastWhere(
+        (c) => c.method == 'nativeNarrationStart',
+      );
+      expect(start.arguments['options']['mix'], mix.nativeSettings());
+      expect(playback.supportsNativeMix, isFalse);
+      nativeState!.addAll({
+        'mixError': false,
+        'mixIndex': 1,
+        'mixTrackId': 'two',
+      });
+      await until(() => playback.supportsNativeMix);
+      expect(playback.mix.localIndex, 1);
+      expect((await NarrationMix.load('file-book')).localIndex, 1);
+      expect(playback.supportsMix, isFalse);
+      final edited = playback.mix.copyWith(
+        effect: Ambience.surf,
+        musicVolume: .4,
+      );
+      await playback.setMix(edited);
+      expect(nativeOptions!['mix'], edited.nativeSettings());
+      expect((await NarrationMix.load('file-book')).localIndex, 1);
+      nativeState!.addAll({
+        'mixError': true,
+        'mixIndex': 0,
+        'mixTrackId': 'different',
+      });
+      await until(() => playback.mixError != null);
+      expect(playback.mix.localIndex, 1);
+      expect(playback.wantPlay, isFalse);
+      await playback.leaveNativeBackground();
+      expect(playback.supportsNativeMix, isFalse);
+      expect(playback.supportsMix, isTrue);
+      expect(playback.mix.effect, Ambience.surf);
+      expect(playback.mixError, isNull);
+    },
+  );
+
+  test(
+    'online slot survives return to ordinary narration without service credentials',
+    () async {
+      final playback = await launch(paused: true);
+      await until(() => playback.spokenText.isNotEmpty && !playback.loading);
+      await playback.setMix(
+        const NarrationMix(
+          localEnabled: true,
+          localQueue: [
+            LocalNarrationTrack(id: 'one', title: '甲', path: '/owned/one.mp3'),
+            LocalNarrationTrack(
+              id: 'cloud',
+              title: '乙',
+              path: '',
+              platform: MusicPlatform.qq,
+            ),
+          ],
+        ),
+      );
+      await playback.prepareNativeBackground(autoplay: false);
+      nativeState!.addAll({
+        'mixIndex': 1,
+        'mixError': true,
+        'mixTrackId': null,
+      });
+      await until(() => playback.mixError != null);
+      expect(playback.mix.localIndex, 1);
+      await playback.leaveNativeBackground();
+      expect(playback.mix.localTrack!.id, 'cloud');
+      expect((await NarrationMix.load('file-book')).localIndex, 1);
+      expect(playback.wantPlay, isFalse);
+    },
+  );
+
+  for (final saved in ['same queue', 'changed path', 'damaged file']) {
+    test(
+      'cold native restore validates saved music cursor for $saved',
+      () async {
+        final first = await launch(paused: true);
+        await until(() => first.spokenText.isNotEmpty && !first.loading);
+        const mix = NarrationMix(
+          localEnabled: true,
+          localQueue: [
+            LocalNarrationTrack(id: 'a', title: '甲', path: '/owned/a.mp3'),
+            LocalNarrationTrack(id: 'b', title: '乙', path: '/owned/b.mp3'),
+          ],
+        );
+        await first.setMix(mix);
+        await first.prepareNativeBackground(autoplay: false);
+        final plan = nativeState!['plan'] as String;
+        await first.close();
+        await File('$plan/position.json').writeAsString(
+          jsonEncode({'chapter': 0, 'clip': 0, 'positionMs': 456}),
+        );
+        final settings = mix.copyWith(localIndex: 1).nativeSettings();
+        if (saved == 'changed path') {
+          (settings['localQueue'] as List).first['path'] = '/other/a.mp3';
+        }
+        await File('$plan/playback-options.json').writeAsString(
+          saved == 'damaged file' ? '{' : jsonEncode({'mix': settings}),
+        );
+        final restored = await launch(
+          paused: true,
+          restoreCheckpoint: {'nativePlan': plan},
+        );
+        await until(
+          () => restored.nativeBackground && restored.spokenText.isNotEmpty,
+        );
+        await restored.resume();
+        final start = nativeCalls.lastWhere(
+          (c) => c.method == 'nativeNarrationStart',
+        );
+        expect(
+          start.arguments['options']['mix'],
+          mix
+              .copyWith(localIndex: saved == 'same queue' ? 1 : 0)
+              .nativeSettings(),
+        );
+      },
+    );
+  }
 
   test(
     'an unavailable growing input before decoder creation waits for the complete WAV',

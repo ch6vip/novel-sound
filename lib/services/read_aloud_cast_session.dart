@@ -15,6 +15,12 @@ import 'reader_ai_features.dart';
 class ReadAloudCastSession {
   ReadAloudCastSession(this.bookId);
   final String bookId;
+  static final _grantRevisions = <String, Object>{};
+
+  /// Shared by all sessions for this book. Reconfirming the same destination
+  /// still retires the confirmation held by an earlier export or request.
+  Object get grantRevision => _grantRevisions.putIfAbsent(bookId, Object.new);
+
   String get _key =>
       'local_cast_consent_v1_${sha256.convert(utf8.encode(bookId))}';
   final _service = ReaderAiFeaturesStore.instance;
@@ -52,6 +58,9 @@ class ReadAloudCastSession {
   }
 
   Future<void> authorize(PortraitDestination? confirmed) async {
+    // Invalidate before awaiting storage so requests cannot continue while a
+    // revocation is being persisted. A failed write also retires old plans.
+    _grantRevisions[bookId] = Object();
     cancel();
     final prefs = await SharedPreferences.getInstance();
     if (confirmed != null) {
@@ -86,9 +95,11 @@ class ReadAloudCastSession {
     cancel();
     message = null;
     if (!roles.enabled || roles.bookId != bookId || !current()) return null;
+    final revision = grantRevision;
     final job = ReaderAiRequestCancellation();
     _pending = job;
-    bool active() => !job.isCancelled && current();
+    bool active() =>
+        !job.isCancelled && identical(grantRevision, revision) && current();
     try {
       final prefs = await SharedPreferences.getInstance();
       final grant = prefs.getString(_key);

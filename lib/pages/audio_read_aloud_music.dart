@@ -23,23 +23,27 @@ Future<void> showReadAloudMusic(
   BuildContext context,
   SystemTtsPlayback tts, {
   bool liquid = true,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  backgroundColor: Colors.transparent,
-  builder: (context) => Padding(
-    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-    child: ReadAloudGlassSurface(
-      eink: HomePalette.of(context).eink,
-      liquid: liquid,
-      child: FractionallySizedBox(
-        heightFactor: .88,
-        child: ReadAloudMusicPanel(tts: tts),
-      ),
-    ),
-  ),
-);
+}) => !tts.supportsMix && tts.supportsNativeMix
+    ? showTtsMixSheet(context, tts)
+    : showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (context) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: ReadAloudGlassSurface(
+            eink: HomePalette.of(context).eink,
+            liquid: liquid,
+            child: FractionallySizedBox(
+              heightFactor: .88,
+              child: ReadAloudMusicPanel(tts: tts),
+            ),
+          ),
+        ),
+      );
 
 /// Music is an auxiliary layer of the active reading session. Opening this
 /// panel and importing a file never start playback on their own.

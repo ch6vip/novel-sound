@@ -15,6 +15,7 @@ internal data class NativeNarrationOptions(
     val pageChapterId: String? = null,
     val pageRanges: List<IntRange> = emptyList(),
     val concurrency: Int = 2,
+    val mix: NativeNarrationMixSettings = NativeNarrationMixSettings(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("cacheBytes", cacheBytes)
@@ -30,6 +31,7 @@ internal data class NativeNarrationOptions(
             pageRanges.forEach { put(JSONObject().put("start", it.first).put("end", it.last + 1)) }
         })
         .put("concurrency", concurrency)
+        .put("mix", mix.toJson())
 
     companion object {
         private const val GIB = 1024L * 1024 * 1024
@@ -48,6 +50,7 @@ internal data class NativeNarrationOptions(
             pageChapterId = value?.optString("pageChapterId")?.takeIf { it.isNotEmpty() },
             pageRanges = parsePages(value?.optJSONArray("pageRanges")),
             concurrency = (value?.optInt("concurrency", 2) ?: 2).coerceIn(1, 16),
+            mix = NativeNarrationMixSettings.fromJson(value?.optJSONObject("mix")),
         )
         fun parsePages(value: org.json.JSONArray?, textLength: Int = Int.MAX_VALUE): List<IntRange> {
             if (value == null) return emptyList()

@@ -1721,6 +1721,7 @@ class StoryboardCache {
     Map<String, StorySpeakerProfile> speakerProfiles = const {},
     List<StoryAliasHint> aliasHints = const [],
     Map<String, StoryIdentityState>? identityStates,
+    void Function()? beforeInsert,
   }) async {
     // Revalidate callers before any persistent changes are made.
     source.decode(
@@ -1784,6 +1785,12 @@ class StoryboardCache {
           ],
       ],
     });
+    // A background request may finish after a manual edit. Do the final
+    // consent and existence checks without awaiting before the write.
+    if (beforeInsert != null) {
+      beforeInsert();
+      if (prefs.containsKey(_key)) return;
+    }
     if (!await prefs.setString(_key, data)) throw StateError('分镜保存失败');
   }
 
