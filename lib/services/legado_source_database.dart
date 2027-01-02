@@ -63,10 +63,12 @@ Future<T> _transaction<T>(
   final db = sqlite3.open(path);
   try {
     db.execute('PRAGMA busy_timeout = 5000');
-    db.execute('PRAGMA cache_size = -512');
     db.execute('PRAGMA foreign_keys = ON');
     db.execute('BEGIN IMMEDIATE');
     try {
+      // cache_size can read sqlite_schema. Acquire the writer lock first so
+      // this cannot race a competing connection's initial schema creation.
+      db.execute('PRAGMA cache_size = -512');
       final result = await work(db);
       db.execute('COMMIT');
       return result;
@@ -273,8 +275,13 @@ final _readers = <String, _RuleCache>{};
 
 class _RuleCache {
   _RuleCache(String path) : db = sqlite3.open(path, mode: OpenMode.readOnly) {
-    db.execute('PRAGMA cache_size=-512');
-    db.execute('PRAGMA busy_timeout=5000');
+    try {
+      db.execute('PRAGMA busy_timeout=5000');
+      db.execute('PRAGMA cache_size=-512');
+    } catch (_) {
+      db.close();
+      rethrow;
+    }
   }
   final Database db;
   final _entries = <int, (int, LegadoBookSource)>{};
