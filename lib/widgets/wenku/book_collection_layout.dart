@@ -475,6 +475,7 @@ class BookCollectionView extends StatelessWidget {
     this.grid = false,
     this.gridDensity = const BookGridDensity.auto(),
     this.onGridViewport,
+    this.warmShelfRows = false,
   }) : assert(itemCount >= leadingCount + trailingCount);
   final int itemCount, leadingCount, trailingCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -485,10 +486,30 @@ class BookCollectionView extends StatelessWidget {
   final ScrollController? controller;
   final bool grid;
   final BookGridDensity gridDensity;
+  final bool warmShelfRows;
   final ValueChanged<BookGridViewport>? onGridViewport;
 
   /// Share backdrop input only across the ordinary collection's row controls.
   final bool shareRowGlass;
+
+  // ScrollAwareImageProvider defers uncached images during fast flings.
+  // Use the actual tile builders so prefetch shares decoding and Wi-Fi rules.
+  double _warmExtent(BuildContext context, BoxConstraints constraints) {
+    if (!grid) return 240;
+    final viewport = BookGridViewport(
+      width: constraints.maxWidth - padding.horizontal,
+      height: constraints.maxHeight - padding.vertical,
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    final geometry = viewport.resolve(gridDensity);
+    final row = geometry.fixed
+        ? geometry.rowHeight
+        : viewport.metadataHeight +
+              viewport.width /
+                  BookCollectionLayout.gridColumnsFor(viewport.width) /
+                  BookGridViewport.coverAspectRatio;
+    return (2 * (row + BookGridViewport.gap)).clamp(0.0, 800.0);
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -499,11 +520,13 @@ class BookCollectionView extends StatelessWidget {
       // in fqapp, so the inactive-scope value applies.
       clipBehavior: Clip.hardEdge,
       scrollCacheExtent: ScrollCacheExtent.pixels(
-        BookCollectionLayout.cacheExtentFor(
-          constraints.maxWidth - padding.horizontal,
-          base: 250,
-          grid: grid,
-        ),
+        warmShelfRows
+            ? _warmExtent(context, constraints)
+            : BookCollectionLayout.cacheExtentFor(
+                constraints.maxWidth - padding.horizontal,
+                base: 250,
+                grid: grid,
+              ),
       ),
       slivers: [
         SliverPadding(

@@ -96,6 +96,7 @@ class ShelfCollectionView extends StatelessWidget {
           );
         }
         return BookCollectionView.builder(
+          warmShelfRows: true,
           key: storageKey,
           controller: controller,
           physics: physics,

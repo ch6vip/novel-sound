@@ -87,6 +87,8 @@ class ShelfStore {
   ValueListenable<int> get listenable => _revision;
 
   bool get isReady => _openBox != null;
+  Iterable<String> get storageKeys =>
+      _openBox?.keys.whereType<String>() ?? const <String>[];
 
   /// The box, but only while it is usable. A closed box (Hive.close() between
   /// test cases, a failed reopen) reads as "no local shelf" instead of throwing

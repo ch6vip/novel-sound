@@ -1126,6 +1126,7 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
                                   child: Stack(
                                     children: [
                                       ShelfCoverImage(
+                                        stableLoading: true,
                                         item: item,
                                         width: 154,
                                         height: 220,
@@ -1314,6 +1315,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
             child: TickerMode(
               enabled: _near,
               child: ShelfCoverImage(
+                stableLoading: true,
                 key: ValueKey(
                   'archive-cover-image-${widget.entry.identity}-${widget.index}',
                 ),

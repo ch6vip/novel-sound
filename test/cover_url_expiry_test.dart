@@ -53,6 +53,12 @@ void main() {
         parseCoverUrlExpiry('https://example.com/a.jpg?x-expires=0'),
         isNull,
       );
+      expect(
+        parseCoverUrlExpiry(
+          'https://example.com/a.jpg?x-expires=99999999999999999',
+        ),
+        isNull,
+      );
       expect(parseCoverUrlExpiry('/local/cover.png?x-expires=$secs'), isNull);
     });
 

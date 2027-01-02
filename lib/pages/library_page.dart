@@ -76,6 +76,7 @@ import '../services/reader_chapter_order.dart';
 import '../services/rss_reader_bridge.dart';
 import '../services/shelf_group_store.dart';
 import '../services/shelf_projection.dart';
+import '../services/shelf_series_covers.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
 import '../services/txt_text_pipeline.dart';
@@ -457,6 +458,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   bool _routeVisible = true;
   final Map<String, int> _latestChapterCounts = {};
   final _cachedPositions = <String, _ShelfChapterPosition>{};
+  final _seriesCovers = ShelfSeriesCovers();
   final _updateChecks = UpdateCheckGate();
   final _legadoUpdateChecks = UpdateCheckGate();
   final _legadoReport = _LegadoUpdateReport();
@@ -991,10 +993,12 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         widget.chapterCountLoader != null ||
         widget.updateBatchLoader != null ||
         widget.updateSnapshotLoader != null;
+    bool? online;
     if (books.isNotEmpty &&
         (widget.cacheStore == null || hasCustomNetworkLoader)) {
       final network = await (widget.connectivity ?? probeConnectivity)();
-      if (network?.online == true) {
+      online = network?.online == true;
+      if (online == true) {
         if (widget.chapterCountLoader != null) {
           // 自定义 loader（测试与插件）只有单本入口，保持逐本小批并发。
           changed |= await _probeUpdatesOneByOne(books);
@@ -1003,6 +1007,20 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
           changed |= await _probeUpdatesBatch(books);
         }
       }
+    }
+    if (widget.cacheStore == null && DramaFeaturePreferences.visible) {
+      await _seriesCovers.refresh(
+        _collectionRecordSnapshot,
+        canFetch: () async {
+          if (!_canStartUpdateProbe) return false;
+          online ??=
+              (await (widget.connectivity ?? probeConnectivity)())?.online ==
+              true;
+          return online == true &&
+              _canStartUpdateProbe &&
+              DramaFeaturePreferences.visible;
+        },
+      );
     }
     // One rebuild for the whole sweep instead of one per batch.
     if (!mounted) return;

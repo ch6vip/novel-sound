@@ -8,6 +8,9 @@ import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/services/series_detail_cache.dart';
+import 'package:fqapp/services/shelf_series_covers.dart';
 import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
@@ -1000,6 +1003,97 @@ void main() {
       ]);
       await expectLater(save(), throwsFormatException);
       expect(shelf.recordOf(_book)!.note, isEmpty);
+    });
+
+    test('短剧和漫剧只补缺失或临期封面，跳过手改、本地和插件，一批只通知一次', () async {
+      final shelf = ShelfStore.instance;
+      final video = _book.copyWith(id: '1', kind: 'video');
+      final comic = video.copyWith(
+        id: '2',
+        kind: 'manju',
+        cover: 'https://old.test/2?x-expires=1',
+      );
+      for (final item in [
+        video,
+        comic,
+        video.copyWith(id: '3', cover: '/tmp/file'),
+        video.copyWith(id: '4', cover: 'https://keep.test/4'),
+        video.copyWith(id: '5', source: 'third-party'),
+        video.copyWith(id: '6', episodeId: '6'),
+      ]) {
+        await shelf.add(item);
+      }
+      await shelf.updateRecord(
+        ShelfRecord(
+          item: video.copyWith(id: '7'),
+          addedAt: DateTime.now(),
+          editedFields: const {'cover'},
+        ),
+      );
+      final requests = <List<String>>[];
+      final covers = ShelfSeriesCovers(
+        cache: SeriesDetailCache(
+          batchFetcher: (ids) async {
+            requests.add(ids);
+            return {
+              for (final id in ids)
+                id: SeriesDetail(title: '剧', cover: 'https://new.test/$id'),
+            };
+          },
+        ),
+      );
+      final before = shelf.listenable.value;
+      await covers.refresh(shelf.records(), canFetch: () async => false);
+      expect(requests, isEmpty);
+      await covers.refresh(shelf.records(), canFetch: () async => true);
+      expect(requests.single, unorderedEquals(['1', '2']));
+      expect(shelf.recordOf(video)!.item.cover, 'https://new.test/1');
+      expect(shelf.recordOf(comic)!.item.cover, 'https://new.test/2');
+      expect(shelf.listenable.value, before + 1);
+      await covers.refresh(
+        shelf.records(),
+        canFetch: () async => fail('无候选时无需检查网络'),
+      );
+    });
+
+    test('每轮只查一批，跳过失效的新地址和请求中手改的封面', () async {
+      final shelf = ShelfStore.instance;
+      final a = _book.copyWith(id: '11', kind: 'video');
+      final b = a.copyWith(id: '12');
+      await shelf.add(a);
+      await shelf.add(b);
+      final records = [shelf.recordOf(a)!, shelf.recordOf(b)!];
+      final calls = <String>[];
+      final covers = ShelfSeriesCovers(
+        cache: SeriesDetailCache(
+          batchSize: 1,
+          batchFetcher: (ids) async {
+            calls.add(ids.single);
+            if (ids.single == '12') {
+              await shelf.updateRecord(
+                records.last.copyWith(
+                  item: b.copyWith(cover: 'mine'),
+                  editedFields: const {'cover'},
+                ),
+              );
+            }
+            return {
+              ids.single: SeriesDetail(
+                title: '剧',
+                cover: ids.single == '11'
+                    ? 'https://old.test/11?x-expires=1'
+                    : 'https://new.test/12',
+              ),
+            };
+          },
+        ),
+      );
+      await covers.refresh(records, canFetch: () async => true);
+      expect(calls, ['11']);
+      await covers.refresh(records, canFetch: () async => true);
+      expect(calls, ['11', '12']);
+      expect(shelf.recordOf(a)!.item.cover, isEmpty);
+      expect(shelf.recordOf(b)!.item.cover, 'mine');
     });
 
     test('一次批量补全旧书的作品状态，重开书架保留编辑和排序，未知值不覆盖', () async {

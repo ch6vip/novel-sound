@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -12,6 +13,7 @@ import '../../services/legado_local_script.dart';
 import '../book_cover_template.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shelf_store.dart';
+import '../../services/shelf_cover_archive.dart';
 import '../../services/theme_package.dart';
 import '../home/home_archive.dart' show einkCoverFilter, homeSerifStyle;
 import '../reader/heif_illustration_provider.dart';
@@ -403,6 +405,7 @@ class ShelfCoverImage extends StatelessWidget {
     this.alignment = Alignment.center,
     this.editingCover = false,
     this.cacheOnly = false,
+    this.stableLoading = false,
     this.radius = 0,
     this.decodeWidth,
     @visibleForTesting this.useHeifBridge,
@@ -420,6 +423,10 @@ class ShelfCoverImage extends StatelessWidget {
 
   /// Never fetch or refresh remote artwork, including edited and scripted covers.
   final bool cacheOnly;
+
+  /// Shelf rows share the precache provider and defer the text cover until a
+  /// lookup is noticeably slow. Empty sources and errors still paint it now.
+  final bool stableLoading;
   final double radius;
   final int? decodeWidth;
   @visibleForTesting
@@ -474,6 +481,15 @@ class ShelfCoverImage extends StatelessWidget {
       final decoded = edited
           ? null
           : _decodedCover(settings, item, value, decode, cacheOnly: cacheOnly);
+      final archive = ShelfCoverArchive.instance;
+      final persist =
+          stableLoading &&
+          decoded == null &&
+          isRemoteCover(value) &&
+          !edited &&
+          ShelfStore.instance.containsItem(item) &&
+          ShelfStore.instance.editedCoverOf(item) == null;
+      final saved = persist ? archive.lookup(ShelfStore.keyOf(item)) : null;
       if (value.isEmpty) {
         return placeholder;
       } else if (decoded != null) {
@@ -489,9 +505,11 @@ class ShelfCoverImage extends StatelessWidget {
       } else if (isRemoteCover(value) &&
           (cacheOnly || (options.wifiOnly && settings.offlineOnly))) {
         art = _OfflineCover(
-          key: ValueKey(value),
+          key: ValueKey((ShelfIdentity.contentKeyOf(item), value, saved?.path)),
           url: value,
-          lookup: settings.lookupCached ?? _cachedCoverPath,
+          lookup: (url) async =>
+              saved?.path ??
+              await (settings.lookupCached ?? _cachedCoverPath)(url),
           onMissing: onMissing,
           bridge: useHeifBridge ?? shouldUseHeifBridge(value),
           decode: decode,
@@ -500,14 +518,15 @@ class ShelfCoverImage extends StatelessWidget {
           placeholder: placeholder,
         );
       } else if (isRemoteCover(value)) {
-        if (useHeifBridge ?? shouldUseHeifBridge(value)) {
-          art = Image(
+        final bridge = useHeifBridge ?? shouldUseHeifBridge(value);
+        if (stableLoading || bridge) {
+          Widget remote(Widget? previous) => Image(
             image: shelfCoverImageProvider(
               value,
               width,
               ratio,
               decodeWidth: decode,
-              useHeifBridge: true,
+              useHeifBridge: bridge,
               bookCover: usesBookCover(item),
               heifLoader: heifLoader,
               heifDecoder: heifDecoder,
@@ -516,10 +535,52 @@ class ShelfCoverImage extends StatelessWidget {
             gaplessPlayback: true,
             excludeFromSemantics: true,
             frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
-              if (wasSynchronouslyLoaded || frame != null) return child;
-              return placeholder;
+              // gaplessPlayback retains the old RawImage while frame is null.
+              if (wasSynchronouslyLoaded ||
+                  frame != null ||
+                  (child is RawImage && child.image != null)) {
+                if (persist && frame != null) {
+                  unawaited(archive.remember(item, value));
+                }
+                return child;
+              }
+              if (previous != null) return previous;
+              return stableLoading
+                  ? _DelayedCover(child: placeholder)
+                  : placeholder;
             },
-            errorBuilder: (_, _, _) => onMissing(),
+            errorBuilder: (_, _, _) => previous ?? onMissing(),
+          );
+          Widget local(Widget Function() missing) => Image(
+            image: Platform.isWindows || bridge
+                ? HeifIllustrationProvider(
+                    saved!.uri.toString(),
+                    maxWidth: decode,
+                    maxHeight: shelfCoverHeifMaxHeight(decode),
+                    loader: (_) => saved.readAsBytes(),
+                  )
+                : ResizeImage(FileImage(saved!), width: decode),
+            fit: fit,
+            alignment: alignment,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) {
+              archive.invalidate(saved);
+              return missing();
+            },
+          );
+          // Keep the provider selected at mount while the archive fills in.
+          art = _CoverFrame(
+            key: ValueKey((
+              ShelfIdentity.contentKeyOf(item),
+              (item.seriesId ?? item.id).trim().isEmpty ? value : null,
+              edited,
+            )),
+            url: value,
+            useLocal: saved != null && archive.matches(saved, value),
+            builder: (useLocal) =>
+                useLocal && saved != null && archive.matches(saved, value)
+                ? local(() => remote(null))
+                : remote(saved == null ? null : local(onMissing)),
           );
         } else {
           art = CachedNetworkImage(
@@ -566,7 +627,7 @@ class ShelfCoverImage extends StatelessWidget {
       return art;
     }
 
-    final art = source(preferred.source, () {
+    Widget artwork() => source(preferred.source, () {
       if (options.preferTemplate ||
           original.isEmpty ||
           original == preferred.source) {
@@ -574,7 +635,12 @@ class ShelfCoverImage extends StatelessWidget {
       }
       return source(original, () => placeholder, edited: false);
     }, edited: preferred.edited);
-    Widget result = art;
+    Widget result = stableLoading && isRemoteCover(preferred.source)
+        ? ListenableBuilder(
+            listenable: ShelfCoverArchive.instance,
+            builder: (_, _) => artwork(),
+          )
+        : artwork();
     if (einkModeNotifier.value) {
       result = ColorFiltered(colorFilter: einkCoverFilter, child: result);
     }
@@ -601,6 +667,64 @@ class ShelfCoverImage extends StatelessWidget {
 
 Future<String?> _cachedCoverPath(String url) async =>
     (await PosterCache.instance.getFileFromCache(url))?.file.path;
+
+class _CoverFrame extends StatefulWidget {
+  const _CoverFrame({
+    required super.key,
+    required this.url,
+    required this.useLocal,
+    required this.builder,
+  });
+  final String url;
+  final bool useLocal;
+  final Widget Function(bool) builder;
+  @override
+  State<_CoverFrame> createState() => _CoverFrameState();
+}
+
+class _CoverFrameState extends State<_CoverFrame> {
+  late bool useLocal = widget.useLocal;
+  @override
+  void didUpdateWidget(_CoverFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) useLocal = widget.useLocal;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RepaintBoundary(child: widget.builder(useLocal));
+}
+
+class _DelayedCover extends StatefulWidget {
+  const _DelayedCover({required this.child});
+  final Widget child;
+
+  @override
+  State<_DelayedCover> createState() => _DelayedCoverState();
+}
+
+class _DelayedCoverState extends State<_DelayedCover> {
+  late final Timer _timer;
+  bool _visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(milliseconds: 150), () {
+      setState(() => _visible = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _visible ? widget.child : const SizedBox.shrink();
+}
 
 /// CacheManager.getFileFromCache never refreshes a stale file over the network.
 /// Cache the lookup per URL, including while rebuilding a scrolling shelf.

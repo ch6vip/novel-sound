@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -13,6 +15,8 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/poster_cache.dart';
+import 'package:fqapp/services/shelf_cover_archive.dart';
+import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_archive.dart' show einkCoverFilter;
 import 'package:fqapp/widgets/home/home_media_card.dart' show StoryCover;
@@ -121,6 +125,102 @@ void main() {
       () => shelfCoverImageProvider('/tmp/cover.svg', 100, 1),
       throwsArgumentError,
     );
+  });
+
+  testWidgets('普通海报缓存为空时，已有书架副本直接走本地解码', (tester) async {
+    const url = 'https://example.org/persisted.jpg';
+    final item = _item(cover: url);
+    final archive = ShelfCoverArchive.instance;
+    final key = ShelfStore.keyOf(item);
+    await tester.runAsync(() async {
+      Hive.init(temp.path);
+      await ShelfStore.instance.init();
+      await ShelfStore.instance.add(item);
+      final file = await File(
+        '${temp.path}/first.png',
+      ).writeAsBytes(base64Decode(_onePixelPng));
+      await archive.open(Directory('${temp.path}/archive'), [key]);
+      await archive.save(key, url, () async => file.path, () => true);
+      await file.delete();
+    });
+    try {
+      await tester.pumpWidget(
+        _host(
+          ShelfCoverImage(
+            item: item,
+            width: 100,
+            height: 140,
+            stableLoading: true,
+          ),
+        ),
+      );
+      final provider =
+          tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+      expect(
+        (provider.imageProvider as FileImage).file.path,
+        archive.lookup(key)!.path,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => Hive.close());
+    }
+  });
+
+  testWidgets('书架快图不闪文字，同作品换地址保留旧图，换作品立即清空', (tester) async {
+    const first = 'https://example.org/first.jpg';
+    const next = 'https://example.org/next.jpg';
+    final cache = PaintingBinding.instance.imageCache;
+    Future<Completer<ImageInfo>> pending(String url) async {
+      final provider = shelfCoverImageProvider(
+        url,
+        100,
+        1,
+        decodeWidth: 100,
+        useHeifBridge: false,
+      );
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final result = Completer<ImageInfo>();
+      cache.putIfAbsent(key, () => OneFrameImageStreamCompleter(result.future));
+      addTearDown(() => cache.evict(key));
+      return result;
+    }
+
+    Widget tile(String url, {String id = '1'}) => _host(
+      ShelfCoverImage(
+        item: _item(cover: url).copyWith(id: id),
+        width: 100,
+        height: 140,
+        decodeWidth: 100,
+        stableLoading: true,
+        useHeifBridge: false,
+        fallback: const Text('占位'),
+      ),
+    );
+    final image = (await tester.runAsync(
+      () => createTestImage(width: 6, height: 8),
+    ))!;
+    final one = await pending(first);
+    final two = await pending(next);
+    await tester.pumpWidget(tile(first));
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(find.text('占位'), findsNothing);
+    one.complete(ImageInfo(image: image));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
+    await tester.pumpWidget(tile(next));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
+    await tester.pumpWidget(tile(next, id: '2'));
+    expect(find.byType(RawImage), findsNothing);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('占位'), findsOneWidget);
+    two.complete(ImageInfo(image: image.clone()));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('占位'), findsNothing);
+    await tester.pumpWidget(tile(''));
+    expect(find.text('占位'), findsOneWidget);
   });
 
   testWidgets('空封面回落默认 fallback', (tester) async {

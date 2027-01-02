@@ -67,6 +67,7 @@ class _ShelfCover extends StatelessWidget {
                 ColoredBox(
                   color: palette.soft,
                   child: ShelfCoverImage(
+                    stableLoading: true,
                     item: item,
                     radius: design == null ? 0 : radius,
                     fallback: fallback,

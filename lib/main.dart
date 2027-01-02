@@ -113,6 +113,7 @@ import 'services/player_style_config.dart';
 import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
+import 'services/shelf_cover_archive.dart';
 import 'services/shelf_group_store.dart';
 import 'services/shelf_store.dart';
 import 'services/shelf_view_store.dart';
@@ -457,6 +458,7 @@ Future<void> _loadLocalData() async {
   }
   // 海报缓存的字节预算清扫：超额时删最旧的图。失败不影响任何页面。
   unawaited(PosterCache.instance.enforceBudget());
+  unawaited(ShelfCoverArchive.instance.start());
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   FairMemoryService.instance.init();

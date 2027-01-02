@@ -137,6 +137,7 @@ class ShelfFolderPreview extends StatelessWidget {
                             color: palette.ink.withValues(alpha: .85 - .16 * i),
                           )
                         : ShelfCoverImage(
+                            stableLoading: true,
                             item: books![i],
                             width: width,
                             height: height,

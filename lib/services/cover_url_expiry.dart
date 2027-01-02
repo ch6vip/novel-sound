@@ -29,6 +29,8 @@ DateTime? parseCoverUrlExpiry(String url) {
   final parsed = int.tryParse(raw);
   if (parsed == null || parsed <= 0) return null;
   final ms = parsed > 100000000000 ? parsed : parsed * 1000;
+  // DateTime supports at most 100 million days from the Unix epoch.
+  if (ms > 8640000000000000) return null;
   return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
 }
 

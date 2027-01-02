@@ -48,6 +48,18 @@ void main() {
     }
   });
 
+  testWidgets('宫格按视口预热相邻行，大书架仍按需构建', (tester) async {
+    final indices = <int>[];
+    await tester.pumpWidget(
+      _host(
+        _view(mode: BookCollectionMode.grid, itemCount: 5000, indices: indices),
+      ),
+    );
+    final view = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    expect(view.scrollCacheExtent!.value, inInclusiveRange(300, 800));
+    expect(indices.toSet().length, lessThan(100));
+  });
+
   testWidgets('只有立体书架模式渲染车架', (tester) async {
     for (final mode in BookCollectionMode.values) {
       await tester.pumpWidget(

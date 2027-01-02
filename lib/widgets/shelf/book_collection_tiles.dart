@@ -165,6 +165,7 @@ class ShelfNovelRow extends StatelessWidget {
                       label: item.title,
                       image: true,
                       child: ShelfCoverImage(
+                        stableLoading: true,
                         item: item,
                         width: 56,
                         height: 76,
@@ -297,6 +298,7 @@ class ShelfBookGridTile extends StatelessWidget {
               label: item.title,
               image: true,
               child: ShelfCoverImage(
+                stableLoading: true,
                 item: item,
                 width: width,
                 height: height,
