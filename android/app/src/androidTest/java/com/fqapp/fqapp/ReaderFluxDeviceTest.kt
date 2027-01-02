@@ -1,5 +1,6 @@
 package com.fqapp.fqapp
 
+import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
 import android.util.Log
@@ -54,6 +55,7 @@ class ReaderFluxDeviceTest {
         val events = LinkedBlockingQueue<Map<*, *>>()
         val codec = StandardMethodCodec.INSTANCE
         var handler: BinaryMessenger.BinaryMessageHandler? = null
+        var observeFrame: () -> Boolean = { false }
         val messenger = object : BinaryMessenger {
             override fun setMessageHandler(name: String, value: BinaryMessenger.BinaryMessageHandler?) {
                 handler = value
@@ -62,7 +64,8 @@ class ReaderFluxDeviceTest {
             override fun send(name: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) {
                 val buffer = checkNotNull(message)
                 buffer.flip()
-                events.add(codec.decodeMethodCall(buffer).arguments as Map<*, *>)
+                val data = codec.decodeMethodCall(buffer).arguments as Map<*, *>
+                events.add(data + ("animating" to observeFrame()))
             }
         }
         val doc = mapOf("docKey" to "test:one", "nextDocKey" to "test:two", "contentRevision" to 1, "section" to 0)
@@ -75,6 +78,7 @@ class ReaderFluxDeviceTest {
                     mapOf("path" to "two.xhtml", "chapterId" to "two")),
                 "fluxPath" to file.path,
                 "options" to mapOf("fontSize" to 18, "width" to 320, "height" to 480,
+                    "animation" to "slide", "animationDurationMs" to 300,
                     "backgroundArgb" to -1, "textArgb" to -16777216),
             ))
         }
@@ -95,7 +99,16 @@ class ReaderFluxDeviceTest {
                 main { "pages=${reader.cachedPages} bytes=${reader.cachedBytes} hits=${reader.cacheHits}" })
             return result
         }
+        val host = instrumentation.startActivitySync(
+            Intent(context, FluxTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
         try {
+            main {
+                host.setContentView(reader.getView())
+                observeFrame = { reader.getView().turn != null }
+            }
+            instrumentation.waitForIdleSync()
+            check(main { reader.getView().isAttachedToWindow })
             val first = command("prepare")
             check(first["pageIndex"] == 0 && (first["pageCount"] as Int) > 1)
             main {
@@ -111,25 +124,37 @@ class ReaderFluxDeviceTest {
             }
             check(events.isEmpty())
             val next = command("next")
+            check(next["animating"] == true)
             check(main { reader.cacheHits } == 1)
             check(next["pageIndex"] == 1 && next["offset"] == first["endOffset"])
-            check(command("previous")["offset"] == 0)
+            val reverse = command("previous")
+            check(reverse["offset"] == 0 && reverse["animating"] == true)
             val target = ((next["offset"] as Int) + (next["endOffset"] as Int)) / 2
             val restored = command("prepare", target)
             check(restored["pageIndex"] == 1)
             check(target in (restored["offset"] as Int) until (restored["endOffset"] as Int))
             val last = command("prepare", -1)
+            val warmDeadline = SystemClock.elapsedRealtime() + 5000
+            while (main { reader.warmingPages } && SystemClock.elapsedRealtime() < warmDeadline) {
+                SystemClock.sleep(32)
+            }
+            val hits = main { reader.cacheHits }
+            check(events.isEmpty())
             check(command("next", expected = "boundary")["direction"] == 1)
             check(main { reader.cachedBytes > 0 })
-            check(command("prepare", end = true)["docKey"] == "test:two")
+            val crossed = command("prepare", end = true)
+            check(crossed["docKey"] == "test:two" && crossed["animating"] == true)
+            check(main { reader.cacheHits } == hits + 1)
             check(command("previous", end = true, expected = "boundary")["direction"] == -1)
             check(command("prepare", -1)["offset"] == last["offset"])
+            check(main { reader.cacheHits } == hits + 2)
             command("prepare", expected = "error", invalid = true)
             check(main { reader.cachedBytes } == 0L)
         } finally {
             main {
                 reader.dispose()
-                check(reader.cachedPages == 0)
+                host.finish()
+                check(reader.cachedPages == 0 && reader.getView().turn == null)
             }
             folder.deleteRecursively()
         }

@@ -29,6 +29,58 @@ import okio.Path.Companion.toPath
 import java.io.File
 import kotlin.math.abs
 
+// prepareTarget protects a chapter from SDK eviction even after its pages
+// arrive. Return that protection on every exit, including cancellation.
+internal suspend inline fun withFluxPreview(
+    reserve: Boolean, prepare: () -> Unit, release: () -> Unit, draw: () -> Unit,
+) {
+    try {
+        if (reserve) prepare()
+        draw()
+    } finally {
+        if (reserve) release()
+    }
+}
+
+// Main dispatcher only. A hidden or detached view may never draw its final
+// frame. Bound both normal playback and the wait for a queued turn.
+internal class FluxTurnGate(private val scope: CoroutineScope, private val remove: () -> Unit) {
+    private var pending: CompletableDeferred<Unit>? = null
+    private var watchdog: Job? = null
+
+    fun begin(durationMs: Long): () -> Unit {
+        check(pending == null)
+        val done = CompletableDeferred<Unit>()
+        pending = done
+        val complete = { if (pending === done) finish() }
+        watchdog = scope.launch {
+            delay(durationMs + 500)
+            complete()
+        }
+        return complete
+    }
+
+    fun finish() {
+        val done = pending ?: return
+        pending = null
+        watchdog?.cancel()
+        watchdog = null
+        remove()
+        done.complete(Unit)
+    }
+
+    suspend fun awaitIdle() {
+        pending?.await()
+    }
+
+    suspend fun advance(expedite: () -> Unit) {
+        val done = pending ?: return
+        expedite()
+        withTimeoutOrNull(250L) { done.await() }
+        if (pending === done) finish()
+    }
+}
+
 /** One scoped book per platform view. Serialize SDK access on the UI dispatcher.
  * Only the rendered bitmap escapes the SDK's page lifetime. */
 internal class ReaderFluxView(
@@ -39,7 +91,6 @@ internal class ReaderFluxView(
     private val app = context.applicationContext
     private val frames = FluxFrames<ReaderPage, Bitmap>(FluxFrames.budget(Runtime.getRuntime().maxMemory()))
     private var warming: Job? = null
-    private var constrained = false
     private var direction = 1
     private val sections = (args["sections"] as List<*>).associate {
         val item = it as Map<*, *>
@@ -57,14 +108,14 @@ internal class ReaderFluxView(
     }
 
     private fun trim(lowMemory: Boolean = true) {
-        if (lowMemory) constrained = true
         warming?.cancel()
-        frame.turn = null
-        frames.retain(emptyList())
+        turns.finish()
+        frames.trim(lowMemory)
     }
 
     private val channel = MethodChannel(messenger, "fqapp/reader_epub/$id")
     private val scope = MainScope()
+    private val turns = FluxTurnGate(scope) { frame.turn = null }
     private val density = context.resources.displayMetrics.density
     private val paths = (args["sections"] as List<*>).map { (it as Map<*, *>)["path"] }
     private val queue = Channel<Request>(16)
@@ -152,7 +203,10 @@ internal class ReaderFluxView(
                 androidEpubFlux(context).withImages(images).withBook(path) { session ->
                     for (request in queue) {
                         try {
-                            warming?.cancel()
+                            // Finish releasing any SDK chapter reservation before
+                            // changing the cursor or acquiring another reservation.
+                            warming?.cancelAndJoin()
+                            warming = null
                             val sessionScope = this
                             withTimeout(15000) { session.execute(request.data, sessionScope) }
                             request.result?.success(null)
@@ -191,7 +245,7 @@ internal class ReaderFluxView(
         if (name == "apply") {
             val next = data["options"] as Map<*, *>
             if (next != options) {
-                frame.turn = null
+                turns.finish()
                 frames.invalidate()
                 prepared = false
                 options = next
@@ -237,12 +291,13 @@ internal class ReaderFluxView(
                 data["contentRevision"] != doc["contentRevision"]) return
             when (name) {
                 "next", "previous" -> {
+                    turns.advance { frame.turn?.expedite() }
                     val forward = name == "next"
                     val target = checkNotNull(currentPageIndex) + if (forward) 1 else -1
                     if (target !in 0 until source.count) {
                         val step = if (forward) 1 else -1
-                        val targetPage = neighbor(step)
-                        if (targetPage != null && pageAt(targetPage) == null) prepareTarget(targetPage)
+                        // Flutter may reject a boundary or choose a different
+                        // engine. Never pin a chapter while awaiting its decision.
                         event("boundary", "direction" to step)
                         return
                     }
@@ -263,7 +318,7 @@ internal class ReaderFluxView(
             }
         }
         paint(turn)
-        if (!constrained) warmNeighbors(sessionScope)
+        if (!frames.constrained) warmNeighbors(sessionScope)
     }
 
     private fun EpubSession.showPage(index: Int) {
@@ -280,16 +335,14 @@ internal class ReaderFluxView(
         return PageTarget(chapter, if (step > 0) 0 else null)
     }
 
-    private fun cost(page: ReaderPage) = FluxFrames.cost(
+    private fun rasterSize(page: ReaderPage) = frames.rasterSize(
         (page.viewportWidth * density).toInt(), (page.viewportHeight * density).toInt(),
     )
 
-    private fun raster(page: ReaderPage): Bitmap {
-        val width = (page.viewportWidth * density).toInt()
-        val height = (page.viewportHeight * density).toInt()
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private fun raster(page: ReaderPage, size: FluxFrames.RasterSize): Bitmap {
+        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bitmap)
-        canvas.scale(density, density)
+        canvas.scale(size.width.toFloat() / page.viewportWidth, size.height.toFloat() / page.viewportHeight)
         val palette = ReaderPaintPalette(Color(options.number("backgroundArgb")), Color(options.number("textArgb")))
         val paint = prepareReaderPagePaint(page, palette)
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(canvas),
@@ -302,20 +355,19 @@ internal class ReaderFluxView(
     private fun EpubSession.paint(turn: Int) {
         val page = checkNotNull(currentPage)
         val index = checkNotNull(currentPageIndex)
-        frame.turn = null
+        turns.finish()
         val before = frames.visible
-        val bitmap = frames.display(page, cost(page)) { raster(page) }
+        val size = rasterSize(page)
+        val bitmap = frames.display(page, size.bytes) { raster(page, size) }
         image.setImageBitmap(bitmap)
         val style = options["animation"] as? String ?: "none"
         val duration = options.number("animationDurationMs").toLong().coerceIn(0, 2000)
         if (turn != 0) direction = turn
-        if (turn != 0 && !constrained && before != null && before !== bitmap &&
+        if (turn != 0 && !frames.constrained && before != null && before !== bitmap &&
             style != "none" && duration > 0 && frame.isAttachedToWindow) {
             val overlay = ReaderEpubTurnView(image.context, before, turn, style, options.number("backgroundArgb"))
             frame.turn = overlay
-            overlay.showTarget(bitmap, duration) {
-                if (frame.turn === overlay) frame.turn = null
-            }
+            overlay.showTarget(bitmap, duration, turns.begin(duration))
         }
         offset = source.start(index)
         prepared = true
@@ -330,19 +382,29 @@ internal class ReaderFluxView(
         warming = sessionScope.launch {
             try {
                 delay(32)
-                while (frame.turn != null) delay(32)
+                turns.awaitIdle()
                 val targets = listOfNotNull(neighbor(direction), neighbor(-direction))
                 // With room for one neighbor, prefer the direction of travel.
-                val slots = (frames.budget / cost(checkNotNull(currentPage)) - 1).coerceIn(0L, 2L).toInt()
+                val slots = (frames.budget / rasterSize(checkNotNull(currentPage)).bytes - 1).coerceIn(0L, 2L).toInt()
                 frames.retain(targets.take(slots).mapNotNull { pageAt(it) })
                 for (target in targets.take(slots)) {
-                    if (target.chapterIndex != currentChapterIndex && pageAt(target) == null) {
-                        prepareTarget(target)
+                    val origin = PageTarget(currentChapterIndex, checkNotNull(currentPageIndex))
+                    val reserve = target.chapterIndex != origin.chapterIndex && pageAt(target) == null
+                    withFluxPreview(
+                        reserve = reserve,
+                        prepare = { prepareTarget(target) },
+                        release = {
+                            if (this@warmNeighbors.isActive && currentChapterIndex == origin.chapterIndex &&
+                                currentPageIndex == origin.pageIndex) prepareTarget(origin)
+                        },
+                    ) {
+                        var retries = 0
+                        while (pageAt(target) == null && !failed(target) && retries++ < 12) delay(48)
+                        pageAt(target)?.let { page ->
+                            val size = rasterSize(page)
+                            frames.warm(page, size.bytes) { raster(page, size) }
+                        }
                     }
-                    var retries = 0
-                    while (pageAt(target) == null && !failed(target) && retries++ < 12) delay(48)
-                    val page = pageAt(target) ?: continue
-                    frames.warm(page, cost(page)) { raster(page) }
                     delay(32)
                 }
             } catch (cancelled: CancellationException) {
@@ -368,11 +430,12 @@ internal class ReaderFluxView(
     internal val cachedPages get() = frames.size
     internal val cacheHits get() = frames.hits
     internal val cachedBytes get() = frames.bytes
+    internal val warmingPages get() = warming?.isActive == true
     override fun dispose() {
         channel.setMethodCallHandler(null)
         app.unregisterComponentCallbacks(pressure)
         scope.cancel()
-        frame.turn = null
+        turns.finish()
         frames.clear()
         closeQueue()
         image.setImageDrawable(null)

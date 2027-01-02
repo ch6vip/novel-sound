@@ -24,10 +24,15 @@ The rc.6 sources in the SDK are the reference for these integration points.
   without moving the SDK cursor. The raster cache uses weak SDK page identity
   and is invalidated when options change. The SDK session owns preparation jobs.
 * The visible frame and up to two neighbors share the smaller of 48 MiB and
-  one sixth of the process heap limit. SDK image budgets are separate.
+  one sixth of the process heap limit. If a full-resolution page exceeds
+  half that allowance, only the bitmap resolution is reduced so a replacement
+  fits alongside the displayed page. CSS layout and offsets are unchanged.
+  SDK image budgets are separate.
   The limit measures retained ARGB pixels, excluding SDK layouts, temporary
   allocations, GPU textures and images awaiting garbage collection.
-  Under pressure the view drops neighbors and disables speculative drawing.
+  Under pressure the view drops neighbors and disables speculative drawing
+  and back-page retention for the rest of the session. Speculative SDK
+  chapter reservations are returned even on cancellation and timeout.
   Failed visible rendering uses the existing WebView and saved-text fallback.
 
 ### Reproducing the allocation benchmark

@@ -1,6 +1,7 @@
 package com.fqapp.fqapp
 
 import java.lang.ref.WeakReference
+import kotlin.math.sqrt
 
 /** UI-thread only. SDK pages may disappear on reflow or budget eviction.
  * Never keep their chapter resources alive just to key a raster. */
@@ -14,6 +15,8 @@ internal class FluxFrames<P : Any, B : Any>(val budget: Long) {
     val visible get() = current?.bitmap
     val bytes get() = (current?.bytes ?: 0L) + neighbors.sumOf { it.bytes }
     val size get() = neighbors.size + if (current == null) 0 else 1
+    var constrained = false
+        private set
     var hits = 0
         private set
 
@@ -35,7 +38,7 @@ internal class FluxFrames<P : Any, B : Any>(val budget: Long) {
             Frame(page, render(), cost)
         }
         current = frame
-        if (old?.key?.get() != null) neighbors.add(old)
+        if (!constrained && old?.key?.get() != null) neighbors.add(old)
         return frame.bitmap
     }
 
@@ -46,9 +49,14 @@ internal class FluxFrames<P : Any, B : Any>(val budget: Long) {
     }
 
     fun warm(page: P, cost: Long, render: () -> B) {
-        if (size >= 3 || cost !in 1..(budget - bytes) ||
+        if (constrained || size >= 3 || cost !in 1..(budget - bytes) ||
             current?.key?.get() === page || neighbors.any { it.key.get() === page }) return
         neighbors.add(Frame(page, render(), cost))
+    }
+
+    fun trim(lowMemory: Boolean) {
+        if (lowMemory) constrained = true
+        neighbors.clear()
     }
 
     fun invalidate() {
@@ -59,6 +67,18 @@ internal class FluxFrames<P : Any, B : Any>(val budget: Long) {
     fun clear() {
         invalidate()
         current = null
+    }
+
+    data class RasterSize(val width: Int, val height: Int) {
+        val bytes = cost(width, height)
+    }
+
+    // Reserve a second frame even with animations off: the outgoing bitmap
+    // remains attached until the new page has been painted successfully.
+    fun rasterSize(width: Int, height: Int): RasterSize {
+        val requested = cost(width, height)
+        val scale = sqrt((budget / 2).toDouble() / requested).coerceAtMost(1.0)
+        return RasterSize((width * scale).toInt(), (height * scale).toInt())
     }
 
     companion object {

@@ -71,6 +71,39 @@ class FluxFramesTest {
         }
     }
 
+    @Test fun pressureDoesNotRefillNeighborsOnLaterTurns() {
+        val frames = FluxFrames<Any, Int>(30)
+        val pages = List(6) { Any() }
+        frames.display(pages[0], 10) { 0 }
+        frames.warm(pages[1], 10) { 1 }
+        frames.trim(lowMemory = false)
+        assertEquals(1, frames.size)
+        frames.warm(pages[1], 10) { 1 }
+        assertEquals(2, frames.size)
+        frames.trim(lowMemory = true)
+        for (index in 1..4) {
+            frames.display(pages[index], 10) { index }
+            frames.warm(pages[index + 1], 10) { error("unexpected warmup") }
+            assertEquals(index, frames.visible)
+            assertEquals(10L, frames.bytes)
+        }
+    }
+
+    @Test fun twoLargePagesFitEvenWhenOneNativeResolutionPageExceedsHalfTheBudget() {
+        val cache = FluxFrames<Any, Int>(FluxFrames.budget(96L * 1024 * 1024))
+        assertTrue(FluxFrames.cost(1440, 2560) > cache.budget / 2)
+        val size = cache.rasterSize(1440, 2560)
+        assertTrue(size.bytes * 2 <= cache.budget)
+        assertEquals(1440.0 / 2560, size.width.toDouble() / size.height, 0.001)
+        val pages = List(3) { Any() }
+        for (i in pages.indices) {
+            cache.display(pages[i], size.bytes) { i }
+            assertEquals(i, cache.visible)
+            assertTrue(cache.bytes <= cache.budget)
+        }
+        assertEquals(FluxFrames.RasterSize(1080, 1920), cache.rasterSize(1080, 1920))
+    }
+
     @Test fun rejectsInvalidViewportBeforeAllocation() {
         assertThrows(IllegalArgumentException::class.java) { FluxFrames.cost(-1, -1) }
         assertThrows(IllegalArgumentException::class.java) { FluxFrames.cost(Int.MAX_VALUE, Int.MAX_VALUE) }
