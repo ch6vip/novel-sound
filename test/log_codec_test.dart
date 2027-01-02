@@ -6,6 +6,28 @@ import 'package:fqapp/services/logging/rust_log_source.dart';
 
 void main() {
   test(
+    'combined diagnostics identify the loaded build without exposing custom strings',
+    () {
+      String export(String? version, {bool imported = false}) =>
+          CombinedLogExportSnapshot(
+            appEntries: const [],
+            rustEntries: const [],
+            time: DateTime.utc(2027),
+            runtimeVersion: version,
+            imported: imported,
+            routeMode: 'local_only',
+          ).text;
+      final report = export('fqapi_core 0.1.0 · 012345abcdef');
+      expect(report, contains('内置核心 · fqapi_core 0.1.0 · 012345abcdef'));
+      expect(report, contains('导出时线路设置：仅本地'));
+      expect(export(null), contains('本次运行核心：未获取'));
+      final unsafe = export('fqapi_core 0.1.0\nprivate', imported: true);
+      expect(unsafe, contains('导入核心 · 版本未知'));
+      expect(unsafe, isNot(contains('private')));
+    },
+  );
+
+  test(
     'text parsing removes file terminators but preserves multiline stacks',
     () {
       final entries = LogCodec.parseText(

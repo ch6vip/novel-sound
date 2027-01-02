@@ -82,6 +82,7 @@ import 'services/quality_memory.dart';
 import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
+import 'services/device_pool_diagnostics.dart';
 import 'services/boss_key_preferences.dart';
 import 'services/boss_key_service.dart';
 import 'services/playback_hotkey_service.dart';
@@ -1703,7 +1704,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       if (mounted) {
         _backCoordinator?.resetExit();
         setState(() {
-          _backendError = '$e';
+          _backendError = devicePoolHint(e) ?? '$e';
         });
       }
     }

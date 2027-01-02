@@ -402,6 +402,44 @@ void main() {
     },
   );
 
+  test('VPS 接管时只记录设备池恢复提示，不记录原始错误', () async {
+    final prefs = VpsFallbackPreferences.instance;
+    prefs.resetForTest(secretStorage: InMemorySecureKeyStorage());
+    addTearDown(prefs.resetForTest);
+    await prefs.save(
+      const VpsFallbackConfig(
+        mode: BackendRouteMode.auto,
+        serverUrl: 'https://vps.example.com',
+      ),
+      customSecret: 'vps-secret',
+    );
+    final local = _FakeRustTransport(
+      initResult:
+          'encrypted pool file authentication failed /private/config/device_pool.json',
+    );
+    final failover = FailoverBackendTransport(
+      localTransport: local,
+      vpsTransport: VpsBackendTransport(
+        preferences: prefs,
+        client: MockClient(
+          (request) async => http.Response(
+            request.url.path == '/healthz' ? '{}' : '{"devices":2}',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+      ),
+      preferences: prefs,
+    );
+    final backend = createBackend(transport: failover);
+    await backend.start();
+    expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
+    expect(failover.state.value.lastFailureReason, contains('设备池文件校验失败'));
+    expect(failover.state.value.lastFailureReason, isNot(contains('/private')));
+    expect(backend.logLines.join('\n'), isNot(contains('/private')));
+    await backend.stop();
+  });
+
   test(
     'auto startup reserves budget for VPS failover probe before deadline',
     () async {

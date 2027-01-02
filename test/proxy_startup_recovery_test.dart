@@ -17,6 +17,27 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
+  testWidgets('Linux 设备池校验失败时保留离线入口并隐藏原始路径', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: RootShell(
+            backendStarter: () async => throw StateError(
+              'encrypted pool file authentication failed /private/device_pool.json',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('设备池文件校验失败'), findsOneWidget);
+    expect(find.textContaining('/private'), findsNothing);
+    expect(find.text('离线阅读'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
   for (final platform in [TargetPlatform.windows, TargetPlatform.linux]) {
     testWidgets(
       '$platform cold start with corrupt proxy can explicitly reset routing and retry',

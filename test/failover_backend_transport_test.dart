@@ -576,6 +576,102 @@ void main() {
   });
 
   group('Non-failure classification & offline guard', () {
+    test('legacy manga HTTP refusals are not replayed on VPS', () async {
+      var remote = 0;
+      var error = '';
+      final local = _FakeLocalTransport(
+        (_, _, _, _, _) async =>
+            _jsonResponse({'success': false, 'error': error}, statusCode: 500),
+      );
+      final failover = buildFailover(
+        local: local,
+        vpsHandler: (_) async {
+          remote++;
+          return http.Response('{}', 200);
+        },
+      );
+      final api = ApiClient(transport: failover);
+      for (final (text, code) in [
+        ('HTTP 429', 429),
+        ('HTTP 401', 401),
+        ('HTTP 403', 403),
+        ('device failed: HTTP 401', 401),
+        ('device request failed after 3 retries: device failed: HTTP 403', 403),
+      ]) {
+        error = text;
+        await expectLater(
+          api.comicImages('7', bookId: '1'),
+          throwsA(
+            isA<ApiException>().having((e) => e.upstreamCode, 'code', code),
+          ),
+        );
+        expect(failover.state.value.consecutiveLocalFailures, 0);
+      }
+      expect(remote, 0);
+      final target = Uri.parse('${local.baseUrl}/api/v1/manga/7');
+      for (final text in [
+        'device_register: HTTP 403',
+        'HTTP 429 extra',
+        'HTTP 503',
+      ]) {
+        error = text;
+        await failover.send('GET', target);
+      }
+      expect(remote, 1);
+      expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
+    });
+
+    test('漫画章节被上游拒绝时不切换线路重发，真实服务故障仍可切换', () async {
+      var remote = 0;
+      var payload = <String, Object>{
+        'success': false,
+        'error': 'manga chapter: upstream rejected request (code=110)',
+      };
+      final local = _FakeLocalTransport(
+        (_, uri, _, _, _) async => uri.path == '/health'
+            ? _jsonResponse({'ok': true})
+            : _jsonResponse(payload, statusCode: 500),
+      );
+      final failover = buildFailover(
+        local: local,
+        vpsHandler: (_) async {
+          remote++;
+          return http.Response('ok', 200);
+        },
+      );
+      final target = Uri.parse('http://127.0.0.1:18921/api/v1/manga/123');
+      for (var i = 0; i < 4; i++) {
+        expect((await failover.send('GET', target)).statusCode, 500);
+      }
+      expect(failover.state.value.consecutiveLocalFailures, 0);
+      expect(remote, 0);
+      for (final code in [401, 403, 429]) {
+        payload = {
+          'code': 500,
+          'data': {'code': code},
+        };
+        expect((await failover.send('GET', target)).statusCode, 500);
+      }
+      expect(failover.state.value.consecutiveLocalFailures, 0);
+      expect(remote, 0);
+      payload = {'error': 'gateway'};
+      for (var i = 0; i < 3; i++) {
+        await failover.send('GET', target);
+      }
+      expect(remote, 1);
+      expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
+      now = now.add(const Duration(seconds: 61));
+      payload = {
+        'data': {
+          'BaseResp': {'StatusCode': '110'},
+        },
+      };
+      expect((await failover.send('GET', target)).statusCode, 500);
+      expect(remote, 1);
+      expect(failover.state.value.activeRoute, ActiveBackendRoute.local);
+      expect(failover.state.value.halfOpenProbing, isFalse);
+    });
+
     test(
       'caller cancellation and HTTP 4xx never increment failure counter',
       () async {
@@ -919,6 +1015,162 @@ void main() {
         },
       );
     }
+
+    test(
+      'a comic at the failure threshold keeps its full local budget',
+      () async {
+        final timeouts = <Duration?>[];
+        final local = _FakeLocalTransport((_, _, _, timeout, _) async {
+          timeouts.add(timeout);
+          return _jsonResponse(
+            {},
+            statusCode: timeouts.length == 3 ? 200 : 503,
+          );
+        });
+        final failover = buildFailover(
+          local: local,
+          vpsHandler: (_) async => fail('unexpected remote chapter'),
+        );
+        const budget = Duration(minutes: 4);
+        final target = Uri.parse('${local.baseUrl}/api/v1/manga/7?book_id=1');
+        for (var i = 0; i < 3; i++) {
+          await failover.send('GET', target, timeout: budget);
+        }
+        expect(timeouts, [budget, budget, budget]);
+        expect(failover.state.value.consecutiveLocalFailures, 0);
+      },
+    );
+
+    test(
+      'a half-open comic trial keeps its remaining budget and holds the probe slot',
+      () async {
+        final entered = Completer<Duration?>();
+        final finish = Completer<void>();
+        final local = _FakeLocalTransport((_, url, _, timeout, _) async {
+          if (url.path != '/health') {
+            entered.complete(timeout);
+            await finish.future;
+          }
+          return _jsonResponse({});
+        });
+        final remote = <String>[];
+        final failover = buildFailover(
+          local: local,
+          vpsHandler: (req) async {
+            remote.add(req.url.path);
+            return http.Response('{}', 200);
+          },
+        );
+        failover.markLocalUnavailable('startup');
+        now = now.add(const Duration(seconds: 61));
+        const budget = Duration(minutes: 4);
+        final trial = failover.send(
+          'GET',
+          Uri.parse('${local.baseUrl}/api/v1/manga/7'),
+          timeout: budget,
+        );
+        final remaining = await entered.future;
+        expect(remaining, greaterThan(const Duration(minutes: 3)));
+        expect(remaining, lessThanOrEqualTo(budget));
+        await failover.send(
+          'GET',
+          Uri.parse('${local.baseUrl}/api/v1/manga/8'),
+          timeout: budget,
+        );
+        expect(remote, ['/api/v1/manga/8']);
+        expect(local.calls, hasLength(2));
+        finish.complete();
+        await trial;
+        expect(failover.state.value.activeRoute, ActiveBackendRoute.local);
+        expect(failover.state.value.halfOpenProbing, isFalse);
+      },
+    );
+
+    for (final halfOpen in [false, true]) {
+      test(
+        'exhausted comic budget cannot start a VPS retry (half-open $halfOpen)',
+        () async {
+          var remote = 0;
+          final local = _FakeLocalTransport((_, url, _, _, _) async {
+            if (url.path == '/health') return _jsonResponse({});
+            if (url.path.contains('/manga/')) {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+            }
+            return _jsonResponse({}, statusCode: 503);
+          });
+          final failover = buildFailover(
+            local: local,
+            vpsHandler: (_) async {
+              remote++;
+              return http.Response('{}', 200);
+            },
+          );
+          if (halfOpen) {
+            failover.markLocalUnavailable('startup');
+            now = now.add(const Duration(seconds: 61));
+          } else {
+            for (var i = 0; i < 2; i++) {
+              await failover.send(
+                'GET',
+                Uri.parse('${local.baseUrl}/api/v1/books/7/detail'),
+              );
+            }
+          }
+          await expectLater(
+            failover.send(
+              'GET',
+              Uri.parse('${local.baseUrl}/api/v1/manga/7'),
+              timeout: const Duration(milliseconds: 10),
+            ),
+            throwsA(
+              isA<BackendRequestAborted>().having(
+                (e) => e.timedOut,
+                'timedOut',
+                isTrue,
+              ),
+            ),
+          );
+          expect(remote, 0);
+          expect(failover.state.value.halfOpenProbing, isFalse);
+        },
+      );
+    }
+
+    test(
+      'changing to local-only during a comic trial prevents stale VPS replay',
+      () async {
+        final entered = Completer<void>();
+        final finish = Completer<void>();
+        final local = _FakeLocalTransport((_, url, _, _, _) async {
+          if (url.path == '/health') return _jsonResponse({});
+          entered.complete();
+          await finish.future;
+          return _jsonResponse({}, statusCode: 503);
+        });
+        final failover = buildFailover(
+          local: local,
+          vpsHandler: (_) async => fail('unexpected remote chapter'),
+        );
+        failover.markLocalUnavailable('startup');
+        now = now.add(const Duration(seconds: 61));
+        final trial = failover.send(
+          'GET',
+          Uri.parse('${local.baseUrl}/api/v1/manga/7'),
+          timeout: const Duration(minutes: 4),
+        );
+        await entered.future;
+        await VpsFallbackPreferences.instance.save(
+          const VpsFallbackConfig(
+            mode: BackendRouteMode.localOnly,
+            serverUrl: vpsUrl,
+          ),
+          customSecret: vpsSecret,
+        );
+        finish.complete();
+        await expectLater(trial, throwsA(isA<BackendRequestAborted>()));
+        expect(failover.state.value.activeRoute, ActiveBackendRoute.local);
+      },
+    );
 
     test(
       'non-tripping local request keeps full timeout; tripping request splits it',
