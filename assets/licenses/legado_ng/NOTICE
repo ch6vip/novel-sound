@@ -1,0 +1,90 @@
+Legado NG
+https://github.com/joestar817/legado_NG/tree/18f1160bb27a97de246f58b9737a54ac39a57f9e
+Revision 18f1160bb27a97de246f58b9737a54ac39a57f9e
+Copyright remains with the respective authors.
+
+This application uses the 17 original book_character_silhouette_*.webp
+files from app/src/main/res/drawable-nodpi without modifying their bytes.
+The upstream repository contains the GNU General Public License, version 3.
+Its license text is included in this application. No separate license file
+was found alongside these silhouettes.
+
+The read-aloud scene renderers and shaders adapt the following GPLv3 source
+files to the Flutter canvas, local image cache and application lifecycle.
+
+  plugins/theme-cats/.../ReadAloudCatsRenderer.kt
+  plugins/theme-rain-night/.../ReadAloudRainNightRenderer.kt
+  plugins/theme-sakura/.../ReadAloudSakuraRenderer.kt
+
+The 2027-01-02 adaptations also use the dialogue text layout, character
+album and storyboard context rules from these Legado NG source files:
+
+  ReadAloudDialogueText.kt
+  BookCharacterPortraitGeneration.kt
+  CharacterPortraitAlbum.kt
+  BasicStoryboardSource.kt
+  StoryboardEnglishQuotes.kt
+  StoryboardUnquotedVoiceEvidence.kt
+  StoryboardSpeakerEvidence.kt
+  CompactStoryboardProtocol.kt
+  BasicStoryboardProtocolTest.kt
+  BasicStoryboardProtocol.kt
+  AiTtsStoryboardHelper.kt
+  UnifiedStoryboardProtocol.kt
+  ReadAloudPlayerPages.kt
+  ReadAloudPlayerScreen.kt
+  ReadAloudMotionSheet.kt
+  ReadAloudMotionEnvironment.kt
+  ReadAloudSoftLightBackground.kt
+  NgColorPickerContent.kt
+  NgColorPickerState.kt
+  NgColorEyedropper.kt
+  NgSavedColors.kt
+  AiImageGenerationApi.kt
+  AiImageGenerationModels.kt
+  AiCharacterCardPortrait.kt
+  CharacterPortraitChapter.kt
+  AiImageOutputSizes.kt
+  CompactStoryboardAttribution.kt
+  ReadAloudStoryboardRouting.kt
+  TtsCapabilityRegistry.kt
+  StoryboardTtsContext.kt
+  AiModelCatalog.kt
+  AiModelSettings.kt
+  BookTtsCastingCoordinator.kt
+  TtsStreamingAudio.kt
+  TtsWebSocketEngineClient.kt
+  JsExtensions.kt
+  JsEncodeUtils.kt
+  TtsScriptEngineClient.kt
+  TtsEngineStore.kt
+  multitts_forwarder.js (test fixture)
+  fish_audio.js (test fixture)
+  mossland_tts.js (test fixture)
+  mimo_v25_tts.js (test fixture)
+  stepaudio_25_tts.js (test fixture)
+  next_edge_proxy.js (test fixture)
+  microsoft_translator.js (test fixture)
+  ReadAloudOperationSheets.kt
+  ReadAloudPlayerControls.kt
+  NgVisualSurface.kt
+  NgMulticolorLightFieldDrawable.kt
+  BookCharacterTtsScreen.kt
+  BookStoryboardCacheScreen.kt
+  values/ng_ui_tokens.xml
+  values-night/ng_ui_tokens.xml
+
+The optional third-party scenes remain the property of their authors.
+These scene images and puppet data are not included in this distribution.
+Use only materials that you have the right to use.
+
+  Sakura
+  https://steamcommunity.com/sharedfiles/filedetails/?id=3056182945
+  4K Curious Cats (PHONE)
+  https://steamcommunity.com/sharedfiles/filedetails/?id=3455074362
+  Convenience Store in the Rain
+  https://steamcommunity.com/sharedfiles/filedetails/?id=3503882817
+
+The project describes their origins and usage in its README and in
+plugins/theme-cats/src/main/assets/listening_motion/cartoon/README.md
+at the revision above.

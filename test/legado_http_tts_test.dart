@@ -21,6 +21,23 @@ void main() {
   ]);
 
   group('LegadoHttpTtsRule', () {
+    test('NG request budgets survive import, voice edits and export', () {
+      LegadoHttpTtsRule parse(Object value) => LegadoHttpTtsRule.fromJson({
+        'name': 'rate',
+        'url': 'https://tts.example.com',
+        'concurrent_rate': value,
+      });
+      final rule = parse('2/1000').copyWith(name: 'updated');
+      expect(LegadoHttpTtsRule.fromJson(rule.toJson()).requestBudget, (
+        count: 2,
+        milliseconds: 1000,
+      ));
+      expect(parse(150).requestBudget, (count: 1, milliseconds: 150));
+      expect(parse('0').requestBudget, isNull);
+      for (final raw in ['0/1000', '1/-1', '1/2/3', 'oops']) {
+        expect(() => parse(raw), throwsFormatException);
+      }
+    });
     test('按 Legado 默认语速 5 + 5 和音源 speed 基准换算 speakSpeed', () {
       LegadoHttpTtsRule makeRule([int? speed]) => LegadoHttpTtsRule.fromJson({
         'name': '语速测试',
@@ -328,6 +345,49 @@ void main() {
             ),
           ),
         );
+      },
+    );
+
+    test(
+      'playback and preview share rule windows and cancel before sending',
+      () async {
+        final received = <String>[];
+        server.listen((request) async {
+          received.add(request.uri.queryParameters['t']!);
+          request.response.headers.set('content-type', 'audio/mpeg');
+          request.response.add(fakeMp3);
+          await request.response.close();
+        });
+        final rule = LegadoHttpTtsRule(
+          id: 'budget-${server.port}',
+          name: 'local',
+          urlRule: 'http://127.0.0.1:${server.port}/tts?t={{speakTextEncoded}}',
+          allowLocalTarget: true,
+          concurrentRate: '2/350',
+        );
+        Future<LegadoHttpTtsAudio> speak(
+          String text, [
+          BackendRequest? request,
+        ]) => LegadoHttpTtsSynthesizer().synthesize(
+          rule: rule,
+          text: text,
+          rate: 1,
+          cancellation: request,
+        );
+        final watch = Stopwatch()..start();
+        final one = speak('one');
+        final two = speak('two');
+        final request = BackendRequest();
+        final cancelled = expectLater(
+          speak('skip', request),
+          throwsA(isA<BackendRequestAborted>()),
+        );
+        final three = speak('three');
+        request.cancel();
+        await cancelled;
+        await Future.wait([one, two, three]);
+        expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(349));
+        expect(received, unorderedEquals(['one', 'two', 'three']));
       },
     );
 

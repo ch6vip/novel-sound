@@ -33,6 +33,13 @@ class VolumeKeyService {
     _onVolumeKey = callback;
   }
 
+  /// Avoid disabling a reader that already took over the hardware keys.
+  bool releaseHandler(void Function(int) callback) {
+    if (_onVolumeKey != callback) return false;
+    _onVolumeKey = null;
+    return true;
+  }
+
   /// 通知原生是否拦截音量键。
   Future<void> setEnabled(
     bool enabled, {

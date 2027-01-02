@@ -9,6 +9,10 @@ import 'package:fqapp/services/poster_cache.dart';
 import 'package:fqapp/widgets/audio/audio_cover_card.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/audio/audio_floating_player.dart';
+import 'package:fqapp/widgets/audio/audio_floating_glyphs.dart';
+import 'package:fqapp/pages/read_aloud_player_panel.dart';
+import 'package:fqapp/pages/read_aloud_surface.dart';
+import 'package:fqapp/widgets/wenku/wenku_glass.dart' show LiquidGlass;
 
 import 'support/app_ui_host.dart';
 
@@ -36,6 +40,9 @@ Future<void> _pump(
   bool playing = false,
   bool visible = true,
   bool monochrome = false,
+  bool readAloud = false,
+  bool loading = false,
+  bool outputStarted = true,
 }) async {
   tester.view.physicalSize = _surface;
   tester.view.devicePixelRatio = 1;
@@ -59,10 +66,12 @@ Future<void> _pump(
                 progress: position,
                 readProgress: () => 0,
                 playing: playing,
-                loading: false,
+                loading: loading,
                 canToggle: true,
                 visible: visible,
                 monochrome: monochrome,
+                readAloud: readAloud,
+                outputStarted: outputStarted,
                 bottomInset: bottomInset,
                 onOpen: () {},
                 onToggle: onToggle ?? () {},
@@ -119,6 +128,260 @@ Future<void> _pumpExpressive(
 }
 
 void main() {
+  const handle = ValueKey('audio-floating-edge-handle');
+
+  testWidgets('NG intent waits for actual output before docking or rotating', (
+    tester,
+  ) async {
+    const cover = 'https://example.invalid/ng-waiting.png';
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      cover: cover,
+      outputStarted: false,
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byKey(handle), findsNothing);
+    expect(_positioned(tester).left, 24);
+    final turns = tester
+        .widget<RotationTransition>(find.byType(RotationTransition))
+        .turns;
+    final initial = turns.value;
+    await tester.pump(const Duration(seconds: 1));
+    expect(turns.value, initial);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      cover: cover,
+    );
+    await tester.pump(const Duration(milliseconds: 419));
+    expect(_positioned(tester).left, 24);
+    expect(turns.value, greaterThan(initial));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(_positioned(tester).left, -147);
+    await tester.pump(const Duration(milliseconds: 720));
+    expect(find.byKey(handle), findsOneWidget);
+  });
+
+  testWidgets('NG preparation waits before bars and status and never docks', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      loading: true,
+    );
+    expect(find.byType(ReadAloudLoadingBars), findsNothing);
+    expect(_positioned(tester).width, 143);
+    await tester.pump(const Duration(milliseconds: 121));
+    expect(find.byType(ReadAloudLoadingBars), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_positioned(tester).width, 251);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byKey(handle), findsNothing);
+    expect(_positioned(tester).left, 24);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('NG playback docks once and the edge handle expands controls', (
+    tester,
+  ) async {
+    final closes = [0];
+    await _pump(tester, closes: closes, readAloud: true, playing: true);
+    await tester.pump(const Duration(milliseconds: 419));
+    expect(_positioned(tester).left, 24);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(_positioned(tester).left, -147);
+    expect(_positioned(tester).duration, const Duration(milliseconds: 720));
+    expect(find.byKey(handle), findsNothing);
+    await tester.pump(const Duration(milliseconds: 720));
+    expect(find.byKey(handle), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('audio-floating-toggle')).hitTestable(),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(handle));
+    await tester.pump(const Duration(milliseconds: 221));
+    expect(_positioned(tester).left, 20);
+    expect(_positioned(tester).duration, const Duration(milliseconds: 220));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byKey(handle), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('audio-floating-close')));
+    expect(closes.single, 1);
+  });
+
+  testWidgets('NG hidden preparation cancels timers until it becomes visible', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      loading: true,
+      visible: false,
+    );
+    await tester.pump(const Duration(seconds: 2));
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      loading: false,
+    );
+    await tester.pump(const Duration(milliseconds: 419));
+    expect(_positioned(tester).left, 24);
+    await tester.pump(const Duration(milliseconds: 721));
+    expect(find.byKey(handle), findsOneWidget);
+  });
+
+  testWidgets('NG dragging only folds at an edge and preserves its height', (
+    tester,
+  ) async {
+    await _pump(tester, closes: [0], readAloud: true);
+    await tester.drag(_pan, const Offset(70, -200));
+    await tester.pumpAndSettle();
+    expect(_positioned(tester).left, greaterThan(24));
+    final top = _positioned(tester).top;
+    expect(find.byKey(handle), findsNothing);
+    await tester.drag(_pan, const Offset(1000, 0));
+    await tester.pump(const Duration(milliseconds: 721));
+    expect(_positioned(tester).left, 404);
+    expect(_positioned(tester).top, top);
+    expect(find.byKey(handle), findsOneWidget);
+    await tester.tap(find.byKey(handle));
+    await tester.pumpAndSettle();
+    expect(_positioned(tester).left, 237);
+  });
+
+  testWidgets('NG cover turns once in sixteen seconds and stops while paused', (
+    tester,
+  ) async {
+    const cover = 'https://example.invalid/ng-book.png';
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      cover: cover,
+    );
+    // A deliberate drag leaves the capsule expanded until the next session.
+    await tester.drag(_pan, const Offset(30, 0));
+    await tester.pump();
+    final rotation = tester
+        .widget<RotationTransition>(find.byType(RotationTransition))
+        .turns;
+    final before = rotation.value;
+    await tester.pump(const Duration(seconds: 4));
+    expect((rotation.value - before) % 1, closeTo(.25, .001));
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: false,
+      cover: cover,
+    );
+    await tester.pumpAndSettle();
+    final paused = rotation.value;
+    await tester.pump(const Duration(seconds: 4));
+    expect(rotation.value, paused);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('NG reduced motion uses static bars and immediate docking', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      loading: true,
+      reduceMotion: true,
+    );
+    await tester.pump(const Duration(milliseconds: 501));
+    final bars = tester.widget<CustomPaint>(
+      find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is ReadAloudLoadingBarsPainter,
+      ),
+    );
+    expect((bars.painter! as ReadAloudLoadingBarsPainter).phase, isNull);
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      playing: true,
+      reduceMotion: true,
+    );
+    await tester.pump(const Duration(milliseconds: 421));
+    expect(_positioned(tester).duration, Duration.zero);
+    expect(find.byKey(handle), findsOneWidget);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('NG mini player stays inside a narrow large-text viewport', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _pump(
+      tester,
+      closes: [0],
+      readAloud: true,
+      loading: true,
+      reduceMotion: true,
+    );
+    tester.view.physicalSize = const Size(240, 540);
+    await tester.pump(const Duration(milliseconds: 501));
+    expect(_positioned(tester).width, 224);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final accessibility in ['high contrast', 'e-ink', 'reduced motion']) {
+    testWidgets('NG $accessibility surfaces keep optics disabled', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                highContrast: accessibility == 'high contrast',
+                disableAnimations: accessibility == 'reduced motion',
+              ),
+              child: ReadAloudSurfaceStyle(
+                eink: accessibility == 'e-ink',
+                liquid: true,
+                child: Column(
+                  children: [
+                    const ReadAloudSurface(child: Text('drawer')),
+                    ReadAloudPlayerPanel(
+                      eink: accessibility == 'e-ink',
+                      liquid: true,
+                      child: const Text('transport'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(LiquidGlass), findsNothing);
+      expect(find.text('drawer'), findsOneWidget);
+      expect(find.text('transport'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('rotating book cover fits entirely inside the disc', (
     tester,
   ) async {

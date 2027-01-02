@@ -75,6 +75,7 @@ class AiBudgetService {
   final AiSettingsStore _settings;
   Future<void> _writeQueue = Future<void>.value();
   Future<void>? _recoveryFuture;
+  bool _projectionWriteUncertain = false;
 
   static String dayKey([DateTime? now]) {
     final date = (now ?? DateTime.now()).toLocal();
@@ -121,7 +122,9 @@ class AiBudgetService {
 
   /// Atomically checks and reserves one HTTP request slot. The request count is
   /// committed before the network call, so concurrent chapters cannot both
-  /// consume the last slot. Token/cost are settled with [settle] afterwards.
+  /// consume the last slot. Automatic callers can opt in to token planning
+  /// reservations with [estimatedTokens]. Manual admission stays unchanged.
+  /// Actual usage and cost are settled with [settle] afterwards.
   Future<AiBudgetDecision> reserve({
     required String bookId,
     required bool automatic,
@@ -131,7 +134,12 @@ class AiBudgetService {
     bool requireConsent = true,
     String? requestId,
     String? runId,
+    int? estimatedTokens,
   }) async {
+    if (estimatedTokens != null && estimatedTokens < 0) {
+      throw ArgumentError.value(estimatedTokens, 'estimatedTokens');
+    }
+    final tokenEstimate = automatic ? estimatedTokens ?? 0 : 0;
     final reservedRequestId =
         requestId ??
         'req_reserved_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
@@ -146,6 +154,14 @@ class AiBudgetService {
           allowed: false,
           reason: 'AI 数据存储不可用，已停止请求',
           code: 'STORE_UNAVAILABLE',
+          usageRatio: 1,
+        );
+      }
+      if (tokenEstimate > 0 && _projectionWriteUncertain) {
+        return const AiBudgetDecision(
+          allowed: false,
+          reason: '预算写入未能恢复，已停止自动请求，请恢复存储后重新启动应用',
+          code: 'BUDGET_WRITE_FAILED',
           usageRatio: 1,
         );
       }
@@ -185,10 +201,14 @@ class AiBudgetService {
           _emptyProjection(day, bookId, displayCurrency);
       final decision = _decide(
         effective: effective,
-        daily: daily,
-        book: book,
+        daily: tokenEstimate > 0
+            ? daily.copyWith(tokenSum: daily.tokenSum + daily.reservedTokenSum)
+            : daily,
+        book: tokenEstimate > 0
+            ? book.copyWith(tokenSum: book.tokenSum + book.reservedTokenSum)
+            : book,
         automatic: automatic,
-        incomingTokens: 0,
+        incomingTokens: tokenEstimate,
         displayCurrency: displayCurrency,
         confirmedOverBudget: confirmedOverBudget,
       );
@@ -212,6 +232,10 @@ class AiBudgetService {
         reservedRunIds: runId == null
             ? daily.reservedRunIds
             : {...daily.reservedRunIds, reservedRequestId: runId},
+        reservedTokenEstimates: {
+          ...daily.reservedTokenEstimates,
+          if (tokenEstimate > 0) reservedRequestId: tokenEstimate,
+        },
         updatedAt: DateTime.now(),
       );
       final nextBook = book.copyWith(
@@ -225,6 +249,10 @@ class AiBudgetService {
         reservedRunIds: runId == null
             ? book.reservedRunIds
             : {...book.reservedRunIds, reservedRequestId: runId},
+        reservedTokenEstimates: {
+          ...book.reservedTokenEstimates,
+          if (tokenEstimate > 0) reservedRequestId: tokenEstimate,
+        },
         updatedAt: DateTime.now(),
       );
       try {
@@ -235,10 +263,14 @@ class AiBudgetService {
         // behind when the second write fails.
         try {
           await _store.putProjection(daily);
-        } catch (_) {}
+        } catch (_) {
+          _projectionWriteUncertain = true;
+        }
         try {
           await _store.putProjection(book);
-        } catch (_) {}
+        } catch (_) {
+          _projectionWriteUncertain = true;
+        }
         return const AiBudgetDecision(
           allowed: false,
           reason: '预算写入失败，请重试',
@@ -271,6 +303,9 @@ class AiBudgetService {
                 reservation.displayCurrency,
               );
           targets[bookId] = current;
+          if (!current.reservedRequestIds.contains(reservation.requestId)) {
+            continue;
+          }
           await _store.putProjection(
             current.copyWith(
               reservedRequestCount: current.reservedRequestCount > 0
@@ -291,6 +326,11 @@ class AiBudgetService {
                   if (entry.key != reservation.requestId)
                     entry.key: entry.value,
               },
+              reservedTokenEstimates: {
+                for (final entry in current.reservedTokenEstimates.entries)
+                  if (entry.key != reservation.requestId)
+                    entry.key: entry.value,
+              },
               updatedAt: DateTime.now(),
             ),
           );
@@ -299,7 +339,9 @@ class AiBudgetService {
         for (final entry in targets.entries) {
           try {
             await _store.putProjection(entry.value);
-          } catch (_) {}
+          } catch (_) {
+            _projectionWriteUncertain = true;
+          }
         }
         rethrow;
       }
@@ -333,6 +375,18 @@ class AiBudgetService {
           if (!current.reservedRequestIds.contains(reservation.requestId)) {
             continue;
           }
+          final estimate =
+              current.reservedTokenEstimates[reservation.requestId] ?? 0;
+          final knownTokens = request.usage.knownTokenSum;
+          // An aborted or interrupted automatic request may still be billed.
+          // Keep its planning estimate when the provider returned no complete
+          // usage, including after process recovery. Manual rows have no such
+          // estimate and retain their previous settlement policy.
+          final settledTokens =
+              request.usage.status == AiUsageStatus.known ||
+                  knownTokens > estimate
+              ? knownTokens
+              : estimate;
           final costs = <String, int>{...current.costsByCurrency};
           final cost = request.costMicros ?? 0;
           if (cost != 0) {
@@ -360,7 +414,12 @@ class AiBudgetService {
                   if (entry.key != reservation.requestId)
                     entry.key: entry.value,
               },
-              tokenSum: current.tokenSum + request.usage.knownTokenSum,
+              reservedTokenEstimates: {
+                for (final entry in current.reservedTokenEstimates.entries)
+                  if (entry.key != reservation.requestId)
+                    entry.key: entry.value,
+              },
+              tokenSum: current.tokenSum + settledTokens,
               unknownUsageCount:
                   current.unknownUsageCount +
                   (request.usage.status == AiUsageStatus.unknown ? 1 : 0),
@@ -376,7 +435,9 @@ class AiBudgetService {
         for (final entry in targets.entries) {
           try {
             await _store.putProjection(entry.value);
-          } catch (_) {}
+          } catch (_) {
+            _projectionWriteUncertain = true;
+          }
         }
         rethrow;
       }
@@ -557,6 +618,7 @@ class AiBudgetService {
               reservedRequestIds: const [],
               reservedTaskIds: const [],
               reservedRunIds: const {},
+              reservedTokenEstimates: const {},
               costsByCurrency: Map.unmodifiable(costs),
             )
           : incoming.copyWith(
@@ -573,6 +635,7 @@ class AiBudgetService {
               reservedRequestIds: current.reservedRequestIds,
               reservedTaskIds: current.reservedTaskIds,
               reservedRunIds: current.reservedRunIds,
+              reservedTokenEstimates: current.reservedTokenEstimates,
               tokenSum: incoming.tokenSum > current.tokenSum
                   ? incoming.tokenSum
                   : current.tokenSum,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -46,6 +47,8 @@ class AiProviderResponse {
   final int rawResponseBytes;
 }
 
+typedef AiModelLimits = ({int? context, int? output});
+
 class AiChatCompletionsClient {
   AiChatCompletionsClient({http.Client? client})
     : _client = client ?? http.Client();
@@ -90,6 +93,114 @@ class AiChatCompletionsClient {
     );
   }
 
+  /// Only use the configured OpenAI-compatible origin. Never follow catalogue
+  /// redirects with a provider credential or guess limits from a model name.
+  static Uri catalogueUri(String baseUrl) {
+    validateBaseUrl(baseUrl);
+    final uri = endpoint(baseUrl);
+    if (uri.hasQuery || uri.hasFragment || uri.userInfo.isNotEmpty) {
+      throw const AiNetworkException(
+        'INVALID_BASE_URL',
+        '模型目录需要不含用户信息、查询参数或片段的 HTTPS 地址',
+      );
+    }
+    return uri.resolve('../models');
+  }
+
+  Future<AiModelLimits> modelLimits({
+    required String baseUrl,
+    required String model,
+    required String apiKey,
+    required Future<void> abortTrigger,
+  }) async {
+    final uri = catalogueUri(baseUrl);
+    final abort = Completer<void>();
+    Future<AiModelLimits> read() async {
+      final request =
+          http.AbortableRequest(
+              'GET',
+              uri,
+              abortTrigger: Future.any([abortTrigger, abort.future]),
+            )
+            ..followRedirects = false
+            ..headers.addAll({
+              'Authorization': 'Bearer ${apiKey.trim()}',
+              'Accept': 'application/json',
+            });
+      final response = await _client.send(request);
+      if (response.statusCode != 200) {
+        await response.stream.listen((_) {}).cancel();
+        throw AiNetworkException(
+          'MODEL_CATALOGUE',
+          '模型目录返回 HTTP ${response.statusCode}，请手动填写上限',
+        );
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        if (bytes.length + chunk.length > 4 * 1024 * 1024) {
+          throw const AiNetworkException('MODEL_CATALOGUE', '模型目录过大，请手动填写上限');
+        }
+        bytes.add(chunk);
+      }
+      final data = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (data is! Map || data['data'] is! List) throw const FormatException();
+      final item = (data['data'] as List)
+          .whereType<Map>()
+          .where((row) => row['id'] == model)
+          .single;
+      final provider = item['top_provider'];
+      final limits = item['limits'];
+      // Adapted from Legado NG 18f1160b AiModelCatalog. Keep the more
+      // conservative value when both the route and model declare a cap.
+      int? minimum(List<Object?> values) {
+        final valid = values.whereType<int>().where((v) => v > 0);
+        return valid.isEmpty ? null : valid.reduce((a, b) => a < b ? a : b);
+      }
+
+      final context = minimum([
+        item['context_length'],
+        item['context_window'],
+        item['max_input_tokens'],
+        item['inputTokenLimit'],
+        if (provider is Map) provider['context_length'],
+        if (limits is Map) ...[limits['context_window'], limits['context']],
+      ]);
+      final output = minimum([
+        item['max_completion_tokens'],
+        item['max_output_tokens'],
+        item['max_output_length'],
+        item['outputTokenLimit'],
+        if (provider is Map) provider['max_completion_tokens'],
+        if (limits is Map) ...[
+          limits['max_output_token_length'],
+          limits['output'],
+        ],
+      ]);
+      if ((context == null && output == null) ||
+          (context != null && context < 2048) ||
+          (output != null && output < 256)) {
+        throw const FormatException();
+      }
+      return (
+        context: context?.clamp(2048, 1000000),
+        output: output?.clamp(256, 65536),
+      );
+    }
+
+    try {
+      return await read().timeout(const Duration(seconds: 12));
+    } on AiNetworkException {
+      rethrow;
+    } catch (_) {
+      throw const AiNetworkException(
+        'MODEL_CATALOGUE',
+        '未能获取当前模型的有效上限，请核对目录或手动填写',
+      );
+    } finally {
+      abort.complete();
+    }
+  }
+
   /// DeepSeek uses a `thinking` object; other OpenAI-compatible providers take
   /// `reasoning_effort` directly. `auto` sends nothing so existing providers
   /// keep their server defaults.
@@ -123,8 +234,13 @@ class AiChatCompletionsClient {
     int attempt = 1,
     void Function(AiStreamProgress progress)? onProgress,
     bool jsonResponse = true,
+    int? maxTokens,
+    AiReasoningEffort? reasoningEffort,
     Future<void>? abortTrigger,
   }) async {
+    if (maxTokens != null && maxTokens < 1) {
+      throw const AiNetworkException('INVALID_OUTPUT_LIMIT', '最大输出须为正整数');
+    }
     validateBaseUrl(profile.baseUrl);
     final trimmedApiKey = apiKey.trim();
     if (trimmedApiKey.isEmpty) {
@@ -145,13 +261,14 @@ class AiChatCompletionsClient {
       'stream': stream,
       if (stream) 'stream_options': const {'include_usage': true},
       'temperature': profile.temperature,
-      ..._reasoningBody(profile, profile.reasoningEffort),
+      ..._reasoningBody(profile, reasoningEffort ?? profile.reasoningEffort),
+      'max_tokens': ?maxTokens,
       if (jsonResponse) 'response_format': responseFormat(outputMode),
     };
     debugPrint(
       redact(
-        '[AI] request model=$model effort=${profile.reasoningEffort.name} '
-        'reasoning=${_reasoningBody(profile, profile.reasoningEffort)} ',
+        '[AI] request model=$model effort=${(reasoningEffort ?? profile.reasoningEffort).name} '
+        'reasoning=${_reasoningBody(profile, reasoningEffort ?? profile.reasoningEffort)} ',
       ),
     );
     final started = DateTime.now();

@@ -102,7 +102,10 @@ class LegadoHttpTtsImport {
       final existing = next[rule.id];
       if (existing == null) {
         // External JSON may not grant itself permission to access the LAN.
-        next[rule.id] = rule.copyWith(allowLocalTarget: false);
+        next[rule.id] = rule.copyWith(
+          allowLocalTarget: false,
+          scriptAllowed: false,
+        );
         added++;
         addedVoices += rule.speakers.length;
         continue;
@@ -122,10 +125,21 @@ class LegadoHttpTtsImport {
       if (removedEmotion) resetEmotions++;
       final sameRequest =
           rule.urlRule == existing.urlRule &&
+          rule.script == existing.script &&
+          mapEquals(rule.scriptOptions, existing.scriptOptions) &&
+          mapEquals(rule.scriptParams, existing.scriptParams) &&
           rule.contentType == existing.contentType &&
           mapEquals(rule.header, existing.header);
       final replacement = rule.copyWith(
+        selectedVoiceStyles: Map.unmodifiable({
+          ...rule.selectedVoiceStyles,
+          for (final voice in rule.speakers)
+            if (voice.styleById(existing.selectedVoiceStyles[voice.id])
+                case final style?)
+              voice.id: style.id,
+        }),
         allowLocalTarget: sameRequest && existing.allowLocalTarget,
+        scriptAllowed: sameRequest && existing.scriptAllowed,
         selectedToneId:
             removedTone ||
                 (existing.selectedToneId == null &&

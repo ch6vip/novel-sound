@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'backend_transport.dart';
 import 'legado_http_tts_synthesizer.dart';
+import 'read_aloud_live_audio.dart';
 
 /// Evidence from actual file synthesis only. Cache hits and bridge availability
 /// say nothing about the currently installed voice pack.
@@ -151,6 +152,7 @@ bool isSystemTtsWav(Uint8List bytes) {
 /// Serialize across sessions: cancelling one request never stops its successor.
 class SystemTtsFileSynthesizer {
   static const channel = MethodChannel('fqapp/system_tts');
+  static const _pcm = MethodChannel('fqapp/read_aloud_file_pcm');
   static Future<void> _queue = Future<void>.value();
   static int _serial = 0;
 
@@ -216,6 +218,7 @@ class SystemTtsFileSynthesizer {
     required double rate,
     required double pitch,
     required BackendRequest cancellation,
+    ReadAloudLiveAudio? live,
   }) {
     final epoch = _epoch;
     void record(SystemTtsFileCapability state) {
@@ -240,9 +243,22 @@ class SystemTtsFileSynthesizer {
 
       cancellation.register(cancel);
       File? file;
+      String? pcmPath;
       try {
+        pcmPath = await live?.openSystem();
+        if (cancellation.isCancelled) throw BackendRequestAborted('合成已取消');
+        if (pcmPath != null) {
+          // File synthesis is serialized. Ignore late vendor callbacks from
+          // a previous attempt even if a new handler is already installed.
+          _pcm.setMethodCallHandler((call) async {
+            if (call.method == 'ready' && call.arguments == pcmPath) {
+              live!.publish(pcmPath!);
+            }
+          });
+        }
         final path = await channel.invokeMethod<String>('synthesizeFile', {
           'id': id,
+          'pcmPath': ?pcmPath,
           'text': text,
           'engine': engine,
           'voice': voice,
@@ -280,6 +296,7 @@ class SystemTtsFileSynthesizer {
       } on FileSystemException {
         throw SystemTtsFileFailure(SystemTtsFileFailureKind.storage);
       } finally {
+        if (pcmPath != null) _pcm.setMethodCallHandler(null);
         cancellation.unregister(cancel);
         if (file != null) {
           try {

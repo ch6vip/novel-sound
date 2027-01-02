@@ -53,6 +53,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.example.shortplay.CryptoNative
 import com.example.shortplay.HttpBridge
 import com.example.shortplay.PlaybackHttpSession
+import com.fqapp.fqapp.readaloud.ReadAloudLoudnessTasks
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -65,6 +66,7 @@ import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.view.TextureRegistry
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -176,6 +178,17 @@ class NativePlayerPlugin internal constructor(
     private var dramaPreloads: DramaPreloadPool? = null
     private val nextId = AtomicInteger(1)
     private val handler = Handler(Looper.getMainLooper())
+    private var readAloudLoudness: ReadAloudLoudnessTasks? = null
+    private var readAloudPcm: ReadAloudPcmBridge? = null
+    private var narrationCacheClient: NativeNarrationCacheTasks.Client? = null
+
+    private fun pcmBridge(): ReadAloudPcmBridge = readAloudPcm ?: ReadAloudPcmBridge(
+        File(flutterBinding.applicationContext.cacheDir, "native-narration/audio"),
+        dispatch = { task -> handler.post { task() }; Unit },
+    ).also {
+        readAloudPcm = it
+        ReadAloudPcmStreams.register(flutterBinding.binaryMessenger, it)
+    }
 
     /**
      * 播放页「上下滑动调亮度」覆盖的窗口亮度。null = 当前没有覆盖；存起来
@@ -227,6 +240,8 @@ class NativePlayerPlugin internal constructor(
         val id: Int,
         val player: ExoPlayer,
         val videoOutput: NativeVideoOutput,
+        val thought: ThoughtAudioProcessor? = null,
+        val readAloudPitch: Float? = null,
         val diagnosticUrl: String? = null,
         val narrationOwner: String? = null,
         val decoderSelectionState: SoftwareDecoderSelectionState? = null,
@@ -235,12 +250,14 @@ class NativePlayerPlugin internal constructor(
         var playWhenReadyIntent: Boolean = false,
         var decoderReleaseReasonHint: String? = null,
         var latestVideoCodecError: Exception? = null,
+        var pcmStream: NativeNarrationGrowingStream? = null,
     )
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         attachedToEngine = true
         instance = this
         flutterBinding = binding
+        readAloudLoudness = ReadAloudLoudnessTasks(binding.applicationContext)
         // applicationInfo 在 JVM 单测里是 null（Context 是 mock），这里必须容忍；
         // 生产环境的 applicationContext 由 Flutter 引擎给出，不受影响。
         playerDiagnosticsEnabled =
@@ -334,6 +351,8 @@ class NativePlayerPlugin internal constructor(
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        readAloudLoudness?.close()
+        readAloudLoudness = null
         if (narrationFocusDelegate.isInitialized()) narrationFocus.clear()
         foregroundStarts.clear()
         serviceLease.clear()
@@ -358,6 +377,13 @@ class NativePlayerPlugin internal constructor(
         }
         dramaPreloads?.release()
         dramaPreloads = null
+        readAloudPcm?.let {
+            ReadAloudPcmStreams.unregister(binding.binaryMessenger, it)
+            it.close()
+        }
+        readAloudPcm = null
+        narrationCacheClient?.let { NativeNarrationCacheTasks.closeClient(it) }
+        narrationCacheClient = null
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
         eventSink = null
@@ -479,15 +505,90 @@ class NativePlayerPlugin internal constructor(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "readAloudOpenEncoded" -> {
+                if (!attachedToEngine) { result.success(null); return }
+                pcmBridge().openEncoded(call.argument<String>("bookId").orEmpty()) { result.success(it) }
+            }
+            "readAloudAppendEncoded" -> {
+                val bridge = readAloudPcm
+                val bytes = call.argument<ByteArray>("bytes")
+                if (!attachedToEngine || bridge == null || bytes == null) {
+                    result.success(mapOf("accepted" to false, "ready" to false, "mimeType" to null)); return
+                }
+                bridge.appendEncoded(call.argument<String>("path").orEmpty(), bytes) { accepted, ready, mime ->
+                    result.success(mapOf("accepted" to accepted, "ready" to ready, "mimeType" to mime))
+                }
+            }
+            "readAloudOpenPcm" -> {
+                if (!attachedToEngine) { result.success(null); return }
+                pcmBridge().open(call.argument<String>("bookId").orEmpty(),
+                    call.argument<Number>("sampleRate")?.toInt(), call.argument<Number>("channels")?.toInt(),
+                    call.argument<Boolean>("system") == true) { result.success(it) }
+            }
+            "readAloudAppendPcm" -> {
+                val bridge = readAloudPcm
+                val bytes = call.argument<ByteArray>("bytes")
+                if (!attachedToEngine || bridge == null || bytes == null) { result.success(false); return }
+                bridge.append(call.argument<String>("path").orEmpty(), bytes) { result.success(it) }
+            }
+            "readAloudEndPcm", "readAloudEndEncoded" -> {
+                val bridge = readAloudPcm
+                if (!attachedToEngine || bridge == null) { result.success(false); return }
+                val path = call.argument<String>("path").orEmpty()
+                bridge.end(path, call.argument<Boolean>("success") == true) { success ->
+                    if (success) {
+                        val stream = bridge.stream(path)
+                        val duration = stream?.durationMs ?: 0
+                        if (duration > 0) players.values.filter { it.pcmStream === stream }.forEach {
+                            sendEvent(it.id, "duration", duration)
+                        }
+                    }
+                    result.success(success)
+                }
+            }
+            "readAloudReleasePcm", "readAloudReleaseEncoded" -> {
+                val bridge = readAloudPcm
+                if (bridge == null) { result.success(null); return }
+                bridge.release(call.argument<String>("path").orEmpty()) { success ->
+                    if (success) result.success(null)
+                    else result.error("READ_ALOUD_PCM", "无法释放朗读 PCM 文件", null)
+                }
+            }
             "nativeNarrationCancelStart" -> {
                 NativeNarrationService.cancelStart(flutterBinding.applicationContext, call.argument<String>("owner").orEmpty())
                 result.success(null)
             }
             "nativeNarrationCacheRoot" -> result.success(java.io.File(flutterBinding.applicationContext.cacheDir,
                 "native-narration/audio").apply { mkdirs() }.path)
+            "nativeNarrationCacheBegin", "nativeNarrationCacheEnd" -> {
+                val session = call.argument<String>("session")
+                val operation = call.argument<Number>("operation")?.toLong()
+                val path = call.argument<String>("path")
+                val pins = call.argument<List<String>>("pins")
+                val budget = call.argument<Number>("capacityBytes")?.toLong()
+                if (session == null || operation == null || path == null || pins == null || budget == null) {
+                    result.error("NATIVE_NARRATION_CACHE", "共享缓存参数无效", null)
+                    return
+                }
+                val client = narrationCacheClient ?: NativeNarrationCacheTasks.Client().also { narrationCacheClient = it }
+                NativeNarrationCacheTasks.shared(flutterBinding.applicationContext, client,
+                    session, operation, path, pins, budget, call.method == "nativeNarrationCacheBegin") { value, error ->
+                    if (error == null) result.success(value) else result.error("NATIVE_NARRATION_CACHE", error, null)
+                }
+            }
+            "nativeNarrationCacheUsage", "nativeNarrationCacheClearBook" -> {
+                val bookId = call.argument<String>("bookId")
+                val clear = call.method == "nativeNarrationCacheClearBook"
+                if (clear && bookId == null) { result.error("NATIVE_NARRATION_CACHE", "缺少书籍", null); return }
+                if (clear) NativeNarrationService.instance?.prepareCacheClear(bookId!!)
+                NativeNarrationCacheTasks.run(flutterBinding.applicationContext, bookId,
+                    call.argument<Number>("capacityBytes")?.toLong(), clear) { value, error ->
+                    if (error == null) result.success(value) else result.error("NATIVE_NARRATION_CACHE", error, null)
+                }
+            }
             "nativeNarrationAllowsUrl" -> {
                 val uri = java.net.URI(call.argument<String>("url").orEmpty())
-                result.success(uri.scheme == "https" || uri.scheme == "http" &&
+                result.success(uri.scheme in setOf("https", "wss") || uri.scheme in setOf("http", "ws") &&
                     (Build.VERSION.SDK_INT < 24 || android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(uri.host)))
             }
             "nativeNarrationRoot" -> result.success(NativeNarrationService.root(flutterBinding.applicationContext).path)
@@ -505,9 +606,19 @@ class NativePlayerPlugin internal constructor(
                     call.argument<Number>("positionMs")?.toLong() ?: 0,
                     call.argument<Boolean>("autoplay") != false,
                     sleepRemainingMs = call.argument<Number>("sleepRemainingMs")?.toLong() ?: -1,
-                    sleepChapter = call.argument<Int>("sleepChapter") ?: -1) { error ->
+                    sleepChapter = call.argument<Int>("sleepChapter") ?: -1,
+                    options = call.argument<Map<String, Any?>>("options")?.let { org.json.JSONObject(it).toString() }) { error ->
                     if (error == null) result.success(true) else result.error("NATIVE_NARRATION", error, null)
                 }
+            }
+            "nativeNarrationConfigure" -> {
+                val service = NativeNarrationService.instance
+                val owner = call.argument<String>("owner")
+                if (service != null && owner != null && service.snapshot()?.get("owner") == owner) {
+                    service.configure(org.json.JSONObject(call.argument<Map<String, Any?>>("options").orEmpty())) { error ->
+                        if (error == null) result.success(true) else result.error("NATIVE_NARRATION_SETTINGS", error, null)
+                    }
+                } else result.success(false)
             }
             "nativeNarrationCommand" -> {
                 val service = NativeNarrationService.instance
@@ -568,6 +679,8 @@ class NativePlayerPlugin internal constructor(
                 // 纯音频播放器（听书）才能选系统混音器变速；缺省/未知取值退回
                 // Media3 内建的 Sonic，与本次改动前完全一致（issue #129）。
                 val audioOnly = call.argument<Boolean>("audioOnly") == true
+                val readAloud = audioOnly && call.argument<Boolean>("readAloudProcessing") == true
+                val thoughtRate = call.argument<Number>("thoughtRate")?.toFloat()
                 val rateEngine = if (audioOnly) {
                     AudioRateEngine.fromName(call.argument<String>("audioRateEngine"))
                 } else {
@@ -585,6 +698,20 @@ class NativePlayerPlugin internal constructor(
                         decoder = decoder,
                         audioOnly = audioOnly,
                         narrationOwner = call.argument<String>("narrationFocusOwner"),
+                        readAloudPitch = if (readAloud) finiteReadAloudParameter(call.argument<Number>("readAloudPitch")) else null,
+                        thought = when {
+                            readAloud -> ThoughtAudioProcessor(
+                                thoughtRate?.takeIf { it.isFinite() }?.coerceIn(0.1f, 5f) ?: 1f,
+                                thoughtRate != null && call.argument<Boolean>("thoughtEnabled") == true,
+                                loudnessProtection = true,
+                                volumeGain = finiteReadAloudParameter(call.argument<Number>("readAloudVolumeGain")),
+                                sourceLufs = call.argument<Number>("readAloudSourceLufs")?.toDouble()?.takeIf { it.isFinite() },
+                            )
+                            audioOnly && thoughtRate != null -> ThoughtAudioProcessor(
+                                thoughtRate.coerceIn(0.5f, 5f), call.argument<Boolean>("thoughtEnabled") == true,
+                            )
+                            else -> null
+                        },
                         rateEngine = rateEngine,
                         strictSoftwareDecoder = strictSoftwareDecoder,
                         decoderSelectionState = decoderSelectionState,
@@ -603,6 +730,22 @@ class NativePlayerPlugin internal constructor(
                 result.success(if (call.argument<Boolean>("resumeOnly") == true) {
                     narrationFocus.canPlay(owner)
                 } else narrationFocus.acquire(owner))
+            }
+            "analyzeReadAloudLoudness" -> {
+                val path = call.requiredArgument<String>("filePath", result) ?: return
+                val requestId = call.requiredArgument<String>("requestId", result) ?: return
+                readAloudLoudness?.measure(requestId, path) { result.success(it) } ?: result.success(null)
+            }
+            "analyzeReadAloudSpeech" -> {
+                val path = call.requiredArgument<String>("filePath", result) ?: return
+                val requestId = call.requiredArgument<String>("requestId", result) ?: return
+                readAloudLoudness?.analyze(requestId, path) { analysis ->
+                    result.success(analysis?.let { mapOf("lufs" to it.lufs, "speech" to it.speech?.toMap()) })
+                } ?: result.success(null)
+            }
+            "cancelReadAloudLoudness" -> {
+                call.argument<String>("requestId")?.let { readAloudLoudness?.cancel(it) }
+                result.success(null)
             }
             "releaseNarrationFocus" -> {
                 val owner = call.requiredArgument<String>("owner", result) ?: return
@@ -640,6 +783,12 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
+            "setThoughtEnabled" -> {
+                val id = call.requiredArgument<Int>("id", result) ?: return
+                players[id]?.thought?.enabled = call.argument<Boolean>("enabled") == true
+                result.success(null)
+            }
+
             "setVolume" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
                 val volume = call.requiredArgument<Number>("volume", result)?.toFloat() ?: return
@@ -671,7 +820,11 @@ class NativePlayerPlugin internal constructor(
             "setRate" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
                 val rate = call.requiredArgument<Number>("rate", result)?.toFloat() ?: return
-                players[id]?.player?.playbackParameters = PlaybackParameters(rate)
+                players[id]?.let { instance ->
+                    instance.player.playbackParameters = instance.readAloudPitch?.let { pitch ->
+                        PlaybackParameters(rate.takeIf { it.isFinite() }?.coerceIn(0.1f, 5f) ?: 1f, pitch)
+                    } ?: PlaybackParameters(rate)
+                }
                 result.success(null)
             }
 
@@ -967,8 +1120,16 @@ class NativePlayerPlugin internal constructor(
     }
 
     private fun createPlayerWithUri(playerId: Int, uri: String, options: PlayerBuildOptions, startPositionMs: Long) {
+        val source = if (options.audioOnly) runCatching {
+            Uri.parse(uri).takeIf { it.scheme == "file" && it.authority.isNullOrEmpty() }?.path
+                ?.let { readAloudPcm?.stream(it) }
+        }.getOrNull() else null
         createPlayer(playerId, options) { player ->
-            player.setMediaItem(MediaItem.fromUri(uri), startPositionMs)
+            if (source == null) player.setMediaItem(MediaItem.fromUri(uri), startPositionMs)
+            else {
+                players[playerId]?.pcmStream = source
+                player.setMediaSource(nativeNarrationStreamingSource(source.file, source), startPositionMs)
+            }
         }
     }
 
@@ -1012,6 +1173,8 @@ class NativePlayerPlugin internal constructor(
                 videoOutput = output,
                 diagnosticUrl = diagnosticUrl,
                 narrationOwner = options.narrationOwner,
+                thought = options.thought,
+                readAloudPitch = options.readAloudPitch,
                 decoderSelectionState = options.decoderSelectionState,
                 playWhenReadyIntent = runCatching { player.playWhenReady }.getOrDefault(false),
             )
@@ -1021,6 +1184,7 @@ class NativePlayerPlugin internal constructor(
                 }
             }
             players[playerId] = instance
+            options.readAloudPitch?.let { pitch -> instance.player.playbackParameters = PlaybackParameters(1f, pitch) }
             output.attach()
             setupPlayerListener(instance)
             configure(player)
@@ -1151,8 +1315,9 @@ class NativePlayerPlugin internal constructor(
                     Player.STATE_READY -> {
                         sendEvent(playerId, "buffering", false)
                         // 时长此刻常常还没拿到（C.TIME_UNSET）；真拿到才发，Dart 侧才认。
-                        if (player.duration != C.TIME_UNSET) {
-                            sendEvent(playerId, "duration", player.duration)
+                        val duration = instance.pcmStream?.durationMs ?: player.duration
+                        if (duration != C.TIME_UNSET && (instance.pcmStream == null || duration > 0)) {
+                            sendEvent(playerId, "duration", duration)
                         }
                     }
 
@@ -1385,7 +1550,7 @@ class NativePlayerPlugin internal constructor(
                 val player = current.player
                 if (player.isPlaying) {
                     sendEvent(playerId, "position", player.currentPosition)
-                    val durationMs = player.duration
+                    val durationMs = current.pcmStream?.durationMs ?: player.duration
                     if (durationMs != C.TIME_UNSET &&
                         durationMs > 0 &&
                         durationMs != reportedDurationMs
@@ -1792,7 +1957,21 @@ internal data class PlayerBuildOptions(
     val preloadOwner: Int? = null,
     val prepared: DramaPreloadPool.Entry? = null,
     val transcriptPlayerId: Int? = null,
+    val thought: ThoughtAudioProcessor? = null,
+    val readAloudPitch: Float? = null,
+    val serviceOwnsWakeLease: Boolean = false,
 ) {
+    companion object {
+        // The service already owns the session's audio focus and configurable wake
+        // lease. A second Media3 focus request would interrupt that same session.
+        fun forNarrationService(owner: String, effect: ThoughtAudioProcessor) = PlayerBuildOptions(
+            audioOnly = true, narrationOwner = owner, thought = effect, readAloudPitch = 1f,
+            serviceOwnsWakeLease = true,
+        )
+    }
+
+    val media3HandlesFocus: Boolean get() = narrationOwner == null
+
     // Media3 pauses speech on CAN_DUCK. Ordinary listening can use its
     // music ducking behavior. TTS clips leave focus to the narration session.
     fun audioContentType(pauseOnDuck: Boolean): Int =
@@ -1801,8 +1980,11 @@ internal data class PlayerBuildOptions(
 
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine
-        get() = if (audioOnly) rateEngine else AudioRateEngine.BUILT_IN
+        get() = if (audioOnly && readAloudPitch == null) rateEngine else AudioRateEngine.BUILT_IN
 }
+
+internal fun finiteReadAloudParameter(value: Number?): Float =
+    value?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0.1f, 2f) ?: 1f
 
 /**
  * 设备原生输出采样率，等价于官方 TTPlayer 里的 `getNativeOutputSampleRate`。
@@ -1830,7 +2012,8 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     // .agents/notes/implemented/bug-fix/2026-10-15-issue2-decoder-initialization-fallback.md.
     // issue #129：听书倍速改由系统混音器做（AudioTrack/APM），高倍速下
     // 谐噪比明显好于内建 Sonic。默认值 false，视频播放器保持内建变速。
-    val platformRate = options.effectiveRateEngine == AudioRateEngine.PLATFORM
+    val readAloud = options.readAloudPitch != null
+    val platformRate = !readAloud && options.effectiveRateEngine == AudioRateEngine.PLATFORM
     if (options.audioOnly) {
         // 一行可检索的日志：反馈「高倍速电音/没声音」时能先分清是哪一档。
         Log.i(
@@ -1844,14 +2027,21 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
      * 音高/速度变化的时机、SilenceSkipping 的位置都保持 Media3 的默认编排，
      * 只替换「谁来做时伸缩」。
      */
-    val wsola = options.effectiveRateEngine == AudioRateEngine.WSOLA
-    val factory = if (wsola || options.transcriptPlayerId != null) {
+    val wsola = !readAloud && options.effectiveRateEngine == AudioRateEngine.WSOLA
+    val factory = if (wsola || options.transcriptPlayerId != null || options.thought != null) {
         object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
                 val builder = DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(!wsola && enableAudioTrackPlaybackParams)
-                if (wsola) builder.setAudioProcessorChain(WsolaProcessorChain(nativeOutputSampleRate()))
+                    .setEnableFloatOutput(enableFloatOutput && options.thought == null)
+                    .setEnableAudioTrackPlaybackParams(!readAloud && !wsola && enableAudioTrackPlaybackParams)
+                if (wsola) {
+                    builder.setAudioProcessorChain(WsolaProcessorChain(nativeOutputSampleRate(), options.thought))
+                } else if (options.thought != null) {
+                    val chain = DefaultAudioSink.DefaultAudioProcessorChain()
+                    builder.setAudioProcessorChain(object : DefaultAudioSink.AudioProcessorChain by chain {
+                        override fun getAudioProcessors() = chain.audioProcessors + options.thought
+                    })
+                }
                 val sink = builder.build()
                 return options.transcriptPlayerId?.let { TranscriptAudioSink(sink, it) } ?: sink
             }
@@ -1900,12 +2090,12 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
                     androidx.media3.common.AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(options.audioContentType(
-                            options.narrationOwner == null && pauseWhenDucked(context)
+                            options.media3HandlesFocus && pauseWhenDucked(context)
                         ))
                         .build(),
-                    options.narrationOwner == null,
+                    options.media3HandlesFocus,
                 )
-                setWakeMode(C.WAKE_MODE_NETWORK)
+                if (!options.serviceOwnsWakeLease) setWakeMode(C.WAKE_MODE_NETWORK)
             }
         }
         .build()
