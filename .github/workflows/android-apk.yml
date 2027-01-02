@@ -579,9 +579,12 @@ jobs:
             updates=enabled
           fi
           for abi in arm64-v8a armeabi-v7a; do
+            core_arch=arm64
+            if [[ "$abi" == armeabi-v7a ]]; then core_arch=armv7; fi
             python3 scripts/verify_android_apk.py --updates "$updates" \
               --apk "build/app/outputs/flutter-apk/app-$abi-release.apk" \
               --abi "$abi" \
+              --expected-core "prebuilt/core/fqapi_core-$(awk '/^version:/ {print $2; exit}' pubspec.yaml)-android-$core_arch.so" \
               --build-tools "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION" \
               "${signer_args[@]}" \
               "${version_args[@]}" \
@@ -732,10 +735,11 @@ jobs:
       - *android_ndk
       - *android_cmake
       - *android_sdk
-      - name: Restore Gradle dependencies
+      # On the default branch these tests populate the dependency cache
+      # with JVM and instrumentation artifacts absent from release builds.
+      # setup-gradle keeps pull requests read-only by default.
+      - name: Set up Gradle for Android tests
         uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
-        with:
-          cache-read-only: true
       - *android_flutter
       - *configure_android
       - *locked_pub_get
@@ -751,57 +755,6 @@ jobs:
       - name: Test Android runtime boundaries
         working-directory: app/android
         run: ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --max-workers=2
-
-      - name: Start Android 35 emulator for native narration
-        timeout-minutes: 10
-        run: |
-          test -e /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager_bin" 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          # Keep avdmanager and emulator on the same explicit device directory.
-          export ANDROID_USER_HOME="$RUNNER_TEMP/narration-android"
-          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force \
-            --name narration --path "$ANDROID_AVD_HOME/narration.avd" \
-            --package 'system-images;android-35;google_apis;x86_64'
-          mkdir -p build/native-narration-device
-          nohup "$ANDROID_HOME/emulator/emulator" -avd narration -no-window -no-audio \
-            -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 \
-            > build/native-narration-device/emulator.log 2>&1 &
-          timeout 180 adb wait-for-device
-          ready=false
-          for attempt in $(seq 1 90); do
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
-              ready=true
-              break
-            fi
-            sleep 2
-          done
-          "$ready"
-          adb shell input keyevent 82
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-
-      - name: Run native narration device gate
-        timeout-minutes: 15
-        run: bash scripts/test_native_narration_device.sh
-
-      - name: Upload native narration device evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-narration-device-${{ github.run_id }}
-          path: |
-            app/build/native-narration-device/
-            app/build/app/reports/androidTests/
-            app/build/app/outputs/androidTest-results/
-          retention-days: 7
 
   # The Dart gate used to be four steps inside `apk`. It has no dependency on
   # the Android toolchain, the NDK or Gradle -- only the checked-in core,

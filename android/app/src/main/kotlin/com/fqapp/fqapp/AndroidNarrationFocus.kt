@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import com.fqapp.fqapp.readaloud.ReadAloudPlaybackPolicy
 
 /** Flutter shared_preferences stores bools in this legacy preferences file. */
 internal fun pauseWhenDucked(context: Context): Boolean = try {
@@ -15,12 +16,18 @@ internal fun pauseWhenDucked(context: Context): Boolean = try {
     false
 }
 
-internal class AndroidNarrationFocus(context: Context, handler: Handler, notify: (String, String) -> Unit) {
+internal class AndroidNarrationFocus(
+    context: Context,
+    handler: Handler,
+    private val ignoreAudioFocus: () -> Boolean = { ReadAloudPlaybackPolicy.ignoreAudioFocus },
+    notify: (String, String) -> Unit,
+) {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var listener: AudioManager.OnAudioFocusChangeListener? = null
     val session = NarrationFocus(
-        request = { pauseForDuck, changed ->
+        request = request@{ pauseForDuck, changed ->
+            if (ignoreAudioFocus()) return@request true
             val callback = AudioManager.OnAudioFocusChangeListener { change ->
                 handler.post { changed(change) }
             }

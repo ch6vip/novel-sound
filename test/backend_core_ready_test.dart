@@ -27,6 +27,25 @@ void main() {
     expect(remaining, greaterThan(Duration.zero));
   });
 
+  test('设备池失败唤醒等待请求时保留终局语义且不携带本地路径', () async {
+    await expectLater(
+      RustBackendTransport.awaitCoreReady(
+        ready: Future<void>.value(),
+        request: null,
+        budget: const Duration(seconds: 2),
+        failureOf: () => StateError(
+          'Linux device pool invalid: /private/config/device_pool.json',
+        ),
+      ),
+      throwsA(
+        isA<BackendRequestAborted>()
+            .having((e) => e.fatal, 'fatal', isTrue)
+            .having((e) => e.message, 'message', contains('设备池文件校验失败'))
+            .having((e) => e.message, 'message', isNot(contains('/private'))),
+      ),
+    );
+  });
+
   test('核心启动失败立刻抛出「本地服务启动失败」', () async {
     await expectLater(
       RustBackendTransport.awaitCoreReady(

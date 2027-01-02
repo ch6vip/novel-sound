@@ -39,6 +39,11 @@
 -keep class com.fqapp.fqapp.ReaderBrightnessSession { *; }
 -keep class com.fqapp.fqapp.EinkRefreshPlugin { *; }
 
+# Stable GPL API 1 is linked by classes in user-approved effect archives.
+-keep interface io.legado.effect.api.** { *; }
+-keep class com.fqapp.fqapp.readaloud.ReadAloudEffectPlugin { *; }
+-keep class com.fqapp.fqapp.readaloud.ReadAloudEffectService { *; }
+
 # Issue #551: exported audio logs must identify WSOLA EOS checks without a mapping file.
 -keep class com.fqapp.fqapp.SpeechTempoProcessor { *; }
 

@@ -32,6 +32,7 @@ class LocalBookGrantsTest {
     private var read = false
     private var write = false
     private val values = mutableMapOf<String, Any>()
+    private val music = mutableMapOf<String, String>()
     private val editor = mock(SharedPreferences.Editor::class.java, Answer { call ->
         when (call.method.name) {
             "putString", "putBoolean" -> {
@@ -59,6 +60,9 @@ class LocalBookGrantsTest {
     @Before
     fun prepare() {
         whenever(context.getSharedPreferences("local_book_sources", 0)).thenReturn(prefs)
+        val references = mock(SharedPreferences::class.java)
+        whenever(references.all).thenAnswer { music.toMap() }
+        whenever(context.getSharedPreferences("read_aloud_music_references_v1", 0)).thenReturn(references)
         whenever(context.contentResolver).thenReturn(resolver)
         whenever(context.filesDir).thenReturn(files.root)
         whenever(tree.scheme).thenReturn("content")
@@ -75,6 +79,25 @@ class LocalBookGrantsTest {
             null
         }.`when`(resolver).takePersistableUriPermission(tree, READ)
         books = LocalBookGrants(context)
+    }
+
+    @Test
+    fun lastBookAndExportKeepSharedMusicReadGrantUntilReferenceIsRemoved() {
+        val batch = books.beginBatch(listOf(tree))
+        assertTrue(books.retain("token", tree, tree, "local_1_a", null))
+        assertTrue(books.confirm("token"))
+        books.endBatch(batch)
+        music["track:song"] = """{"rootUri":"$tree"}"""
+        write = true
+        assertTrue(books.release("token"))
+        books.releaseExport(tree)
+        verify(resolver).releasePersistableUriPermission(tree, WRITE)
+        write = false
+        LocalBookGrants(context).recover()
+        verify(resolver, never()).releasePersistableUriPermission(tree, READ)
+        music.clear()
+        LocalBookGrants(context).recover()
+        verify(resolver).releasePersistableUriPermission(tree, READ)
     }
 
     @Test

@@ -341,11 +341,6 @@ void main() {
           ' $signed ',
           '/src/page-b.jpg',
           '//cdn.example/page-c.jpg',
-          '',
-          null,
-          123,
-          {'unknown_url': '/src/not-a-page.jpg'},
-          'data:image/png;base64,AAAA',
         ],
       },
     }, baseUrl: base);
@@ -361,6 +356,37 @@ void main() {
       expect(page.headers, isEmpty);
     }
   });
+
+  test(
+    'an invalid page cannot shift later pages even without a declared count',
+    () {
+      for (final invalid in [
+        '',
+        null,
+        123,
+        {'unknown_url': '/src/not-a-page.jpg'},
+        'data:image/png;base64,AAAA',
+      ]) {
+        expect(
+          () => parseComicImages({
+            'images': ['/src/a.jpg', invalid, '/src/c.jpg'],
+          }, baseUrl: base),
+          throwsFormatException,
+        );
+      }
+      for (final invalid in [
+        '<img src="javascript:invalid()">',
+        '<img data-src="/src/not-loaded.jpg">',
+      ]) {
+        expect(
+          () => parseComicImages({
+            'content': '<img src="/src/a.jpg">$invalid<img src="/src/c.jpg">',
+          }, baseUrl: base),
+          throwsFormatException,
+        );
+      }
+    },
+  );
 
   test('comic arrays take precedence over legacy content markup', () {
     final pages = parseComicImages({
@@ -380,8 +406,6 @@ void main() {
           <base href="https://unrelated.example/">
           <img src="/src/a.jpg?token=a%2Fb&amp;page=1">
           <img src="src/b.jpg">
-          <img src="javascript:invalid()">
-          <img data-src="/src/not-loaded.jpg">
           <img src="/src/a.jpg?token=a%2Fb&amp;page=1">
         ''',
       },

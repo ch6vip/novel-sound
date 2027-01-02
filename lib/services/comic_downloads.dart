@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,19 @@ import 'api_client.dart';
 import 'backend_transport.dart' show BackendRequest;
 import 'chapter_illustration_download.dart';
 import 'comic_download_store.dart';
+import 'device_pool_diagnostics.dart';
+import 'user_facing_error.dart';
+
+String comicDownloadError(Object error) {
+  final message = devicePoolHint(error) ?? userFacingError(error);
+  if (RegExp(
+    r'://|/_session/|[?&](token|signature)=',
+    caseSensitive: false,
+  ).hasMatch(message)) {
+    return '漫画下载失败，请稍后重试';
+  }
+  return message;
+}
 
 enum ComicDownloadStatus {
   waiting,
@@ -123,17 +137,28 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
     try {
       await store.saveCatalogue(item, catalogue ?? selected);
       if (_clearing || _removing.contains(bookKey)) return;
-      final summary = await store.summary(item);
+      final summary = await store.summary(item, chapters: selected);
       if (_clearing || _removing.contains(bookKey)) return;
       final completed = summary?.completed ?? const <String>{};
       for (final chapter in selected) {
         final key = _key(item, chapter);
         if (completed.contains(chapter.itemId)) continue;
         final existing = _tasks[key];
+        // An earlier successful task can outlive its files. The inventory
+        // above already checked disk, so allow missing pages to be repaired.
         if (existing != null &&
+            existing.snapshot.status != ComicDownloadStatus.completed &&
             existing.snapshot.status != ComicDownloadStatus.cancelled) {
-          _resumeTask(existing);
-          continue;
+          if (existing.chapter.version == chapter.version ||
+              chapter.version.isEmpty) {
+            _resumeTask(existing);
+            continue;
+          }
+          // A stale paused/failed task must not keep the previous manifest.
+          // _runs keeps the new task waiting until the old writer stops.
+          existing.generation++;
+          existing.request?.cancel();
+          existing.client?.close();
         }
         _tasks[key] = _ComicTask(
           key,
@@ -181,8 +206,28 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
     if (changed) _publish();
   }
 
-  void resume(MediaItem item, Chapter chapter) {
-    if (!_resumeTask(_tasks[_key(item, chapter)])) return;
+  void resume(MediaItem item, Chapter chapter, {List<Chapter>? catalogue}) {
+    final task = _tasks[_key(item, chapter)];
+    if (task == null || chapter.disabled) return;
+    if (chapter.version.isNotEmpty &&
+        task.chapter.version != chapter.version &&
+        (task.snapshot.status == ComicDownloadStatus.failed ||
+            task.snapshot.status == ComicDownloadStatus.paused)) {
+      unawaited(
+        enqueue(item, [chapter], catalogue: catalogue).catchError((
+          Object error,
+        ) {
+          if (!identical(_tasks[task.key], task)) return;
+          task.snapshot = task.snapshot.copyWith(
+            status: ComicDownloadStatus.failed,
+            error: comicDownloadError(error),
+          );
+          _publish();
+        }),
+      );
+      return;
+    }
+    if (!_resumeTask(task)) return;
     _publish();
     unawaited(_pump());
   }
@@ -225,6 +270,7 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
     );
     _publish();
     await _runs[task.key];
+    if (!identical(_tasks[task.key], task)) return;
     _tasks.remove(task.key);
     _publish();
   }
@@ -391,28 +437,75 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
     task.client = client;
     task.request = request;
     try {
-      final images = await imageLoader(task.item, task.chapter, request);
+      var images = await imageLoader(task.item, task.chapter, request);
       if (!_current(task, generation)) return;
-      final pages = await store.chapter(task.item, task.chapter.itemId);
+      final pages = await store.chapter(
+        task.item,
+        task.chapter.itemId,
+        verifyPages: true,
+        cancelled: () => !_current(task, generation),
+      );
+      if (!_current(task, generation)) return;
       await pages.prepare(images.length, task.chapter.version);
-      task.snapshot = task.snapshot.copyWith(totalPages: images.length);
+      if (!_current(task, generation)) return;
+      var completed = pages.completedPages;
+      var refreshed = false;
+      task.snapshot = task.snapshot.copyWith(
+        totalPages: images.length,
+        completedPages: completed,
+      );
       _publish();
       for (var index = 0; index < images.length; index++) {
         if (!_current(task, generation)) return;
-        if (pages.has(index)) {
-          task.snapshot = task.snapshot.copyWith(completedPages: index + 1);
-          continue;
+        if (pages.has(index)) continue;
+        Future<Uint8List> fetch() {
+          final image = images[index];
+          return downloadChapterIllustration(
+            client,
+            image.url,
+            headers: image.headers,
+          );
         }
-        final image = images[index];
-        final bytes = await downloadChapterIllustration(
-          client,
-          image.url,
-          headers: image.headers,
-        );
+
+        Uint8List bytes;
+        try {
+          bytes = await fetch();
+        } catch (error) {
+          if (!_current(task, generation)) return;
+          final code = error is IllustrationHttpFailure
+              ? error.statusCode
+              : null;
+          // A stale image URL can be refreshed once per chapter. Never
+          // change transports or repeat a denied manifest request here.
+          if (!refreshed && const {401, 403, 404, 410}.contains(code)) {
+            refreshed = true;
+            final fresh = await imageLoader(task.item, task.chapter, request);
+            if (!_current(task, generation)) return;
+            if (fresh.length != images.length) {
+              throw const ApiException('漫画页数已变更，请重新下载本章');
+            }
+            if (fresh[index].url == images[index].url &&
+                mapEquals(fresh[index].headers, images[index].headers)) {
+              rethrow;
+            }
+            images = fresh;
+          } else if (error is http.ClientException ||
+              error is TimeoutException ||
+              error is SocketException ||
+              const {408, 500, 502, 503, 504}.contains(code)) {
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            if (!_current(task, generation)) return;
+          } else {
+            rethrow;
+          }
+          bytes = await fetch();
+        }
+        if (!_current(task, generation)) return;
         await verifyChapterIllustration(bytes);
         if (!_current(task, generation)) return;
         await pages.put(index, bytes);
-        task.snapshot = task.snapshot.copyWith(completedPages: index + 1);
+        if (!_current(task, generation)) return;
+        task.snapshot = task.snapshot.copyWith(completedPages: ++completed);
         _publish();
       }
       if (_current(task, generation)) {
@@ -426,8 +519,9 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
       if (_current(task, generation)) {
         task.snapshot = task.snapshot.copyWith(
           status: ComicDownloadStatus.failed,
-          error: '$error',
+          error: comicDownloadError(error),
         );
+        if (task.snapshot.completedPages > 0) inventoryChanges.value++;
       }
     } finally {
       client.close();

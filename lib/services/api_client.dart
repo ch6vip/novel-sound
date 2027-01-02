@@ -40,6 +40,8 @@ import 'api_response_decoder.dart';
 import 'backend_service.dart';
 import 'backend_transport.dart';
 import 'chapter_text_formatter.dart';
+import 'comic_chapter_response.dart';
+import 'device_pool_diagnostics.dart';
 import 'request_gate.dart';
 
 export '../models/homepage_page.dart';
@@ -73,7 +75,9 @@ class ApiClient {
     BackendTransport? transport,
     String? baseUrl,
     this._timeout = const Duration(seconds: 20),
-    this._comicTimeout = const Duration(seconds: 90),
+    // The core fetches the entire chapter before returning. Long chapters
+    // can exceed 90s even as pages arrive. Navigation still cancels the call.
+    this._comicTimeout = const Duration(minutes: 4),
   }) : _transport =
            transport ??
            (client != null || baseUrl != null
@@ -363,8 +367,10 @@ class ApiClient {
   /// the chapter list arrives as `data.item_data_list` instead of the bridge's
   /// pre-flattened `data.data.chapterListWithVolume` - [parseDirectory] accepts
   /// both.
-  String _directoryUrl(String bookId, String tab) =>
-      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/directory', const {});
+  String _directoryUrl(String bookId, String tab) => _url(
+    '/api/v1/books/${Uri.encodeComponent(bookId)}/directory',
+    {if (tab == '漫画') 'api_type': 'manga'},
+  );
 
   /// Search across content types (raw envelope).
   Future<Map<String, dynamic>> search(String query, {int page = 1}) async {
@@ -521,7 +527,9 @@ class ApiClient {
     String tab = '小说',
   }) async {
     final r = await _get(
-      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/detail', const {}),
+      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/detail', {
+        if (tab == '漫画') 'api_type': 'manga',
+      }),
     );
     return _decodeAsync(r);
   }
@@ -1736,23 +1744,133 @@ class ApiClient {
 
   /// Returns comic pages in backend order with absolute HTTP(S) URLs.
   Future<List<ComicImage>> comicImages(String itemId, {String? bookId}) async {
-    final result = await _sendWithMeta(
-      _contentUrl(itemId, tab: '漫画', bookId: bookId),
-      timeout: _comicTimeout,
-    );
+    final url = _contentUrl(itemId, tab: '漫画', bookId: bookId);
+    final elapsed = Stopwatch()..start();
+    final epoch = _transport.routeEpoch;
+    try {
+      return await _comicPages(url, _comicTimeout);
+    } on ComicPageGap catch (gap) {
+      // A fresh manifest may repair transient CDN failures. Never combine
+      // URLs from different responses or restart the caller's deadline.
+      final remaining = _comicTimeout - elapsed.elapsed;
+      final request = Zone.current[_requestZoneKey];
+      if (request is BackendRequest && request.isCancelled) {
+        throw BackendRequestAborted('请求已取消');
+      }
+      if (remaining.inMilliseconds <= 0) {
+        throw BackendRequestAborted('请求超时', timedOut: true);
+      }
+      if (_transport.routeEpoch != epoch) {
+        throw BackendRequestAborted('线路已变更');
+      }
+      return _comicPages(url, remaining, expected: gap.total);
+    }
+  }
+
+  Future<List<ComicImage>> _comicPages(
+    String url,
+    Duration timeout, {
+    int? expected,
+  }) async {
+    final result = await _sendWithMeta(url, timeout: timeout);
     final statusCode = result.response.statusCode;
     final bodyBytes = result.response.bodyBytes;
     final baseUrl = result.resourceBase ?? _resourceBase;
     return Isolate.run(() {
+      Object? decoded;
       try {
-        return parseComicImages(
-          _decodeEnvelope(statusCode, bodyBytes),
-          baseUrl: baseUrl,
+        final text = utf8.decode(bodyBytes).trim();
+        if (text.isEmpty && statusCode == 200) {
+          throw ApiException(
+            '漫画章节返回空响应，请稍后重试',
+            statusCode: statusCode,
+            category: ApiFailure.malformed,
+          );
+        }
+        decoded = jsonDecode(text);
+      } on FormatException {
+        throw ApiException(
+          statusCode != 200 ? 'HTTP $statusCode' : '漫画章节响应格式异常，请稍后重试',
+          statusCode: statusCode,
+          category: statusCode == 200 ? ApiFailure.malformed : null,
         );
+      }
+      final rejection = ComicRejection.fromEnvelope(decoded);
+      if (rejection != null) {
+        final code = rejection.code;
+        throw ApiException(
+          switch (code) {
+            110 => '上游拒绝了漫画章节请求（错误码 110）',
+            429 => '漫画章节请求过于频繁，请稍后重试',
+            401 || 403 => '当前没有本章的阅读权限',
+            _ when rejection.explicit => '上游拒绝了漫画章节请求',
+            _ => '漫画章节获取失败，请稍后重试',
+          },
+          statusCode: statusCode,
+          upstreamCode: code,
+          category: code == null
+              ? ApiFailure.upstream
+              : ApiFailure.classify(null, code),
+        );
+      }
+      if (decoded is! Map<String, dynamic>) {
+        throw ApiException(
+          '漫画章节响应格式异常，请稍后重试',
+          statusCode: statusCode,
+          category: ApiFailure.malformed,
+        );
+      }
+      if (statusCode != 200) {
+        throw ApiException(
+          _comicMessage(
+            decoded['error'] ?? decoded['message'] ?? 'HTTP $statusCode',
+          ),
+          statusCode: statusCode,
+        );
+      }
+      try {
+        final pages = parseComicImages(decoded, baseUrl: baseUrl);
+        if (expected != null && pages.length != expected) {
+          throw const FormatException('漫画图片未加载完整，请重试本章');
+        }
+        return pages;
       } on FormatException catch (error) {
-        throw ApiException(error.message);
+        if (expected == null && error is ComicPageGap) rethrow;
+        throw ApiException(
+          _comicMessage(error.message),
+          statusCode: statusCode,
+          category: ApiFailure.malformed,
+        );
       }
     });
+  }
+
+  static String _comicMessage(Object? raw) {
+    final message = raw is String ? raw.trim() : '';
+    final device = devicePoolHint(message);
+    if (device != null) return device;
+    if (message.startsWith('manga images:')) return '漫画图片加载失败，请重试本章';
+    if (message == 'manga chapter: reader unavailable') {
+      return '漫画章节返回空响应，备用接口暂不可用，请稍后重试';
+    }
+    if (message.startsWith('manga chapter: empty response')) {
+      return '漫画章节返回空响应，请稍后重试';
+    }
+    if (message.startsWith('manga chapter: invalid response')) {
+      return '漫画章节响应格式异常，请稍后重试';
+    }
+    if (message.startsWith('manga chapter: book mismatch')) {
+      return '漫画书籍不匹配，请重新打开目录';
+    }
+    if (message.startsWith('manga chapter: chapter mismatch')) {
+      return '漫画章节不匹配，请重新打开目录';
+    }
+    // Do not pass through upstream text, even localized errors can contain
+    // signed resource URLs, credentials or raw response fragments.
+    return switch (message) {
+      '未获取到漫画图片' || '漫画图片未加载完整，请重试本章' || '媒体响应嵌套过深' => message,
+      _ => '漫画章节获取失败，请重试本章',
+    };
   }
 
   /// Text-reader variant that combines JSON decode, nested content lookup and

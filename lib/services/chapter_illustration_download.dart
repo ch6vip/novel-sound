@@ -8,6 +8,13 @@ import 'package:http/http.dart' as http;
 import 'chapter_offline_images.dart';
 import 'wic_heif_decoder.dart';
 
+/// Preserve the status for signed comic URL refresh without exposing the URL.
+class IllustrationHttpFailure extends FormatException {
+  const IllustrationHttpFailure(this.statusCode) : super('插图下载失败或超过大小上限');
+
+  final int statusCode;
+}
+
 Future<Uint8List> downloadChapterIllustration(
   http.Client client,
   String url, {
@@ -57,6 +64,9 @@ Future<Uint8List> downloadChapterIllustration(
     }
     if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
       await response.stream.listen((_) {}).cancel();
+      if (response.statusCode != 200) {
+        throw IllustrationHttpFailure(response.statusCode);
+      }
       throw const FormatException('插图下载失败或超过大小上限');
     }
     final data = BytesBuilder(copy: false);
