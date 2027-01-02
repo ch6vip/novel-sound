@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:fqapp/services/legado_http_tts_rule.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/native_narration.dart';
@@ -13,6 +14,43 @@ void main() {
     () async => root = await Directory.systemTemp.createTemp('native-plan-'),
   );
   tearDown(() async => root.delete(recursive: true));
+
+  test(
+    'service options are passed with start and updated for the same owner',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('fqapp/native_player');
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const options = {
+        'cacheBytes': 5 * 1024 * 1024 * 1024,
+        'mediaButtonParagraph': true,
+        'pauseOnCall': true,
+        'ignoreAudioFocus': true,
+        'wakeLock': false,
+        'thoughtEnabled': false,
+      };
+      await NativeNarration.start(
+        'private-plan',
+        chapter: 0,
+        clip: 1,
+        positionMs: 42,
+        options: options,
+      );
+      expect((calls.single.arguments as Map)['options'], options);
+      expect(await NativeNarration.configure('native_owner', options), true);
+      expect(calls.last.method, 'nativeNarrationConfigure');
+      expect(calls.last.arguments, {
+        'owner': 'native_owner',
+        'options': options,
+      });
+    },
+  );
 
   test(
     'commits only after every chapter text and recipe has been written',

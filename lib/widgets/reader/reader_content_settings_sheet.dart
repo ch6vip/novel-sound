@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_config_values.dart';
@@ -188,6 +189,30 @@ class _ReaderContentEditorState extends State<_ReaderContentEditor> {
         ),
         if (widget.epub) ...[
           const ReaderSettingsSectionHeader(title: 'EPUB 原书排版'),
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+            ListTile(
+              key: const ValueKey('epub-engine'),
+              title: const Text('本书阅读引擎'),
+              subtitle: Text(
+                '${ReaderEpubEngine.from(layout).label}\n单栏分页优先使用 EpubFlux，滚动和双栏使用 WebView。加载失败时自动切换到备用引擎。',
+              ),
+              trailing: PopupMenuButton<ReaderEpubEngine>(
+                tooltip: '切换阅读引擎',
+                initialValue: ReaderEpubEngine.from(layout),
+                itemBuilder: (_) => [
+                  for (final engine in ReaderEpubEngine.values)
+                    PopupMenuItem(value: engine, child: Text(engine.label)),
+                ],
+                onSelected: (engine) => change(() async {
+                  final updated = layout.update({'engine': engine.name});
+                  await ReaderEpubLayoutPreferences.save(
+                    widget.bookId,
+                    updated,
+                  );
+                  layout = updated;
+                }, epubLayout: true),
+              ),
+            ),
           SwitchListTile(
             key: const ValueKey('epub-layout-publisher'),
             title: const Text('原书排版优先'),

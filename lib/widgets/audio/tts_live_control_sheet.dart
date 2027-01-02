@@ -265,10 +265,10 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
             ),
             Slider(
               key: const ValueKey('tts-live-rate-slider'),
-              value: rate.clamp(0.5, 3.0),
+              value: rate.clamp(0.5, 5.0),
               min: 0.5,
-              max: 3.0,
-              divisions: 25,
+              max: 5.0,
+              divisions: 45,
               label: '${rate.toStringAsFixed(1)}×',
               onChanged: (v) => setState(() => _draggingRate = v),
               onChangeEnd: (v) {
@@ -383,7 +383,7 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
               ],
             ),
             const SizedBox(height: 12),
-            if (tts.supportsMix) ...[
+            if (tts.supportsMix || tts.supportsNativeMix) ...[
               SettingsPresentation(
                 child: AudioSettingsCard(
                   child: SettingsRow(

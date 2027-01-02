@@ -51,7 +51,11 @@ class LegadoHttpTtsStore extends ChangeNotifier {
           for (final value in values) {
             if (value is Map) {
               try {
-                parsed.add(LegadoHttpTtsRule.fromJson(value));
+                parsed.add(
+                  LegadoHttpTtsRule.fromJson(value).copyWith(
+                    scriptAllowed: value['_localScriptConsent'] == true,
+                  ),
+                );
               } on FormatException {
                 // One malformed saved rule must not hide the remaining rules.
               }
@@ -119,12 +123,16 @@ class LegadoHttpTtsStore extends ChangeNotifier {
     );
   });
 
-  Future<void> select(String id) => _enqueue(() async {
-    if (!_rules.any((rule) => rule.id == id)) {
-      throw const FormatException('找不到所选 HTTP 朗读规则');
-    }
-    await _persist(_rules, selectedId: id);
-  });
+  Future<void> select(String id, {LegadoHttpTtsRule? expected}) =>
+      _enqueue(() async {
+        if (!_rules.any(
+          (rule) =>
+              rule.id == id && (expected == null || identical(rule, expected)),
+        )) {
+          throw const FormatException('找不到所选 HTTP 朗读规则');
+        }
+        await _persist(_rules, selectedId: id);
+      });
 
   Future<void> delete(String id) => _enqueue(() async {
     final wasSelected = _selectedId == id;
@@ -187,7 +195,14 @@ class LegadoHttpTtsStore extends ChangeNotifier {
     required String? selectedId,
   }) async {
     final preferences = await SharedPreferences.getInstance();
-    final encoded = jsonEncode([for (final rule in next) rule.toJson()]);
+    final encoded = jsonEncode([
+      for (final rule in next)
+        {
+          ...rule.toJson(),
+          if (rule.scriptAllowed && rule.script.isNotEmpty)
+            '_localScriptConsent': true,
+        },
+    ]);
     try {
       // Never persist a replacement before clearing consent. If the second
       // write fails, a retry can keep the old rule, but cannot keep using it.

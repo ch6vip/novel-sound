@@ -33,6 +33,8 @@ class AudioFloatingPlayer extends StatefulWidget {
     this.canMore = true,
     this.inReaderMenu = false,
     this.monochrome = false,
+    this.readAloud = false,
+    this.outputStarted = true,
     this.keyPrefix = 'audio-floating',
   });
 
@@ -64,6 +66,12 @@ class AudioFloatingPlayer extends StatefulWidget {
   final bool canMore;
   final bool inReaderMenu;
   final bool monochrome;
+
+  /// Uses the Legado NG mini player for the text read-aloud session.
+  final bool readAloud;
+
+  /// Confirmed by the read-aloud output bridge without changing play intent.
+  final bool outputStarted;
 
   /// 前缀给按钮的 key。悬浮胶囊与阅读菜单内那颗是同一个控件，同时存在时
   /// key 必须能区分，否则自动化只能靠出现顺序猜。
@@ -311,10 +319,12 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
       child: SizedBox.square(
         dimension: 42,
         child: _RotatingCover(
+          duration: Duration(seconds: widget.readAloud ? 16 : 10),
           animate:
               widget.visible &&
               widget.cover.isNotEmpty &&
               widget.playing &&
+              (!widget.readAloud || widget.outputStarted) &&
               !widget.loading &&
               !_reducedMotion &&
               !_closing,
@@ -412,7 +422,18 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                   // Official LOADING keeps the icon and swaps the ring for a
                   // rotating white sweep (`fa3/a.java:48-58`). The ring frame
                   // is not faded on close (`pn2/b0.java:288-314`).
-                  if (widget.loading)
+                  if (widget.loading && widget.readAloud)
+                    ReadAloudLoadingBars(
+                      color: ringInk,
+                      size: 20,
+                      mini: true,
+                      animate:
+                          !_reducedMotion &&
+                          _active &&
+                          widget.visible &&
+                          !_closing,
+                    )
+                  else if (widget.loading)
                     LoadingRing(
                       color: ringInk,
                       animate:
@@ -437,12 +458,19 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                         );
                       },
                     ),
-                  CustomPaint(
-                    size: const Size.square(16),
-                    painter: widget.playing
-                        ? PauseGlyph(controlInk)
-                        : PlayGlyph(controlInk),
-                  ),
+                  if (!widget.readAloud)
+                    CustomPaint(
+                      size: const Size.square(16),
+                      painter: widget.playing
+                          ? PauseGlyph(controlInk)
+                          : PlayGlyph(controlInk),
+                    )
+                  else if (!widget.loading)
+                    ReadAloudPlaybackGlyph(
+                      playing: widget.playing,
+                      color: controlInk,
+                      size: 20,
+                    ),
                 ],
               ),
             ),
@@ -489,6 +517,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.readAloud && !widget.inReaderMenu) {
+      return _ReadAloudMiniPlayer(source: widget);
+    }
     if (widget.inReaderMenu) return _readerMenuPlayer();
     final media = MediaQuery.of(context);
     final expressive = expressiveControls(context) && !_reducedMotion;
@@ -757,11 +788,552 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   );
 }
 
+// Adapted from Legado NG 18f1160b ReadAloudMiniPlayer.
+// SPDX-License-Identifier: GPL-3.0-or-later
+class _ReadAloudMiniPlayer extends StatefulWidget {
+  const _ReadAloudMiniPlayer({required this.source});
+  final AudioFloatingPlayer source;
+
+  @override
+  State<_ReadAloudMiniPlayer> createState() => _ReadAloudMiniPlayerState();
+}
+
+class _ReadAloudMiniPlayerState extends State<_ReadAloudMiniPlayer>
+    with WidgetsBindingObserver {
+  static const _height = 52.0;
+  static const _baseWidth = 143.0;
+  Timer? _autoDockTimer, _dockTimer, _preparationTimer, _loadingTimer;
+  bool _docked = false, _docking = false, _onRight = false;
+  bool _autoDockPending = true,
+      _preparationVisible = false,
+      _loadingVisible = false;
+  bool _active = true;
+  double _expandedX = 24, _vertical = 1;
+  Offset? _drag;
+  AudioFloatingPlayer get source => widget.source;
+  bool get _eink => source.monochrome || einkModeNotifier.value;
+  bool get _motion => !_eink && AppMotion.enabled(context);
+  bool get _ready => source.playing && !source.loading && source.outputStarted;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    einkModeNotifier.addListener(_onEinkChanged);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _active = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_ReadAloudMiniPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  void _onEinkChanged() {
+    if (!mounted) return;
+    setState(_sync);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    setState(() => _active = state == AppLifecycleState.resumed);
+    _sync();
+  }
+
+  void _cancelPreparation() {
+    _preparationTimer?.cancel();
+    _preparationTimer = null;
+    _loadingTimer?.cancel();
+    _loadingTimer = null;
+    _preparationVisible = false;
+    _loadingVisible = false;
+  }
+
+  void _sync() {
+    if (!source.visible || !_active) {
+      _autoDockTimer?.cancel();
+      _autoDockTimer = null;
+      _cancelPreparation();
+      return;
+    }
+    if (source.loading) {
+      _loadingTimer ??= Timer(const Duration(milliseconds: 120), () {
+        _loadingTimer = null;
+        if (mounted && source.loading && source.visible) {
+          setState(() => _loadingVisible = true);
+        }
+      });
+      _preparationTimer ??= Timer(const Duration(milliseconds: 500), () {
+        _preparationTimer = null;
+        if (mounted && source.loading && source.visible) {
+          setState(() => _preparationVisible = true);
+        }
+      });
+    } else {
+      _cancelPreparation();
+    }
+    if (!_ready || _drag != null) {
+      _autoDockTimer?.cancel();
+      _autoDockTimer = null;
+    } else if (_autoDockPending && !_docked && _autoDockTimer == null) {
+      _autoDockTimer = Timer(const Duration(milliseconds: 420), () {
+        _autoDockTimer = null;
+        if (mounted && source.visible && _ready && _active && _drag == null) {
+          _collapse();
+        }
+      });
+    }
+  }
+
+  void _collapse() {
+    _autoDockTimer?.cancel();
+    _autoDockTimer = null;
+    _dockTimer?.cancel();
+    setState(() {
+      _autoDockPending = false;
+      _docked = true;
+      _docking = _motion;
+      _drag = null;
+    });
+    if (_docking) {
+      _dockTimer = Timer(const Duration(milliseconds: 720), () {
+        _dockTimer = null;
+        if (mounted) setState(() => _docking = false);
+      });
+    }
+  }
+
+  void _expand() {
+    _dockTimer?.cancel();
+    _dockTimer = null;
+    setState(() {
+      _docked = false;
+      _docking = false;
+      _expandedX = _onRight ? double.infinity : 20;
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    einkModeNotifier.removeListener(_onEinkChanged);
+    _autoDockTimer?.cancel();
+    _dockTimer?.cancel();
+    _cancelPreparation();
+    super.dispose();
+  }
+
+  Widget _control({
+    required String suffix,
+    required String label,
+    required double width,
+    required VoidCallback? action,
+    VoidCallback? longPress,
+    required Widget child,
+  }) => Semantics(
+    key: ValueKey('${source.keyPrefix}-$suffix'),
+    button: true,
+    enabled: action != null,
+    label: label,
+    onTap: action,
+    onLongPress: longPress,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: action,
+      onLongPress: longPress,
+      child: SizedBox(
+        width: width,
+        height: 42,
+        child: Center(child: child),
+      ),
+    ),
+  );
+
+  Widget _capsule(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final contrast = MediaQuery.highContrastOf(context);
+    final ink = _eink ? Colors.black : colors.onSurface;
+    final fill = _eink ? Colors.white : colors.surfaceContainerHigh;
+    final placeholder = ColoredBox(
+      color: _eink || contrast ? fill : colors.primaryContainer,
+      child: Icon(
+        Icons.graphic_eq,
+        color: _eink || contrast ? ink : colors.onPrimaryContainer,
+        size: 22,
+      ),
+    );
+    final cover = ClipOval(
+      child: SizedBox.square(
+        dimension: 42,
+        child: _RotatingCover(
+          duration: const Duration(seconds: 16),
+          animate:
+              source.visible &&
+              _ready &&
+              _motion &&
+              _active &&
+              !_docked &&
+              source.cover.isNotEmpty,
+          child: source.cover.isEmpty
+              ? placeholder
+              : CachedNetworkImage(
+                  imageUrl: source.cover,
+                  cacheManager: PosterCache.instance,
+                  httpHeaders: PosterCacheFileService.coverHeaders,
+                  fit: BoxFit.cover,
+                  memCacheWidth: (42 * MediaQuery.devicePixelRatioOf(context))
+                      .ceil(),
+                  fadeInDuration: Duration.zero,
+                  placeholder: (_, _) => placeholder,
+                  errorWidget: (_, _, _) => placeholder,
+                ),
+        ),
+      ),
+    );
+    return Material(
+      key: ValueKey('${source.keyPrefix}-ng-island'),
+      color: _eink || contrast
+          ? fill
+          : Color.alphaBlend(colors.primary.withValues(alpha: .14), fill),
+      elevation: _eink || contrast ? 0 : 2,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: _eink || contrast ? ink : colors.outlineVariant,
+          width: _eink || contrast ? 1 : .5,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: _eink || contrast
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color.lerp(
+                      colors.primary,
+                      Colors.white,
+                      .30,
+                    )!.withValues(alpha: .38),
+                    colors.primary.withValues(alpha: .34),
+                    Color.lerp(
+                      colors.primary,
+                      Colors.black,
+                      .04,
+                    )!.withValues(alpha: .36),
+                  ],
+                ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(5, 5, 9, 5),
+          child: Row(
+            children: [
+              _control(
+                suffix: 'open',
+                label: '全屏朗读 ${source.title}',
+                width: 42,
+                action: source.onExpand ?? source.onOpen,
+                longPress: source.onOpen,
+                child: cover,
+              ),
+              const SizedBox(width: 7),
+              _control(
+                suffix: 'toggle',
+                label: _loadingVisible
+                    ? '正在准备朗读'
+                    : source.playing
+                    ? '暂停朗读'
+                    : '继续朗读',
+                width: 42,
+                action: source.canToggle ? source.onToggle : null,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: _eink || contrast
+                        ? fill
+                        : Colors.white.withValues(alpha: .08),
+                    shape: BoxShape.circle,
+                  ),
+                  child: SizedBox.square(
+                    dimension: 42,
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _eink || contrast
+                                ? ink
+                                : Colors.white.withValues(alpha: .58),
+                            width: _eink || contrast ? 1 : 2,
+                          ),
+                          gradient: _eink || contrast
+                              ? null
+                              : LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.white.withValues(alpha: .12),
+                                    Color.lerp(
+                                      colors.primary,
+                                      Colors.white,
+                                      .20,
+                                    )!.withValues(alpha: .10),
+                                  ],
+                                ),
+                        ),
+                        child: Center(
+                          child: _loadingVisible
+                              ? ReadAloudLoadingBars(
+                                  color: ink,
+                                  size: 20,
+                                  mini: true,
+                                  animate: _motion && _active && !_docked,
+                                )
+                              : ReadAloudPlaybackGlyph(
+                                  playing: source.playing,
+                                  color: ink,
+                                  size: 20,
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: ClipRect(
+                  child: AnimatedOpacity(
+                    opacity: _preparationVisible ? 1 : 0,
+                    duration: _motion
+                        ? const Duration(milliseconds: 280)
+                        : Duration.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 9, right: 1),
+                      child: Text(
+                        '准备朗读中…',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: ink, fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _control(
+                suffix: 'close',
+                label: '关闭朗读',
+                width: 30,
+                action: source.onClose,
+                child: ReadAloudControlGlyph(
+                  control: ReadAloudControl.close,
+                  color: ink,
+                  size: 14,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final contrast = media.highContrast;
+    final ink = _eink ? Colors.black : colors.onSurface;
+    return Visibility(
+      visible: source.visible,
+      maintainState: true,
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final available = bounds.maxWidth - media.viewPadding.horizontal - 16;
+          if (available < _baseWidth || bounds.maxHeight < _height + 16) {
+            return const SizedBox.shrink();
+          }
+          final barWidth = math.min(
+            available,
+            _baseWidth + (_preparationVisible ? 108 : 0),
+          );
+          final left = media.viewPadding.left + 8;
+          final right = math.max(
+            left,
+            bounds.maxWidth - media.viewPadding.right - barWidth - 8,
+          );
+          final top = media.viewPadding.top + 8;
+          final bottom = math.max(
+            top,
+            bounds.maxHeight -
+                _height -
+                math.max(
+                  108 + media.viewPadding.bottom,
+                  18 +
+                      math.max(
+                        media.viewPadding.bottom + source.bottomInset,
+                        media.viewInsets.bottom,
+                      ),
+                ),
+          );
+          final restY = top + (bottom - top) * _vertical;
+          Offset bounded(Offset value) =>
+              Offset(value.dx.clamp(left, right), value.dy.clamp(top, bottom));
+          final restX = _expandedX.isFinite
+              ? _expandedX.clamp(left, right)
+              : (right - 12).clamp(left, right);
+          final position = _drag == null
+              ? Offset(restX, restY)
+              : bounded(_drag!);
+          final collapsedX = _onRight ? bounds.maxWidth + 4 : -barWidth - 4;
+          void finishDrag() {
+            final dropped = _drag ?? position;
+            setState(() {
+              _expandedX = dropped.dx;
+              _vertical = bottom == top
+                  ? 1
+                  : ((dropped.dy - top) / (bottom - top)).clamp(0, 1);
+              _drag = null;
+            });
+            if (dropped.dx <= left + 4 || dropped.dx >= right - 4) {
+              _onRight = dropped.dx + barWidth / 2 > bounds.maxWidth / 2;
+              _collapse();
+            }
+          }
+
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                key: ValueKey('${source.keyPrefix}-ng-position'),
+                duration: !_motion || _drag != null
+                    ? Duration.zero
+                    : _docked
+                    ? const Duration(milliseconds: 720)
+                    : const Duration(milliseconds: 220),
+                curve: _docked
+                    ? const Cubic(.4, 0, .2, 1)
+                    : const Cubic(.2, 0, 0, 1),
+                left: _docked ? collapsedX : position.dx,
+                top: position.dy,
+                width: barWidth,
+                height: _height,
+                child: ExcludeSemantics(
+                  excluding: _docked,
+                  child: IgnorePointer(
+                    ignoring: _docked,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onPanStart: (_) {
+                        _autoDockTimer?.cancel();
+                        _autoDockTimer = null;
+                        setState(() {
+                          _autoDockPending = false;
+                          _drag = position;
+                        });
+                      },
+                      onPanUpdate: (details) => setState(
+                        () => _drag = bounded(
+                          (_drag ?? position) + details.delta,
+                        ),
+                      ),
+                      onPanEnd: (_) => finishDrag(),
+                      onPanCancel: finishDrag,
+                      child: _capsule(context),
+                    ),
+                  ),
+                ),
+              ),
+              if (_docked && !_docking)
+                Positioned(
+                  left: _onRight
+                      ? bounds.maxWidth - media.viewPadding.right - 40
+                      : media.viewPadding.left,
+                  top: position.dy,
+                  width: 40,
+                  height: _height,
+                  child: Semantics(
+                    button: true,
+                    label: '展开朗读控制',
+                    onTap: _expand,
+                    child: GestureDetector(
+                      key: ValueKey('${source.keyPrefix}-edge-handle'),
+                      behavior: HitTestBehavior.opaque,
+                      excludeFromSemantics: true,
+                      onTap: _expand,
+                      child: Align(
+                        alignment: _onRight
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: ClipRect(
+                          child: Align(
+                            widthFactor: .6,
+                            alignment: _onRight
+                                ? Alignment.centerLeft
+                                : Alignment.centerRight,
+                            child: Container(
+                              width: 20,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: _eink
+                                    ? Colors.white
+                                    : colors.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: _eink || contrast
+                                      ? ink
+                                      : colors.outlineVariant,
+                                ),
+                              ),
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left: _onRight ? 0 : 8,
+                                  right: _onRight ? 8 : 0,
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.contain,
+                                  child: Icon(
+                                    _onRight
+                                        ? Icons.chevron_left
+                                        : Icons.chevron_right,
+                                    color: ink,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 /// The wide now-playing bar has a static cover and must not schedule frames.
 class _RotatingCover extends StatefulWidget {
-  const _RotatingCover({required this.animate, required this.child});
+  const _RotatingCover({
+    required this.animate,
+    required this.child,
+    this.duration = const Duration(seconds: 10),
+  });
   final bool animate;
   final Widget child;
+  final Duration duration;
 
   @override
   State<_RotatingCover> createState() => _RotatingCoverState();
@@ -771,7 +1343,7 @@ class _RotatingCoverState extends State<_RotatingCover>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final _rotation = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 10),
+    duration: widget.duration,
   );
 
   @override

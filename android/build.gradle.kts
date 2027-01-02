@@ -1,5 +1,14 @@
 allprojects {
     repositories {
+        exclusiveContent {
+            forRepository {
+                maven {
+                    url = rootProject.file("../third_party/epubflux").toURI()
+                    metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
+                }
+            }
+            filter { includeGroup("dev.epubflux") }
+        }
         val useMirrors = providers.environmentVariable("FQAPP_USE_MAVEN_MIRRORS")
             .orNull?.equals("false", ignoreCase = true) != true
         if (useMirrors) {

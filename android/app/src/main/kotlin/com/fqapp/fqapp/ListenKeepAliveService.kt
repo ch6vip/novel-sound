@@ -23,6 +23,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import com.fqapp.fqapp.readaloud.ReadAloudPlaybackPolicy
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
@@ -359,7 +360,7 @@ class ListenKeepAliveService : Service() {
         // of the visible notification fields have changed.
         refreshNotification(now)
         try {
-            wakeLease.update(progress.playWhenReady)
+            wakeLease.update(progress.playWhenReady && ReadAloudPlaybackPolicy.shouldHoldWake(mediaSession.owner))
         } catch (error: RuntimeException) {
             Log.w("ListenKeepAlive", "Wake protection unavailable", error)
         }

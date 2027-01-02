@@ -311,6 +311,25 @@ void main() {
     },
   );
 
+  test('parallel cold opens share one schema and one migrated rule', () async {
+    await prefs.setString(key, jsonEncode([source.toJson()]));
+    final stores = [
+      store,
+      for (var i = 0; i < 7; i++) LegadoSourceStore.forDatabase(path),
+    ];
+    for (final instance in stores.skip(1)) {
+      addTearDown(instance.resetForTest);
+    }
+    await Future.wait(stores.map((instance) => instance.init()));
+    for (final instance in stores) {
+      expect(instance.sources.single.jsLib, source.jsLib);
+    }
+    final db = sqlite3.open(path);
+    addTearDown(db.close);
+    expect(db.select('SELECT id FROM rules'), hasLength(1));
+    expect(db.select('SELECT revision FROM state').single['revision'], 0);
+  });
+
   test(
     'concurrent migration runs once and competing writers cannot mix results',
     () async {
