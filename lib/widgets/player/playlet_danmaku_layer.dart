@@ -157,6 +157,9 @@ class DanmakuTimeline extends ChangeNotifier {
   }
 
   DanmakuLoadResult _trim(int focusMs) {
+    // An empty response is not an eviction. Reporting it as one discards
+    // the server cursor and makes the player refetch the current window.
+    if (entries.isEmpty) return DanmakuLoadResult.kept(entries);
     final before = entries.length;
     final behindCut = focusMs - retainBehindMs;
     entries.removeWhere((entry) => entry.offsetMs < behindCut);

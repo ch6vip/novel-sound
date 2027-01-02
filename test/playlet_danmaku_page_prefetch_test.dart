@@ -191,6 +191,100 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('playing heartbeats respect the eight-attempt retry budget', (
+    tester,
+  ) async {
+    final fetch = _DanmakuFetch();
+    final player = ControlledNativePlayer()
+      ..totalDuration = const Duration(minutes: 2);
+    await mount(tester, fetch: fetch, players: [player]);
+    for (var attempt = 0; attempt < 8; attempt++) {
+      fetch.calls[attempt].completeError(
+        StateError('temporary upstream failure'),
+      );
+      await _flush(tester);
+      player.emitPosition(Duration(seconds: attempt + 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(fetch.requests, hasLength(attempt + 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      await _flush(tester);
+    }
+    for (var second = 10; second < 25; second++) {
+      player.emitPosition(Duration(seconds: second));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(fetch.requests, hasLength(8));
+    await unmount(tester);
+  });
+
+  testWidgets('a slow terminal first page does not send queued heartbeats', (
+    tester,
+  ) async {
+    final fetch = _DanmakuFetch();
+    final player = ControlledNativePlayer()
+      ..totalDuration = const Duration(minutes: 2);
+    await mount(tester, fetch: fetch, players: [player]);
+    player.emitPosition(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    player.emitPosition(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 1));
+    fetch.calls.single.complete(pageOf(hasMore: false, nextQueryMs: 64000));
+    await _flush(tester);
+    expect(fetch.requests, hasLength(1));
+    player.emitPosition(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    expect(fetch.requests, hasLength(1));
+    await unmount(tester);
+  });
+
+  testWidgets('首个时间窗无弹幕时，下一段的文字按媒体时间进入播放页', (tester) async {
+    final fetch = _DanmakuFetch();
+    final player = ControlledNativePlayer()
+      ..totalDuration = const Duration(minutes: 2);
+    await mount(tester, fetch: fetch, players: [player]);
+    fetch.calls.single.complete(
+      PlayletCommentPage.fromDanmakuPayload({
+        'data': {
+          'data_list': [],
+          'common_list_info': {
+            'has_more': 1,
+            'cursor': '{"end_offset_time":30000}',
+          },
+        },
+      }),
+    );
+    await _flush(tester);
+    player.emitPosition(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 1));
+    expect(fetch.requests.last.startOffsetMs, 30000);
+    fetch.calls.last.complete(
+      PlayletCommentPage.fromDanmakuPayload({
+        'data': {
+          'common_list_info': {'has_more': false},
+          'data_list': [
+            {
+              'comment': {
+                'comment_id': 'later',
+                'common': {
+                  'content': {'text': '前方高能'},
+                },
+                'offset_time': 31500,
+              },
+            },
+          ],
+        },
+      }),
+    );
+    await _flush(tester);
+    final bubble = find.byKey(const ValueKey('danmaku-later'));
+    expect(bubble, findsNothing);
+    player.emitPosition(const Duration(seconds: 32));
+    await tester.pump(const Duration(milliseconds: 100));
+    await _flush(tester);
+    expect(bubble, findsOneWidget);
+    await unmount(tester);
+  });
+
   testWidgets('a paused drag seek refetches at the target with fresh cursor', (
     tester,
   ) async {
@@ -225,6 +319,66 @@ void main() {
     expect(seek.cursor, '');
     await unmount(tester);
   });
+
+  testWidgets(
+    'returning from a terminal seek restores the earlier playback window',
+    (tester) async {
+      final fetch = _DanmakuFetch();
+      final player = ControlledNativePlayer()
+        ..totalDuration = const Duration(minutes: 3);
+      await mount(tester, fetch: fetch, players: [player]);
+      fetch.calls.single.complete(
+        pageOf(hasMore: true, cursor: 'first', nextQueryMs: 64000),
+      );
+      await _flush(tester);
+      await player.pause();
+      await _flush(tester);
+
+      // Native seek completes before chrome notifies PlayerPage, as in the
+      // gesture/seek-bar entry point (the gesture path is covered above).
+      Future<void> seek(int seconds) async {
+        final target = Duration(seconds: seconds);
+        await player.seek(target);
+        tester
+            .widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome))
+            .onSeeked!(target);
+        await _flush(tester);
+      }
+
+      await seek(150);
+      expect(fetch.requests.last.startOffsetMs, 150000);
+      fetch.calls.last.complete(
+        pageOf(hasMore: false, cursor: 'terminal', nextQueryMs: 180000),
+      );
+      await _flush(tester);
+      await seek(10);
+      expect(fetch.requests, hasLength(2));
+      await player.play();
+      player.emitPosition(const Duration(seconds: 11));
+      await tester.pump(const Duration(seconds: 1));
+      expect(fetch.requests, hasLength(3));
+      expect(fetch.requests.last.startOffsetMs, 64000);
+      expect(fetch.requests.last.cursor, isEmpty);
+      fetch.calls.last.complete(
+        pageOf(
+          hasMore: true,
+          cursor: 'middle',
+          nextQueryMs: 128000,
+          comments: [d('middle', 65000)],
+        ),
+      );
+      await _flush(tester);
+      player.emitPosition(const Duration(seconds: 65));
+      await tester.pump(const Duration(seconds: 1));
+      expect(fetch.requests.last.startOffsetMs, 128000);
+      expect(fetch.requests.last.cursor, 'middle');
+      final layer = tester.widget<PlayletDanmakuLayer>(
+        find.byType(PlayletDanmakuLayer),
+      );
+      expect(layer.entries.map((e) => e.id), contains('middle'));
+      await unmount(tester);
+    },
+  );
 
   testWidgets('switching episodes drops the stale response and loads anew', (
     tester,

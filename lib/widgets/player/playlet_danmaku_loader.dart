@@ -104,6 +104,11 @@ class DanmakuLoader {
   DanmakuFetchRequest? _inflight;
   Timer? _retryTimer;
   int _epoch = 0;
+  int _latestPositionMs = 0;
+  int _chainStartMs = 0;
+  int _chainEndMs = 0;
+  DanmakuFetchRequest? _reselectedInflight;
+  int _inflightEpoch = -1;
 
   /// 测试观察用：当前是否有请求在飞。
   bool get fetching => _fetching;
@@ -115,6 +120,9 @@ class DanmakuLoader {
   /// 切集/首集：整池作废（官方 `w()`），随后按起始时间发首批请求。
   void reset({required String vid, int startMs = 0}) {
     _vid = vid;
+    _latestPositionMs = startMs < 0 ? 0 : startMs;
+    _chainStartMs = _chainEndMs = _latestPositionMs;
+    _reselectedInflight = null;
     _generation++;
     _cancelRetry();
     _covered.clear();
@@ -143,9 +151,38 @@ class DanmakuLoader {
   /// 重置；这里统一为每次 seek 给满预算，保证拖动总能拿到附近弹幕）。
   void onSeek(int targetMs) {
     if (_disposed || !_enabled || _vid.isEmpty || targetMs < 0) return;
-    if (_coveredAt(targetMs)) {
-      // 目标已有数据。旧失败重试不能再发出去改游标。
+    _latestPositionMs = targetMs;
+    final covered = _coveredSpanAt(targetMs);
+    if (covered != null) {
+      // A seek is a new intent even when its target is cached. In particular,
+      // neither a queued distant seek nor that branch's terminal cursor may
+      // control playback after the user has returned to an earlier window.
+      final sameChain =
+          (targetMs >= _chainStartMs && targetMs < _chainEndMs) ||
+          (covered.startSec <= _chainStartMs ~/ 1000 &&
+              _chainStartMs ~/ 1000 <= covered.endSec);
+      final followsChain =
+          _inflight?.reason == DanmakuRequestReason.prefetch &&
+          _inflight?.startOffsetMs == _chainEndMs &&
+          _inflight?.cursor == _cursor;
+      final keepInflight =
+          _inflightEpoch == _epoch ||
+          (_inflight != null && identical(_reselectedInflight, _inflight)) ||
+          followsChain;
       _cancelRetry();
+      _queued = null;
+      _retriesLeft = _maxRetries;
+      _reselectedInflight = sameChain && keepInflight ? _inflight : null;
+      if (!sameChain) {
+        _hasMore = true;
+        _cursor = '';
+        _chainStartMs = covered.startSec * 1000;
+        _chainEndMs = covered.endSec * 1000;
+        // Resume the earlier branch from its cache boundary, not from the
+        // later branch's terminal cursor. Preserve a current chain's pending
+        // cursor/terminal page instead of unnecessarily fetching its tail.
+        _pendingPrefetch = (startMs: _chainStartMs, endMs: _chainEndMs);
+      }
       return;
     }
     final inflight = _inflight;
@@ -155,12 +192,16 @@ class DanmakuLoader {
         inflight.startOffsetMs ~/ 1000 == targetMs ~/ 1000 &&
         (inflight.reason == DanmakuRequestReason.initial ||
             inflight.reason == DanmakuRequestReason.seek)) {
-      // 首批或上一次 seek 已经在要这个时间点。不重排，也不作废它的
-      // 失败重试：历史恢复会在 reset 之后再回调一次同一秒的 seek。
+      // Returning to the in-flight initial/seek target supersedes a queued
+      // distant seek, while retaining this request and its eventual retry.
+      _queued = null;
+      _cancelRetry();
+      _reselectedInflight = inflight;
       return;
     }
     // 失败后的 1 秒重试窗口里如果已经发生 seek，旧位置不能再发出去。
     _cancelRetry();
+    _reselectedInflight = null;
     _hasMore = true;
     _retriesLeft = _maxRetries;
     _submit(
@@ -177,7 +218,8 @@ class DanmakuLoader {
   /// 进入待预取区间则补拉下一批；落在未覆盖处则按当前位置补数。
   void onProgress(int positionMs) {
     if (_disposed || !_enabled || _vid.isEmpty || positionMs < 0) return;
-    if (!_hasMore) return;
+    _latestPositionMs = positionMs;
+    if (!_hasMore || _retriesLeft <= 0 || _retryTimer != null) return;
     final pending = _pendingPrefetch;
     if (pending != null &&
         positionMs >= pending.startMs &&
@@ -292,7 +334,10 @@ class DanmakuLoader {
   /// （快速连续 seek 只补最终目标）；非 seek 意图互相替换，但不顶掉
   /// 已排队的 seek（进度类的需求下一秒心跳会重新推导）。
   void _submit(DanmakuFetchRequest request) {
-    if (_disposed) return;
+    if (_disposed || _retriesLeft <= 0) return;
+    if (_retryTimer != null && request.reason != DanmakuRequestReason.seek) {
+      return;
+    }
     if (_fetching) {
       final current = _queued;
       final currentIsSeek = current?.reason == DanmakuRequestReason.seek;
@@ -307,12 +352,19 @@ class DanmakuLoader {
   }
 
   Future<void> _dispatch(DanmakuFetchRequest request) async {
-    if (_disposed || !_enabled) return;
+    if (_disposed || !_enabled || _retriesLeft <= 0) return;
     _cancelRetry();
     final generation = _generation;
     final epoch = _epoch;
     _fetching = true;
     _inflight = request;
+    _inflightEpoch = epoch;
+    if (request.reason == DanmakuRequestReason.initial ||
+        request.reason == DanmakuRequestReason.seek ||
+        request.startOffsetMs > _chainEndMs ||
+        request.startOffsetMs < _chainStartMs) {
+      _chainStartMs = _chainEndMs = request.startOffsetMs;
+    }
     PlayletCommentPage page;
     try {
       page = await fetch(request);
@@ -322,16 +374,25 @@ class DanmakuLoader {
       if (_disposed || generation != _generation) return;
       _fetching = false;
       if (identical(_inflight, request)) _inflight = null;
-      if (_retriesLeft > 0) {
-        _retriesLeft--;
+      final currentIntent =
+          epoch == _epoch || identical(_reselectedInflight, request);
+      _reselectedInflight = null;
+      if (!currentIntent) {
+        // A newer seek already retired this request, including a seek back
+        // into cached data. Only a still-current queued intent may continue.
+        _drainQueued();
+        return;
+      }
+      // A heartbeat must not bypass the delay or resurrect an exhausted
+      // budget. Queued progress will be derived again after a successful page.
+      if (_queued?.reason != DanmakuRequestReason.seek) _queued = null;
+      if (_retriesLeft > 0) _retriesLeft--;
+      if (_enabled && _retriesLeft > 0) {
+        final retryEpoch = _epoch;
         _retryTimer = Timer(_retryDelay, () {
           _retryTimer = null;
           if (_disposed || !_enabled || generation != _generation) return;
-          if (epoch != _epoch) return;
-          // 预算用尽就不再重试（官方在 tryRequest 入口按 n<=0 拦截）。
-          if (_retriesLeft <= 0) return;
-          // 失败按原意图重试；排队里有更新意图（如更新的 seek）则优先它。
-          // 走 _submit 保持单飞：定时器等待期间可能有新请求已经起飞。
+          if (retryEpoch != _epoch || _retriesLeft <= 0) return;
           final retry = _queued ?? request;
           _queued = null;
           _submit(retry);
@@ -343,30 +404,62 @@ class DanmakuLoader {
     _fetching = false;
     if (identical(_inflight, request)) _inflight = null;
     _retriesLeft = _maxRetries;
-    _hasMore = page.hasMore;
-    _cursor = page.cursor;
+    final currentIntent =
+        epoch == _epoch || identical(_reselectedInflight, request);
+    _reselectedInflight = null;
+    if (currentIntent) {
+      _hasMore = page.hasMore;
+      _cursor = page.cursor;
+    }
     final endMs = page.nextQueryMs > request.startOffsetMs
         ? page.nextQueryMs
         : request.startOffsetMs + _fallbackSpanMs;
     _addCovered(request.startOffsetMs, endMs);
-    if (_hasMore && page.nextQueryMs > request.startOffsetMs) {
+    if (currentIntent) _chainEndMs = endMs;
+    if (currentIntent && _hasMore && page.nextQueryMs > request.startOffsetMs) {
       _pendingPrefetch = (startMs: request.startOffsetMs, endMs: endMs);
-    } else {
+    } else if (currentIntent) {
       _pendingPrefetch = null;
     }
     onLoad?.call(page.comments);
+    _drainQueued();
+  }
+
+  void _drainQueued() {
     final next = _queued;
     _queued = null;
-    if (next != null) _dispatch(next);
+    if (next == null || !_enabled || _disposed) return;
+    if (next.reason == DanmakuRequestReason.seek) {
+      _dispatch(next);
+    } else if (next.reason == DanmakuRequestReason.prefetch &&
+        _hasMore &&
+        !_coveredAt(next.startOffsetMs) &&
+        _pendingPrefetch == null) {
+      _submit(
+        DanmakuFetchRequest(
+          vid: _vid,
+          startOffsetMs: next.startOffsetMs,
+          cursor: _cursor,
+          reason: DanmakuRequestReason.prefetch,
+        ),
+      );
+    } else {
+      // The completed response may cover a heartbeat that queued while it
+      // was in flight, or may end that pagination chain. Re-derive the next
+      // request with the new cursor instead of sending the stale snapshot.
+      onProgress(_latestPositionMs);
+    }
   }
 
   /// 官方秒粒度判定（`list/a.p()`）：`start <= t/1000 < end`。
-  bool _coveredAt(int positionMs) {
+  bool _coveredAt(int positionMs) => _coveredSpanAt(positionMs) != null;
+
+  _CoveredSpan? _coveredSpanAt(int positionMs) {
     final sec = positionMs ~/ 1000;
     for (final span in _covered) {
-      if (span.startSec <= sec && sec < span.endSec) return true;
+      if (span.startSec <= sec && sec < span.endSec) return span;
     }
-    return false;
+    return null;
   }
 
   /// 合并重叠/相接区间并保持有序（官方 `list/a.q()`）。

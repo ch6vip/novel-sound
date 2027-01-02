@@ -28,6 +28,16 @@ void main() {
       expect(timeline.needsReload, isFalse);
     });
 
+    test('an empty window is not the same as evicting all old entries', () {
+      final timeline = DanmakuTimeline();
+      expect(timeline.load([], focusMs: 0).dropped, isFalse);
+      timeline.load([danmaku('old', 100)], focusMs: 0);
+      final result = timeline.load([], focusMs: 1000000);
+      expect(result.emptied, isTrue);
+      expect(result.droppedBehind, isTrue);
+      timeline.dispose();
+    });
+
     test('loading the same episode twice de-duplicates by id', () {
       final timeline = DanmakuTimeline();
       timeline.load([danmaku('d1', 1000), danmaku('d2', 2000)]);

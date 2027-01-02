@@ -9,6 +9,8 @@
 /// 证据见 .agents/notes/proposed/architecture/2026-09-25-f04-official-evidence.md。
 library;
 
+import 'dart:convert';
+
 import 'book_comment.dart';
 import 'comment_image.dart';
 
@@ -192,7 +194,11 @@ class PlayletComment {
       // `CommentExpand.java` 的 `@SerializedName("offset_time")`，
       // 消费点 `VideoComment.getOffsetTime()`（`com/dragon/community/impl/
       // model/VideoComment.java:107-113`）。`offset` 只是历史的兜底拼写。
-      offsetMs: _int(expandMap['offset_time'] ?? expandMap['offset']),
+      offsetMs: _int(
+        expandMap['offset_time'] ??
+            commentMap['offset_time'] ??
+            expandMap['offset'],
+      ),
       userDigg: base.userDigg,
     );
   }
@@ -264,7 +270,10 @@ class PlayletCommentPage {
   }
 
   /// 弹幕取数用同一个响应形状，只是时间点也要读出来。
-  static PlayletCommentPage fromDanmakuPayload(Map<String, dynamic> payload) {
+  static PlayletCommentPage fromDanmakuPayload(
+    Map<String, dynamic> payload, {
+    int startOffsetMs = 0,
+  }) {
     final code = payload['code'];
     if (code != null && code != 0 && code != 200) {
       return const PlayletCommentPage();
@@ -284,12 +293,43 @@ class PlayletCommentPage {
     }
     final extra = page['extra'];
     final extraMap = extra is Map ? extra : const {};
+    // Preserve opaque cursor strings verbatim. Object cursors must be sent
+    // as JSON, not Dart's Map.toString() representation.
+    final rawCursor = infoMap['cursor'];
+    final cursor = rawCursor is Map
+        ? jsonEncode(rawCursor)
+        : _string(rawCursor);
+    var next = _int(extraMap['next_query_danmaku_list_time']);
+    if (cursor.startsWith('{')) {
+      try {
+        final fields = rawCursor is Map ? rawCursor : jsonDecode(cursor);
+        if (fields is Map) {
+          for (final key in ['end_offset_time', 'next_offset_time', 'offset']) {
+            final candidate = _int(fields[key]);
+            // Some cursors echo the current boundary before the next one.
+            if (candidate <= 0 || candidate <= startOffsetMs) continue;
+            if (candidate > next) next = candidate;
+            break;
+          }
+        }
+      } on FormatException {
+        // An opaque continuation token need not be valid JSON.
+      }
+    }
+    // Empty windows can precede a populated one. An explicit end always
+    // wins; infer continuation only from a strictly advancing boundary.
+    final more = infoMap['has_more'];
+    final hasMore = switch (more) {
+      true || 1 || '1' || 'true' => true,
+      null => next > startOffsetMs,
+      _ => false,
+    };
     return PlayletCommentPage(
       comments: List.unmodifiable(comments),
       totalCount: _int(infoMap['total']),
-      hasMore: infoMap['has_more'] == true,
-      cursor: _string(infoMap['cursor']),
-      nextQueryMs: _int(extraMap['next_query_danmaku_list_time']),
+      hasMore: hasMore,
+      cursor: cursor,
+      nextQueryMs: next,
     );
   }
 }

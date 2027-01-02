@@ -1573,14 +1573,19 @@ class ApiClient {
       _url('/api/v1/videos/${Uri.encodeComponent(vid)}/danmaku', {
         'series_id': seriesId,
         'start_offset_time': '$startOffsetMs',
-        'playlet_item_duration': '${duration.inSeconds}',
+        // Before metadata arrives, old cores would forward a zero-length window.
+        'playlet_item_duration':
+            '${duration.inSeconds > 0 ? duration.inSeconds : 3600}',
         if (cursor.isNotEmpty) 'cursor': cursor,
       }),
     );
     return _dramaResponse(
       response,
       DramaEndpoint.danmaku,
-      PlayletCommentPage.fromDanmakuPayload,
+      (payload) => PlayletCommentPage.fromDanmakuPayload(
+        payload,
+        startOffsetMs: startOffsetMs,
+      ),
     );
   }
 
@@ -2563,6 +2568,22 @@ Future<T> _dramaResponse<T>(
   try {
     final (result, drift) = await Isolate.run(() {
       final map = _decodeEnvelope(status, bytes);
+      if (endpoint == DramaEndpoint.danmaku) {
+        final base = map['BaseResp'];
+        for (final rawCode in [
+          map['code'],
+          map['Code'],
+          if (base is Map) base['StatusCode'],
+        ]) {
+          final code = rawCode is int ? rawCode : int.tryParse('$rawCode');
+          if (code != null && code != 0 && code != 200) {
+            throw ApiException(
+              '${map['message'] ?? map['Message'] ?? (base is Map ? base['StatusMessage'] : null) ?? '请求失败'}',
+              upstreamCode: code,
+            );
+          }
+        }
+      }
       return (
         parse(map),
         dramaDrift(endpoint, map, requestedSeriesId: requestedSeriesId),
