@@ -2404,10 +2404,8 @@ void main() {
     await _flush(tester);
     expect(find.text('2 / 3'), findsOneWidget);
 
-    // 冷却按真实时钟计（DateTime.now），用真实等待越过 600ms。
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 700)),
-    );
+    // Advance the same clock as the cooldown, independent of host load.
+    await tester.pump(const Duration(milliseconds: 600));
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
     await _flush(tester);
     expect(find.text('3 / 3'), findsOneWidget);

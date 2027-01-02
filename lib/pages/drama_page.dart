@@ -502,7 +502,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   /// 上次滚轮切剧的时刻（桌面 feed）：一格滚轮常连发多个信号事件，
   /// 冷却内的都丢弃，保证一次滚动只切一条。
-  DateTime? _lastWheelSwitchAt;
+  Timer? _wheelCooldown;
 
   /// Whether the containing route still shows this page (TickerMode). The bottom
   /// bar mutes a hidden destination instead of unmounting it.
@@ -835,6 +835,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   void dispose() {
+    _wheelCooldown?.cancel();
     DramaCalendarPage.unregisterPlayback(context);
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.removeListener(_desktopFullscreenChanged);
@@ -2675,13 +2676,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 时不响应，滚轮留给上层页面。
   void _desktopWheelDrama(List<MediaItem> items, int delta) {
     if (_modalOpen) return;
-    final now = DateTime.now();
-    final last = _lastWheelSwitchAt;
-    if (last != null &&
-        now.difference(last) < const Duration(milliseconds: 600)) {
-      return;
-    }
-    _lastWheelSwitchAt = now;
+    if (_wheelCooldown?.isActive ?? false) return;
+    _wheelCooldown = Timer(const Duration(milliseconds: 600), () {
+      _wheelCooldown = null;
+    });
     _desktopNextDrama(items, delta);
   }
 
