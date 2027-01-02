@@ -180,7 +180,7 @@ class NativePlayerPlugin internal constructor(
     private val handler = Handler(Looper.getMainLooper())
     private var readAloudLoudness: ReadAloudLoudnessTasks? = null
     private var readAloudPcm: ReadAloudPcmBridge? = null
-    private var narrationCacheClient = java.util.UUID.randomUUID().toString()
+    private var narrationCacheClient: NativeNarrationCacheTasks.Client? = null
 
     private fun pcmBridge(): ReadAloudPcmBridge = readAloudPcm ?: ReadAloudPcmBridge(
         File(flutterBinding.applicationContext.cacheDir, "native-narration/audio"),
@@ -254,7 +254,6 @@ class NativePlayerPlugin internal constructor(
     )
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        narrationCacheClient = java.util.UUID.randomUUID().toString()
         attachedToEngine = true
         instance = this
         flutterBinding = binding
@@ -383,7 +382,8 @@ class NativePlayerPlugin internal constructor(
             it.close()
         }
         readAloudPcm = null
-        NativeNarrationCacheTasks.closeClient(binding.applicationContext, narrationCacheClient)
+        narrationCacheClient?.let { NativeNarrationCacheTasks.closeClient(it) }
+        narrationCacheClient = null
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
         eventSink = null
@@ -570,7 +570,8 @@ class NativePlayerPlugin internal constructor(
                     result.error("NATIVE_NARRATION_CACHE", "共享缓存参数无效", null)
                     return
                 }
-                NativeNarrationCacheTasks.shared(flutterBinding.applicationContext, narrationCacheClient,
+                val client = narrationCacheClient ?: NativeNarrationCacheTasks.Client().also { narrationCacheClient = it }
+                NativeNarrationCacheTasks.shared(flutterBinding.applicationContext, client,
                     session, operation, path, pins, budget, call.method == "nativeNarrationCacheBegin") { value, error ->
                     if (error == null) result.success(value) else result.error("NATIVE_NARRATION_CACHE", error, null)
                 }

@@ -9,6 +9,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationSharedCacheTest {
+    @Test fun workerReleasesOnlyTheDirectoryUsedBeforeDetach() = withCache { root, external ->
+        val unused = NativeNarrationCacheTasks.Client()
+        unused.closed = true
+        unused.release()
+        val client = NativeNarrationCacheTasks.Client()
+        val clip = dartAudio(external, 'a', 40, 1000)
+        val owner = client.owner(root, "dart")
+        NativeNarrationCache.beginDart(root, external, owner, 1, setOf(clip.path), 0)
+        NativeNarrationCache.endDart(root, external, owner, 1, setOf(clip.path), 0)
+        assertTrue(clip.exists())
+        client.closed = true
+        client.release()
+        assertFalse(clip.exists())
+        assertThrows(IllegalStateException::class.java) { client.owner(root, "late") }
+    }
+
     @Test fun dartTransactionProtectsCompleteAudioAndTemporaryWritesUntilEnd() = withCache { root, external ->
         val owner = "transaction-${root.name}/dart"
         val clip = dartAudio(external, 'a', 40, 1000)

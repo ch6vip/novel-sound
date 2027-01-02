@@ -13,7 +13,26 @@ import java.util.concurrent.TimeUnit
 internal object NativeNarrationCacheTasks {
     private val worker = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>())
     private val main = Handler(Looper.getMainLooper())
-    private val closedClients = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Only engines that actually use the shared cache own a client. Pending
+    // jobs keep their own client alive until the serial worker drains them.
+    class Client {
+        private val id = java.util.UUID.randomUUID().toString()
+        @Volatile var closed = false
+        private var root: File? = null
+
+        // Both methods run on the same worker. Detach never needs a new
+        // Context lookup or disk access on the platform thread.
+        fun owner(directory: File, session: String): String {
+            check(!closed)
+            if (root == null) root = directory
+            check(root == directory)
+            return "$id/$session"
+        }
+
+        fun release() {
+            root?.let { NativeNarrationCache.releaseDartClient(it, id) }
+        }
+    }
 
     fun configuredCapacity(context: Context, fallback: Long?): Long {
         val stored = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -23,12 +42,11 @@ internal object NativeNarrationCacheTasks {
             ?: fallback?.takeIf { it >= 0 } ?: (5L * 1024 * 1024 * 1024)
     }
 
-    fun shared(context: Context, client: String, session: String, operation: Long, path: String,
+    fun shared(application: Context, client: Client, session: String, operation: Long, path: String,
         pins: List<String>, budget: Long, begin: Boolean, done: (Boolean?, String?) -> Unit) {
-        val application = context.applicationContext
         worker.execute {
             try {
-                check(client !in closedClients)
+                check(!client.closed)
                 require(session.matches(Regex("[a-zA-Z0-9_-]{1,100}")) && operation >= 0 && budget >= 0)
                 val root = File(application.cacheDir, "native-narration/audio")
                 val external = File(application.cacheDir, "fq-http-tts-cache-v1")
@@ -38,8 +56,9 @@ internal object NativeNarrationCacheTasks {
                     return@execute
                 }
                 val configured = configuredCapacity(application, budget)
-                if (begin) NativeNarrationCache.beginDart(root, external, "$client/$session", operation, pins.toSet(), configured)
-                else NativeNarrationCache.endDart(root, external, "$client/$session", operation, pins.toSet(), configured)
+                val owner = client.owner(root, session)
+                if (begin) NativeNarrationCache.beginDart(root, external, owner, operation, pins.toSet(), configured)
+                else NativeNarrationCache.endDart(root, external, owner, operation, pins.toSet(), configured)
                 main.post { try { done(true, null) } catch (_: RuntimeException) { /* Engine detached. */ } }
             } catch (_: Exception) {
                 main.post { try { done(null, "共享朗读缓存维护失败") } catch (_: RuntimeException) { /* Engine detached. */ } }
@@ -47,11 +66,10 @@ internal object NativeNarrationCacheTasks {
         }
     }
 
-    fun closeClient(context: Context, client: String) {
-        closedClients.add(client)
-        val root = File(context.applicationContext.cacheDir, "native-narration/audio")
+    fun closeClient(client: Client) {
+        client.closed = true
         worker.execute {
-            try { NativeNarrationCache.releaseDartClient(root, client) }
+            try { client.release() }
             catch (error: Exception) {
                 Log.w("NarrationCache", "client cleanup failed (${error.javaClass.simpleName})")
             }
