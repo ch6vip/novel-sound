@@ -16,6 +16,116 @@ class _GestureHudState {
 }
 
 extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
+  bool get _pinchTracking => _pinchSpan != null;
+
+  bool get _canPinchVideo =>
+      widget.shortSeries &&
+      widget.onVideoFitChanged != null &&
+      isDramaTabletLandscape(_viewportSize) &&
+      _ready &&
+      _sourceKnown &&
+      !_pictureInPicture &&
+      _appActive &&
+      !_clearScreen &&
+      !_locked &&
+      !_panelOpen &&
+      !_overlayOpen &&
+      !_seeking &&
+      !_paging;
+
+  // ScaleGestureRecognizer 与已有横向、纵向拖动不能在同一 GestureDetector
+  // 共存。这里只观察两指距离，不抢手势竞技场；单指识别器继续保持原样。
+  void _pinchDown(PointerDownEvent event) {
+    if (!_canPinchVideo && _pinchPointers.isEmpty) return;
+    _pinchPointers[event.pointer] = event.localPosition;
+    if (_pinchPointers.length == 2 && _canPinchVideo) {
+      final points = _pinchPointers.values.toList();
+      final distance = (points.first - points.last).distance;
+      if (distance < kTouchSlop) return;
+      _cancelDragSeek();
+      _endGesture();
+      _endBoost();
+      _hideTimer?.cancel();
+      _doubleTapGuard?.cancel();
+      _pinchTapGuard?.cancel();
+      _setState(() {
+        _pinchSpan = distance;
+        _pinchFit = null;
+        _pinchOwner = widget.player;
+        _pinchEpisode = widget.currentIndex;
+        _pinchCancelled = false;
+      });
+    } else if (_pinchPointers.length > 2) {
+      _pinchCancelled = true;
+      _pinchFit = null;
+    }
+  }
+
+  void _pinchMove(PointerMoveEvent event) {
+    if (!_pinchPointers.containsKey(event.pointer)) return;
+    _pinchPointers[event.pointer] = event.localPosition;
+    if (!_pinchTracking || _pinchCancelled || _pinchPointers.length != 2) {
+      return;
+    }
+    if (!_canPinchVideo ||
+        _pinchOwner != widget.player ||
+        _pinchEpisode != widget.currentIndex) {
+      _pinchCancelled = true;
+      _pinchFit = null;
+      return;
+    }
+    final points = _pinchPointers.values.toList();
+    final ratio = (points.first - points.last).distance / _pinchSpan!;
+    if (ratio > 1.12) {
+      _pinchFit = VideoFit.fillFrame;
+    } else if (ratio < .88) {
+      _pinchFit = VideoFit.contain;
+    } else {
+      _pinchFit = null;
+    }
+  }
+
+  void _pinchEnd(int pointer, {bool cancelled = false, bool canFill = false}) {
+    if (!_pinchPointers.containsKey(pointer)) return;
+    _pinchPointers.remove(pointer);
+    if (cancelled) {
+      _pinchCancelled = true;
+      _pinchFit = null;
+    }
+    if (!_pinchTracking) return;
+    if (_pinchPointers.isNotEmpty) return;
+    final target = _pinchFit;
+    _pinchFit = null;
+    if (!_pinchCancelled &&
+        target != null &&
+        _canPinchVideo &&
+        _pinchOwner == widget.player &&
+        _pinchEpisode == widget.currentIndex) {
+      if (!canFill) {
+        PlayerToast.show(context, '当前画面保持原始比例');
+      } else if (target != widget.videoFit) {
+        widget.onVideoFitChanged!(target);
+        PlayerToast.show(
+          context,
+          target == VideoFit.contain ? '完整显示' : '等比铺满，可能裁切画面',
+        );
+      }
+    }
+    _setState(_resetPinch);
+    // 两指抬起后识别器仍可能完成一次 tap/double tap，避免误暂停或快进。
+    _pinchTapGuard?.cancel();
+    _pinchTapGuard = Timer(const Duration(milliseconds: 350), () {});
+    _scheduleHide();
+  }
+
+  void _resetPinch() {
+    _pinchPointers.clear();
+    _pinchOwner = null;
+    _pinchEpisode = null;
+    _pinchFit = null;
+    _pinchSpan = null;
+  }
+
   void _scheduleHide() {
     _hideTimer?.cancel();
     // 官方竖屏新底栏播放页没有整层隐藏控件的定时器（apf.xml/cjc.xml 链路
@@ -48,6 +158,7 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
         _seeking ||
         _dragSeekOrigin != null ||
         _dragSeekActive ||
+        _pinchTracking ||
         _overlayOpen ||
         _panelOpen ||
         _boosting ||
@@ -187,7 +298,8 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
   /// （未达横向阈值也会判胜，`onlyAcceptDragOnThreshold` 默认 false）。
   /// 是否真是横滑由 [_updateDragSeek] 用横向主导的位移判定。
   void _startDragSeek(DragStartDetails details) {
-    if (!_ready ||
+    if (_pinchTracking ||
+        !_ready ||
         _locked ||
         _panelOpen ||
         _overlayOpen ||
@@ -204,6 +316,7 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
   }
 
   void _updateDragSeek(DragUpdateDetails details) {
+    if (_pinchTracking) return;
     final origin = _dragSeekOrigin;
     if (origin == null) return;
     final dx = details.localPosition.dx - origin.dx;
@@ -434,7 +547,8 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
   ///
   /// 只在分屏视频盒和不使用竖向翻页的横屏播放器中注册。
   void _startGesture(DragStartDetails details, Size stage) {
-    if ((!_splitActive && !_windowLandscape) ||
+    if (_pinchTracking ||
+        (!_splitActive && !_windowLandscape) ||
         _locked ||
         _seeking ||
         _boosting ||
@@ -466,7 +580,7 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
   }
 
   void _updateGesture(DragUpdateDetails details) {
-    if (!_gestureActive) return;
+    if (_pinchTracking || !_gestureActive) return;
     _gestureDelta -= details.primaryDelta ?? 0;
     _applyGestureLevel();
   }

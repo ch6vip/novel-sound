@@ -33,6 +33,7 @@ import '../services/short_series_font_scale.dart';
 import '../models/playlet_comment.dart';
 import 'home/home_design.dart';
 import 'system_insets_scope.dart';
+import 'tablet_layout.dart' show isDramaTabletLandscape;
 import 'player/playlet_clear_screen_button.dart';
 import 'player/playlet_danmaku_layer.dart';
 import 'player/playlet_danmaku_settings.dart';
@@ -65,6 +66,7 @@ part 'player/video_player_chrome_panels.dart';
 part 'player/video_player_chrome_system_ui.dart';
 part 'player/video_player_chrome_split.dart';
 part 'player/video_player_chrome_bars.dart';
+part 'player/video_player_chrome_tablet.dart';
 
 // Note: 移除短剧互动入口的范围见
 // .agents/notes/implemented/simplification/2026-09-26-playlet-social-controls.md
@@ -454,6 +456,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// acknowledged position.
   Duration? _pendingSeek;
 
+  final _pinchPointers = <int, Offset>{};
+  double? _pinchSpan;
+  VideoFit? _pinchFit;
+  NativePlayer? _pinchOwner;
+  int? _pinchEpisode;
+  bool _pinchCancelled = false;
+  Timer? _pinchTapGuard;
+
   /// iOS 媒体会话（锁屏卡片 / 控制中心 / 耳机键）。非 iOS 或未接入时为空操作。
   ///
   /// 听书页自己会接一套 IosAudioSession；两处按「谁最后接入谁接管」协作，
@@ -558,6 +568,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// 是整个页面的入场标记，恒为 true，拿它当方向判据会把竖版片源也
   /// 永久锁成横屏。
   bool _entryLandscape = false;
+  bool _tabletFullScreenLandscape = false;
   Size _viewportSize = Size.zero;
 
   /// 退出全屏后把窗口钉在竖屏：返回键要回到原来的竖屏分屏页（简介 /
@@ -754,6 +765,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// 最常见（新播放器还没解码）：无论按哪边兜底，都会让正在看的方向突然
   /// 翻一下（issue #59 是竖屏兜底造成的回弹）。
   List<DeviceOrientation>? get _fullScreenOrientationsForSource {
+    if (_tabletFullScreenLandscape) return _fullScreenLandscapeOrientations;
     if (_entryLandscape) return _fullScreenLandscapeOrientations;
     final width = widget.player?.videoWidth ?? 0;
     final height = widget.player?.videoHeight ?? 0;
@@ -991,6 +1003,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _hideTimer?.cancel();
     _doubleTapGuard?.cancel();
     _lockHideTimer?.cancel();
+    _pinchTapGuard?.cancel();
     _panelDrawerTimer?.cancel();
     _gestureHudTimer?.cancel();
     _splitHintTimer?.cancel();
@@ -1161,6 +1174,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final active = playbackAppIsActive(state) || _pictureInPicture;
     if (!active && _appActive) {
       _appActive = false;
+      if (_pinchPointers.isNotEmpty) _setState(_resetPinch);
       ++_interaction;
       // 「刚才想播吗」现读播放器，不用 [VideoPlayerChrome.playing] 属性：
       // 桌面 chrome 直接暂停播放器、不经宿主会话，该属性（会话的 playing
@@ -1272,11 +1286,26 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               final split = _shouldUseSplit(window, insets);
               _syncSplitState(split);
               if (split) {
-                return _buildSplit(
-                  context,
-                  window: window,
-                  insets: insets,
-                  outerScaler: outerScaler,
+                final palette = HomePalette.of(context);
+                final dimPanel =
+                    _tabletPlayer &&
+                    !palette.dark &&
+                    !palette.eink &&
+                    palette.custom == null &&
+                    !MediaQuery.highContrastOf(context);
+                return Theme(
+                  data: dimPanel
+                      ? ThemeData.dark(useMaterial3: true)
+                      : Theme.of(context),
+                  child: Builder(
+                    builder: (context) => _buildSplit(
+                      context,
+                      statusBarColor: splitStatusBarColor(palette),
+                      window: window,
+                      insets: insets,
+                      outerScaler: outerScaler,
+                    ),
+                  ),
                 );
               }
               return Stack(
@@ -1386,10 +1415,16 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final tapTogglesPlayback =
         !compact && widget.shortSeries && (portraitBrowse || _clearScreen);
     final canPage =
-        !adjustLevels && unobstructed && !_seeking && !_boosting && !_locked;
+        !adjustLevels &&
+        unobstructed &&
+        !_seeking &&
+        !_boosting &&
+        !_locked &&
+        !_pinchTracking;
     // 短剧横屏底条（批次四）：官方 `c0i.xml` + `cw7.xml` 的形态，
     // 替换通用运输条在此朝向的全部残留（prev/±10/全屏钮）。
     final landscapeBar = !compact && widget.shortSeries && landscape;
+    final tabletBar = _useTabletBar(window.width - insets.horizontal);
     // 自动收起保留信息区，清屏则统一隐藏；计时器不是清屏状态来源。
     // 竖屏全屏例外：用户点「全屏观看」要的是整块画面，收起后连信息带
     // 一起隐藏（否则剧名/选集/全屏按钮会一直钉在画面上，issue #59）。
@@ -1438,6 +1473,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           dragStartBehavior: DragStartBehavior.down,
           // 官方 G6()：锁定后触摸只切换锁按钮的可见性。
           onTap: () {
+            if (_pinchTracking || (_pinchTapGuard?.isActive ?? false)) return;
             if (!unobstructed) return;
             if (_locked) {
               _refreshLockVisibility();
@@ -1451,6 +1487,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           // 是点赞皮肤键（原挪用已删）— 见
           // .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
           onDoubleTap: () {
+            if (_pinchTracking || (_pinchTapGuard?.isActive ?? false)) return;
             if (!unobstructed) return;
             if (_locked) {
               _refreshLockVisibility();
@@ -1503,6 +1540,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           // y7() 处理成功 → 打开「show_more_panel_from_long_click」
           // 的更多面板；带外（或非短剧）才是倍速覆盖层。
           onLongPressStart: (details) {
+            if (_pinchTracking) return;
             if (_locked) {
               _refreshLockVisibility();
               return;
@@ -1516,54 +1554,62 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           },
           onLongPressEnd: (_) => _endBoost(),
           onLongPressCancel: _endBoost,
-          child: NotificationListener<ScrollNotification>(
-            onNotification: (notification) {
-              if (notification.depth != 0) return false;
-              if (notification is ScrollStartNotification) {
-                _paging = true;
-                _hideTimer?.cancel();
-                widget.onPagingChanged?.call(true);
-              } else if (notification is ScrollEndNotification) {
-                _finishPaging();
-              }
-              return false;
-            },
-            child: PageView.builder(
-              key: const ValueKey('episode-pager'),
-              controller: _pages,
-              scrollDirection: Axis.vertical,
-              physics: canPage
-                  ? const ClampingScrollPhysics()
-                  : const NeverScrollableScrollPhysics(),
-              itemCount: math.max(1, widget.episodes.length),
-              onPageChanged: (index) => unawaited(_selectEpisode(index)),
-              itemBuilder: (context, index) => Stack(
-                key: ValueKey('episode-page-$index'),
-                fit: StackFit.expand,
-                children: [
-                  const ColoredBox(color: Colors.black),
-                  if (index == widget.currentIndex)
-                    _positionVideo(
-                      window: window,
-                      insets: insets,
-                      fitVideo: _ready,
-                      compact: compact,
-                      child: SizedBox(
-                        key: const ValueKey('video-frame'),
-                        child: widget.child,
+          child: Listener(
+            onPointerDown: _pinchDown,
+            onPointerMove: _pinchMove,
+            onPointerUp: (event) =>
+                _pinchEnd(event.pointer, canFill: layout.canFillLandscape),
+            onPointerCancel: (event) =>
+                _pinchEnd(event.pointer, cancelled: true),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification.depth != 0) return false;
+                if (notification is ScrollStartNotification) {
+                  _paging = true;
+                  _hideTimer?.cancel();
+                  widget.onPagingChanged?.call(true);
+                } else if (notification is ScrollEndNotification) {
+                  _finishPaging();
+                }
+                return false;
+              },
+              child: PageView.builder(
+                key: const ValueKey('episode-pager'),
+                controller: _pages,
+                scrollDirection: Axis.vertical,
+                physics: canPage
+                    ? const ClampingScrollPhysics()
+                    : const NeverScrollableScrollPhysics(),
+                itemCount: math.max(1, widget.episodes.length),
+                onPageChanged: (index) => unawaited(_selectEpisode(index)),
+                itemBuilder: (context, index) => Stack(
+                  key: ValueKey('episode-page-$index'),
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: Colors.black),
+                    if (index == widget.currentIndex)
+                      _positionVideo(
+                        window: window,
+                        insets: insets,
+                        fitVideo: _ready,
+                        compact: compact,
+                        child: SizedBox(
+                          key: const ValueKey('video-frame'),
+                          child: widget.child,
+                        ),
+                      )
+                    else
+                      _positionVideo(
+                        window: window,
+                        insets: insets,
+                        compact: compact,
+                        child: PlayerCover(
+                          url: widget.coverUrl,
+                          label: widget.episodes[index].title,
+                        ),
                       ),
-                    )
-                  else
-                    _positionVideo(
-                      window: window,
-                      insets: insets,
-                      compact: compact,
-                      child: PlayerCover(
-                        url: widget.coverUrl,
-                        label: widget.episodes[index].title,
-                      ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1663,7 +1709,10 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               ),
             ),
           if (controls) ...[
-            _topBar(insets, landscape: landscape),
+            if (tabletBar)
+              _tabletHeader(insets)
+            else
+              _topBar(insets, landscape: landscape),
             if (portraitBrowse && !catalogStyle) _rightBar(insets),
           ],
           if (catalogStyle && (controls || bandVisible))
@@ -1731,12 +1780,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           // 播放器（详情页影视）在用，短剧两个朝向都不走它。
           if (!compact && controls && _ready && !widget.shortSeries)
             _transport(insets, landscape),
-          if (landscapeBar && _ready && showChrome && (_visible || _seeking))
-            _landscapeBar(insets),
-          // 右侧黑边里的「下一集」卡：只在画面居中完整显示、黑边够宽时出现
-          // （B站横屏同款；番茄官方横屏没有这一项）。
-          if (landscapeBar && _ready && showChrome && (_visible || _seeking))
-            _nextEpisodeCard(window: window, insets: insets),
+          if (_ready && showChrome && (_visible || _seeking))
+            if (tabletBar)
+              _tabletControls(insets, compact: compact)
+            else if (landscapeBar) ...[
+              _landscapeBar(insets),
+              _nextEpisodeCard(window: window, insets: insets),
+            ] else if (compact)
+              _compactBar(),
           if (!compact &&
               (_visible || _seeking || bandVisible) &&
               showChrome &&
@@ -1970,9 +2021,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               ),
             ),
           _lockButton(window, insets),
-          // 分屏视频盒的底部紧凑条：时间/进度 + 播放/下一集/倍速/全屏。
-          if (compact && _ready && showChrome && (_visible || _seeking))
-            _compactBar(),
           // 上下滑亮度/音量的档位 HUD：用独立 notifier 刷新，拖动期间不重建
           // 画面与控件。
           if (adjustLevels)
@@ -1984,7 +2032,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             ),
           // 首次进分屏的手势提示：Tab 下划线不是唯一线索，横滑与上下滑都
           // 需要一次明确说明；3.5 秒后自动淡出，不挡控件。
-          if (compact) _splitHintOverlay(),
+          if (compact && (!tabletBar || !_splitCollapsed)) _splitHintOverlay(),
         ],
       ],
     );

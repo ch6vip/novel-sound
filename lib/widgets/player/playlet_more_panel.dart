@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/video_fit.dart';
 import 'drama_orientation_row.dart';
+import 'drama_ambient_row.dart';
 import 'video_fit_row.dart';
 
 // Note: 官方分支、档位动画和关闭边界见
@@ -17,6 +18,7 @@ class PlayletMorePanel extends StatefulWidget {
   const PlayletMorePanel({
     super.key,
     this.videoFit = VideoFit.adaptive,
+    this.showAmbient = false,
     this.onVideoFitChanged,
     required this.defaultMute,
     this.onDefaultMuteChanged,
@@ -34,6 +36,7 @@ class PlayletMorePanel extends StatefulWidget {
   });
 
   final VideoFit videoFit;
+  final bool showAmbient;
   final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
@@ -136,6 +139,7 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                         Navigator.pop(context);
                         widget.onOpenQuality!();
                       }, value: widget.qualityLabel),
+                    if (widget.showAmbient) const DramaAmbientRow(),
                     if (widget.onVideoFitChanged != null)
                       VideoFitRow(
                         initialFit: widget.videoFit,

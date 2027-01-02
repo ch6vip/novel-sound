@@ -412,6 +412,12 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(current('480P'), findsOneWidget);
+      // With grid and ambient settings enabled the row may only be built
+      // in the cache extent. Finish layout before targeting its centre.
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      expect(row.hitTestable(), findsOneWidget);
       await tester.tap(row);
       await tester.pumpAndSettle();
       store.rejectNext = true;

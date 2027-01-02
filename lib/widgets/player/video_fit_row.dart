@@ -9,11 +9,13 @@ class VideoFitRow extends StatefulWidget {
     required this.initialFit,
     required this.onChanged,
     this.dark = false,
+    this.landscape = false,
   });
 
   final VideoFit initialFit;
   final ValueChanged<VideoFit> onChanged;
   final bool dark;
+  final bool landscape;
 
   @override
   State<VideoFitRow> createState() => _VideoFitRowState();
@@ -25,16 +27,25 @@ class _VideoFitRowState extends State<VideoFitRow> {
   @override
   void didUpdateWidget(VideoFitRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialFit != widget.initialFit) _fit = widget.initialFit;
+    if (oldWidget.initialFit != widget.initialFit ||
+        oldWidget.landscape != widget.landscape) {
+      _fit = widget.initialFit;
+    }
   }
 
   Future<void> _choose() async {
+    final landscape = widget.landscape;
+    final initialFit = _fit;
+    final onChanged = widget.onChanged;
+    final choices = landscape
+        ? const [VideoFit.contain, VideoFit.fillFrame]
+        : VideoFit.values;
     final selected = await showDialog<VideoFit>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: const Text('画幅'),
+        title: Text(landscape ? '横屏画幅' : '画幅'),
         children: [
-          for (final fit in VideoFit.values)
+          for (final fit in choices)
             ListTile(
               key: ValueKey('video-fit-${fit.storageName}'),
               contentPadding: const EdgeInsets.symmetric(horizontal: 24),
@@ -44,10 +55,10 @@ class _VideoFitRowState extends State<VideoFitRow> {
                 VideoFit.contain => '显示全部画面，可能留黑边',
                 VideoFit.fillFrame => '铺满播放区域，可能裁掉字幕',
               }),
-              selected: fit == _fit,
+              selected: fit == initialFit,
               // ListTile 默认会把标题和说明也染成主色，浅色底上小字对比度不足。
               selectedColor: Theme.of(context).colorScheme.onSurface,
-              trailing: fit == _fit
+              trailing: fit == initialFit
                   ? Icon(
                       Icons.check_rounded,
                       color: Theme.of(context).colorScheme.primary,
@@ -59,16 +70,21 @@ class _VideoFitRowState extends State<VideoFitRow> {
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
             child: Text(
-              '仅对竖屏播放的竖版短剧生效。横屏、分屏和小窗均完整显示。',
+              landscape
+                  ? '横屏画幅单独记忆。横剧双指张开可等比铺满，可能裁掉字幕。竖剧横放、展开侧栏和小窗时保持完整。'
+                  : '竖屏与平板横屏画幅分别记忆。竖屏画幅只调整竖版短剧，手机横屏、分屏和小窗保持完整画面。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
         ],
       ),
     );
-    if (!mounted || selected == null || selected == _fit) return;
-    setState(() => _fit = selected);
-    widget.onChanged(selected);
+    if (!mounted || selected == null || selected == initialFit) return;
+    if (landscape == widget.landscape) {
+      setState(() => _fit = selected);
+    }
+    // 对话框在旋转前打开时仍写回打开时的画幅偏好。
+    onChanged(selected);
   }
 
   @override

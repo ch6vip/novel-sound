@@ -15,7 +15,15 @@ class PlayerVideoLayout {
   final Rect video;
   final double availableHeight;
 
-  const PlayerVideoLayout._(this.viewport, this.video, this.availableHeight);
+  /// 画幅手势和渲染共用同一个判断，包含分栏、安全区和小窗限制。
+  final bool canFillLandscape;
+
+  const PlayerVideoLayout._(
+    this.viewport,
+    this.video,
+    this.availableHeight, {
+    this.canFillLandscape = false,
+  });
 
   /// Official `ShortVideoCropConfig.landscapeRatio` default
   /// (`ShortVideoCropConfig.java:105-109`). At or above this width/height ratio
@@ -33,6 +41,8 @@ class PlayerVideoLayout {
   static const double _sidePanelWidth = 390;
   static const double _minimumSidePanelWidth = 320;
   static const double _minimumSideVideoWidth = 360;
+  static const double minimumSideSplitWidth =
+      _minimumSideVideoWidth + splitDividerExtent + _minimumSidePanelWidth;
 
   /// Whether the Flutter window is substantially smaller than its display.
   /// Compare long/short edges so the result is independent of display rotation;
@@ -61,10 +71,7 @@ class PlayerVideoLayout {
     required EdgeInsets insets,
   }) =>
       window.width > window.height &&
-      window.width - insets.horizontal >=
-          _minimumSideVideoWidth +
-              splitDividerExtent +
-              _minimumSidePanelWidth &&
+      window.width - insets.horizontal >= minimumSideSplitWidth &&
       window.height - insets.vertical >= 480;
 
   static double clampSideSplitRatio(double ratio, double availableWidth) {
@@ -227,8 +234,20 @@ class PlayerVideoLayout {
     final byWidth = viewport.width / source.width;
     final byHeight = viewport.height / source.height;
     final contain = math.min(byWidth, byHeight);
+    // 横屏平板只在视频与视口同向、没有分栏或抽屉时接受手动等比铺满。
+    // 竖剧横放始终完整显示，手机沿用原来的画幅规则。
+    final landscapeFill =
+        shortSeries &&
+        !compact &&
+        !windowed &&
+        fraction == 0 &&
+        canAutoSplitSideways(window: window, insets: insets) &&
+        source.width > source.height &&
+        viewport.width > viewport.height;
     final effectiveFit = shortSeries && !portraitSeries
-        ? VideoFit.contain
+        ? landscapeFill && fit == VideoFit.fillFrame
+              ? VideoFit.fillFrame
+              : VideoFit.contain
         : fit;
     final scale = switch (effectiveFit) {
       // 按可接受的最大宽度连续限幅，超长屏仍会适度放大，不会跳回原尺寸。
@@ -236,7 +255,10 @@ class PlayerVideoLayout {
         byHeight,
         byWidth / (1 - maxHorizontalCrop),
       ),
-      VideoFit.fillFrame when fillsFrame(source) => math.max(byWidth, byHeight),
+      VideoFit.fillFrame when landscapeFill || fillsFrame(source) => math.max(
+        byWidth,
+        byHeight,
+      ),
       _ => contain,
     };
     // 拖出选集面板时平滑过渡到完整显示，避免窄小视口继续放大画面。
@@ -255,6 +277,7 @@ class PlayerVideoLayout {
         height: size.height,
       ),
       availableHeight,
+      canFillLandscape: landscapeFill,
     );
   }
 }

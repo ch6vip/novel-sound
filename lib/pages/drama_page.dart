@@ -72,8 +72,10 @@ import '../widgets/player/playlet_quick_catalog_sheet.dart';
 import '../widgets/player/player_statistics_overlay.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/player/player_video_layout.dart';
+import '../widgets/player/player_cover.dart' show PlayerBackdrop;
 import '../widgets/plugin_capability_degraded.dart';
 import '../widgets/real_drama_channel_view.dart';
+import '../widgets/series_detail/series_detail_book.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'detail_page.dart';
 import 'drama_download_sheet.dart';
@@ -85,6 +87,8 @@ import 'real_drama_provider.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
+
+part 'drama_page_tablet.dart';
 
 /// One entry of the 短剧 tab's channel strip.
 ///
@@ -418,13 +422,22 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 顶栏在本页内容上方占的高度：移动端是搜索行 + 频道条两行；桌面端
   /// 不渲染搜索行——分区搜索入口收敛到频道条右端的搜索图标（壳层全局
   /// 搜索在短剧分区也隐藏），只占频道条一行，把垂直空间还给视频/网格。
-  double get _topChromeHeight => dramaTopChromeHeight(context);
+  double get _topChromeHeight =>
+      _tabletFeedEnabled(MediaQuery.sizeOf(context).width, _current)
+      ? _dramaStripHeightFor(context)
+      : dramaTopChromeHeight(context);
 
   double _effectiveBottomInset(BuildContext context) {
     if (widget.bottomInset != null) return widget.bottomInset!;
     // Scaffold(extendBody: true) 已将底栏高度自动合入 MediaQuery.padding.bottom，
     // 直接使用即可，避免二次叠加导致短剧 feed 控件悬空过高。
     return MediaQuery.paddingOf(context).bottom;
+  }
+
+  bool _tabletFeedSidebarOpen = true;
+
+  void _toggleTabletFeedSidebar() {
+    setState(() => _tabletFeedSidebarOpen = !_tabletFeedSidebarOpen);
   }
 
   final Map<int, PageController> _feedControllers = {};
@@ -490,7 +503,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   /// 上次滚轮切剧的时刻（桌面 feed）：一格滚轮常连发多个信号事件，
   /// 冷却内的都丢弃，保证一次滚动只切一条。
-  DateTime? _lastWheelSwitchAt;
+  Timer? _wheelCooldown;
 
   /// Whether the containing route still shows this page (TickerMode). The bottom
   /// bar mutes a hidden destination instead of unmounting it.
@@ -859,6 +872,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   void dispose() {
+    _wheelCooldown?.cancel();
     DramaCalendarPage.unregisterPlayback(context);
     DramaBrowsePreferences.instance.recommendGrid.removeListener(
       _browseModeChanged,
@@ -1009,6 +1023,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (!mounted || _guideMounted) return;
     if (!_playsInline(_current)) return;
     if (SwipeGuideStore.instance.shown) return;
+    if (isDramaTabletLandscape(context.size ?? MediaQuery.sizeOf(context))) {
+      return;
+    }
     unawaited(SwipeGuideStore.instance.markShown());
     setState(() {
       _guideMounted = true;
@@ -1471,6 +1488,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
     _feedPanelOpen = true;
     if (_feedStatisticsVisible) setState(() {});
     final dark = PlayerStyleConfig.instance.morePanelDarkStyle;
+    final showAmbient = _tabletFeedEnabled(
+      MediaQuery.sizeOf(context).width,
+      _current,
+    );
     // 浅色支面板的内容会随夜间皮肤翻白（`PlayletMorePanelLight`），底色也
     // 得一起翻：否则深色主题下是 #FAFAFA 底配白字。
     final darkSheet = dark || Theme.of(context).brightness == Brightness.dark;
@@ -1498,6 +1519,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
         builder: (context) {
           if (!dark) {
             return PlayletMorePanelLight(
+              showAmbient: showAmbient,
               // 倍速/清晰度入口行：官方是面板内的药丸行，这里改成点开
               // 档位弹层（feed 卡片没有底栏当前档可点）。
               rateLabel: rateLabel,
@@ -1532,6 +1554,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             );
           }
           return PlayletMorePanel(
+            showAmbient: showAmbient,
             // 倍速/清晰度入口行（与浅色支同门，点开档位弹层）。
             rateLabel: rateLabel,
             onOpenRate: () => _pendingFeedRate = true,
@@ -2130,25 +2153,40 @@ class _DramaPageState extends ConsumerState<DramaPage>
                 top: 0,
                 left: 0,
                 right: 0,
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _channelProgress,
-                  builder: (context, progress, _) => _TopBar(
-                    channels: _channels,
-                    selected: _channel,
-                    onSelect: _selectChannel,
-                    onSearch: _openSearch,
-                    // 占位文案跟着频道语境走：漫剧频道搜漫剧，其余搜短剧。
-                    hint: _current.kind == 'manju'
-                        ? '请输入漫剧名或主演名'
-                        : '请输入短剧名或主演名',
-                    // 官方浅色页（看剧/漫剧）的顶栏换浅肤：深色字 + 浅灰搜索框。
-                    light: lightPage,
-                    // The strip lives outside the swipe area, so it cannot see
-                    // the drag offset; this is how the indicator follows the
-                    // finger.
-                    progress: progress,
-                    pluginSource: widget.pluginSource,
-                  ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final tablet = _tabletFeedEnabled(
+                      constraints.maxWidth,
+                      channel,
+                    );
+                    final side = tablet && _tabletFeedSidebarOpen
+                        ? _tabletFeedSideWidth(constraints.maxWidth)
+                        : 0.0;
+                    return Padding(
+                      padding: EdgeInsets.only(right: side + (tablet ? 48 : 0)),
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _channelProgress,
+                        builder: (context, progress, _) => _TopBar(
+                          compact: tablet,
+                          channels: _channels,
+                          selected: _channel,
+                          onSelect: _selectChannel,
+                          onSearch: _openSearch,
+                          // 占位文案跟着频道语境走：漫剧频道搜漫剧，其余搜短剧。
+                          hint: _current.kind == 'manju'
+                              ? '请输入漫剧名或主演名'
+                              : '请输入短剧名或主演名',
+                          // 官方浅色页（看剧/漫剧）的顶栏换浅肤：深色字 + 浅灰搜索框。
+                          light: lightPage,
+                          // The strip lives outside the swipe area, so it cannot see
+                          // the drag offset; this is how the indicator follows the
+                          // finger.
+                          progress: progress,
+                          pluginSource: widget.pluginSource,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             // 「上滑查看更多视频」：官方挂在全屏容器上、`gravity=bottom|center`
@@ -2492,131 +2530,172 @@ class _DramaPageState extends ConsumerState<DramaPage>
       return const _FeedMessage(key: Key('drama_empty'), message: '暂无符合条件的短剧');
     }
 
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) =>
-          active ? _onFeedScroll(notification) : false,
-      child: PageView.builder(
-        key: const Key('drama_feed'),
-        controller: _pagesFor(channel.tabIndex),
-        scrollDirection: Axis.vertical,
-        // 官方翻页物理：fling 沿方向翻一页、恒速 1600px/s 吸附（100ms/英寸）。
-        // 默认 PageScrollPhysics 的弹簧收尾起步猛、收尾硬。
-        // Note: 物理对齐依据 — 见
-        // .agents/notes/implemented/feature/2026-09-28-series-pager-physics.md
-        physics: const SeriesPagerScrollPhysics(
-          parent: AlwaysScrollableScrollPhysics(),
-        ),
-        itemCount: items.length,
-        onPageChanged: (index) {
-          if (!active) return;
-          // Remember the landing page immediately for playback. Rebind the
-          // texture once, at settle, instead of rebuilding the whole feed
-          // each time a drag crosses the halfway point.
-          if (_paging) {
-            _screenIndex = index;
-            _screenChanged = true;
-          } else {
-            setState(() => _screenIndex = index);
-          }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tablet = _tabletFeedEnabled(constraints.maxWidth, channel);
+        final sidebarWidth = tablet && _tabletFeedSidebarOpen
+            ? _tabletFeedSideWidth(constraints.maxWidth)
+            : 0.0;
+        final feed = NotificationListener<ScrollNotification>(
+          onNotification: (notification) =>
+              active ? _onFeedScroll(notification) : false,
+          child: PageView.builder(
+            key: const Key('drama_feed'),
+            controller: _pagesFor(channel.tabIndex),
+            scrollDirection: Axis.vertical,
+            // 官方翻页物理：fling 沿方向翻一页、恒速 1600px/s 吸附（100ms/英寸）。
+            // 默认 PageScrollPhysics 的弹簧收尾起步猛、收尾硬。
+            // Note: 物理对齐依据 — 见
+            // .agents/notes/implemented/feature/2026-09-28-series-pager-physics.md
+            physics: const SeriesPagerScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            itemCount: items.length,
+            onPageChanged: (index) {
+              if (!active) return;
+              // Remember the landing page immediately for playback. Rebind the
+              // texture once, at settle, instead of rebuilding the whole feed
+              // each time a drag crosses the halfway point.
+              if (_paging) {
+                _screenIndex = index;
+                _screenChanged = true;
+              } else {
+                setState(() => _screenIndex = index);
+              }
 
-          // 记录停留卡片，快照保存时作为下次冷启动的续接点（官方落地缓存
-          // `recordNextVideoData` 的等价物：单条视频 + 位置）。
-          if (!_isPluginMode && index < items.length) {
-            ref.read(dramaProvider.notifier).noteCurrentVid(items[index].id);
-          }
+              // 记录停留卡片，快照保存时作为下次冷启动的续接点（官方落地缓存
+              // `recordNextVideoData` 的等价物：单条视频 + 位置）。
+              if (!_isPluginMode && index < items.length) {
+                ref
+                    .read(dramaProvider.notifier)
+                    .noteCurrentVid(items[index].id);
+              }
 
-          // Two cards of runway, so a swipe never lands on an empty page.
-          if (index >= items.length - 2) {
-            unawaited(_loadMoreCurrent());
-          }
-          // Only after the drag settles: starting mid-swipe would overlap the
-          // episode the finger is still covering.
-          if (!_paging) _syncInline();
-        },
-        itemBuilder: (context, index) {
-          final item = items[index];
-          // Only the card on screen may own a texture. The layer itself waits
-          // for this drama to be the session's target.
-          final onScreen =
-              active &&
-              !_channelScrolling &&
-              index == (_screenIndices[channel.tabIndex] ?? 0);
-          // 官方在 holder 绑定时拉热评；这里只在剧首次上屏时请求一次。
-          if (onScreen) unawaited(_loadFeedHotComments(item));
-          return _DramaFeedCard(
-            item: item,
-            bottomInset: _effectiveBottomInset(context),
-            opening: _openingId == item.id,
-            playback: onScreen ? _inline : null,
-            video: onScreen
-                ? _InlineVideoLayer(item: item, playback: _inline)
-                : null,
-            statisticsOverlayBuilder: onScreen && _feedStatisticsVisible
-                ? (displaySize) {
-                    final index = _inline.activeEpisodeIndex ?? 0;
-                    final episodes = _inline.episodes;
-                    final episodeLabel = index >= 0 && index < episodes.length
-                        ? episodes[index].title
-                        : '';
-                    return PlayerStatisticsOverlay(
-                      key: ValueKey<Object>((
-                        item.id,
-                        _inline.activeVid.value,
-                        _inline.player?.hashCode,
-                        index,
-                      )),
-                      player: _inline.player,
-                      position: _inline.position,
-                      duration: _inline.duration.value,
-                      playbackRate: _inline.rate.value,
-                      currentIndex: index,
-                      episodeLabel: episodeLabel,
-                      active: _tickerEnabled && !_modalOpen && !_feedPanelOpen,
-                      displaySize: displaySize,
-                      onClose: () =>
-                          setState(() => _feedStatisticsVisible = false),
-                    );
-                  }
-                : null,
-            // 弹幕与视频同裁剪（12dp 圆角内），清屏态整层不出现（与播放
-            // 页 chrome 的 `!_clearScreen` 同门）。
-            danmakuOverlay: onScreen
-                ? _FeedDanmakuOverlay(
-                    item: item,
-                    playback: _inline,
-                    timeline: _feedDanmaku,
-                    enabled: _feedDanmakuEnabled,
-                    clearScreen: _feedClearScreen,
-                    settings: _feedDanmakuSettings,
-                  )
-                : null,
-            errorOverlay: onScreen
-                ? _InlineVideoError(
-                    item: item,
-                    playback: _inline,
-                    onRetry: () => unawaited(_inline.activate(item)),
-                  )
-                : null,
-            // 「观看全集·N集」药丸 = 进全页播放器（官方 `nk3.c.e` →
-            // `zf3.c.s` goToSingleFeed）。
-            onFullscreen: () => _openPlayer(item),
-            // 右侧横屏钮是另一条路：官方 `nk3.c.g` → `zf3.c.w` →
-            // `transformToLandActivity`，起独立横屏页。
-            onLandscape: () => _openPlayer(item, openFullScreen: true),
-            onQuickCatalog: () => unawaited(_openQuickCatalog(item)),
-            // 标题行「剧名 >」= 官方进剧集详情页的入口（ql3/v0.a1）。
-            onOpenSeriesDetail: () => _openSeriesDetail(item),
-            onTogglePlay: _togglePlay,
-            onOpenMorePanel: () => unawaited(_showFeedMorePanel()),
-            clearScreen: onScreen && _feedClearScreen,
-            hotComments: _feedHotComments[item.id] ?? const [],
-            onHotCommentTap: (comment) =>
-                unawaited(_openFeedComments(item, comment)),
-            hotCommentActive:
-                onScreen && !_modalOpen && !_feedPanelOpen && !_paging,
-          );
-        },
-      ),
+              // Two cards of runway, so a swipe never lands on an empty page.
+              if (index >= items.length - 2) {
+                unawaited(_loadMoreCurrent());
+              }
+              // Only after the drag settles: starting mid-swipe would overlap the
+              // episode the finger is still covering.
+              if (!_paging) _syncInline();
+            },
+            itemBuilder: (context, index) {
+              final item = items[index];
+              // Only the card on screen may own a texture. The layer itself waits
+              // for this drama to be the session's target.
+              final onScreen =
+                  active &&
+                  !_channelScrolling &&
+                  index == (_screenIndices[channel.tabIndex] ?? 0);
+              // 官方在 holder 绑定时拉热评；这里只在剧首次上屏时请求一次。
+              if (onScreen) unawaited(_loadFeedHotComments(item));
+              return _DramaFeedCard(
+                tabletLandscape: tablet,
+                tabletControls: tablet && onScreen
+                    ? _tabletFeedControls(item)
+                    : null,
+                tabletNavigation: tablet && onScreen
+                    ? _tabletFeedNavigation(channel, index, items.length)
+                    : null,
+                item: item,
+                bottomInset: _effectiveBottomInset(context),
+                opening: _openingId == item.id,
+                playback: onScreen ? _inline : null,
+                video: onScreen
+                    ? _InlineVideoLayer(
+                        item: item,
+                        playback: _inline,
+                        tabletLandscape: tablet,
+                      )
+                    : null,
+                statisticsOverlayBuilder: onScreen && _feedStatisticsVisible
+                    ? (displaySize) {
+                        final index = _inline.activeEpisodeIndex ?? 0;
+                        final episodes = _inline.episodes;
+                        final episodeLabel =
+                            index >= 0 && index < episodes.length
+                            ? episodes[index].title
+                            : '';
+                        return PlayerStatisticsOverlay(
+                          key: ValueKey<Object>((
+                            item.id,
+                            _inline.activeVid.value,
+                            _inline.player?.hashCode,
+                            index,
+                          )),
+                          player: _inline.player,
+                          position: _inline.position,
+                          duration: _inline.duration.value,
+                          playbackRate: _inline.rate.value,
+                          currentIndex: index,
+                          episodeLabel: episodeLabel,
+                          active:
+                              _tickerEnabled && !_modalOpen && !_feedPanelOpen,
+                          displaySize: displaySize,
+                          onClose: () =>
+                              setState(() => _feedStatisticsVisible = false),
+                        );
+                      }
+                    : null,
+                // 弹幕与视频同裁剪（12dp 圆角内），清屏态整层不出现（与播放
+                // 页 chrome 的 `!_clearScreen` 同门）。
+                danmakuOverlay: onScreen
+                    ? _FeedDanmakuOverlay(
+                        item: item,
+                        playback: _inline,
+                        timeline: _feedDanmaku,
+                        enabled: _feedDanmakuEnabled,
+                        clearScreen: _feedClearScreen,
+                        settings: _feedDanmakuSettings,
+                      )
+                    : null,
+                errorOverlay: onScreen
+                    ? _InlineVideoError(
+                        item: item,
+                        playback: _inline,
+                        onRetry: () => unawaited(_inline.activate(item)),
+                      )
+                    : null,
+                // 「观看全集·N集」药丸 = 进全页播放器（官方 `nk3.c.e` →
+                // `zf3.c.s` goToSingleFeed）。
+                onFullscreen: () => _openPlayer(item),
+                // 右侧横屏钮是另一条路：官方 `nk3.c.g` → `zf3.c.w` →
+                // `transformToLandActivity`，起独立横屏页。
+                onLandscape: () => _openPlayer(item, openFullScreen: true),
+                onQuickCatalog: () => unawaited(_openQuickCatalog(item)),
+                // 标题行「剧名 >」= 官方进剧集详情页的入口（ql3/v0.a1）。
+                onOpenSeriesDetail: () => _openSeriesDetail(item),
+                onTogglePlay: _togglePlay,
+                onOpenMorePanel: () => unawaited(_showFeedMorePanel()),
+                clearScreen: onScreen && _feedClearScreen,
+                hotComments: _feedHotComments[item.id] ?? const [],
+                onHotCommentTap: (comment) =>
+                    unawaited(_openFeedComments(item, comment)),
+                hotCommentActive:
+                    onScreen && !_modalOpen && !_feedPanelOpen && !_paging,
+              );
+            },
+          ),
+        );
+        return Row(
+          children: [
+            Expanded(child: feed),
+            if (sidebarWidth > 0)
+              SizedBox(
+                key: const Key('tablet-drama-sidebar'),
+                width: sidebarWidth,
+                child: GestureDetector(
+                  onHorizontalDragUpdate: (_) {},
+                  child: active
+                      ? _tabletFeedSidePanel(
+                          items[_screenIndex.clamp(0, items.length - 1)],
+                        )
+                      : const ColoredBox(color: Color(0xff19191c)),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -2641,13 +2720,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 时不响应，滚轮留给上层页面。
   void _desktopWheelDrama(List<MediaItem> items, int delta) {
     if (_modalOpen) return;
-    final now = DateTime.now();
-    final last = _lastWheelSwitchAt;
-    if (last != null &&
-        now.difference(last) < const Duration(milliseconds: 600)) {
-      return;
-    }
-    _lastWheelSwitchAt = now;
+    if (_wheelCooldown?.isActive ?? false) return;
+    _wheelCooldown = Timer(const Duration(milliseconds: 600), () {
+      _wheelCooldown = null;
+    });
     _desktopNextDrama(items, delta);
   }
 
@@ -2823,9 +2899,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// fetched here and the player is pushed with the resume episode selected.
   ///
   /// [startEpisodeIndex] 非空时跳过续播推断（详情页点选集进来指定目标集）。
+  /// 推荐流可能只有单集兜底，重取目录后用 [startEpisodeId] 定位，不沿用临时下标。
   Future<void> _openPlayer(
     MediaItem item, {
     int? startEpisodeIndex,
+    String? startEpisodeId,
     List<Chapter>? loadedEpisodes,
     SeriesDetail? initialDetail,
 
@@ -2861,7 +2939,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           await loadVideoCatalogue(
             seriesId: contentId,
             tab: tab,
-            episodeId: item.episodeId,
+            episodeId: startEpisodeId ?? item.episodeId,
             title: item.title,
             loader: loader == null ? null : () => loader(contentId, tab),
           );
@@ -2869,8 +2947,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
       final saved = await PlayerHistory(
         widget.historyStore ?? LibraryStore.instance,
       ).load(contentId);
-      final index = (startEpisodeIndex ?? resumeEpisodeIndex(saved, eps) ?? 0)
-          .clamp(0, eps.length - 1);
+      final matchedIndex = startEpisodeId == null
+          ? -1
+          : eps.indexWhere((episode) => episode.itemId == startEpisodeId);
+      final index = matchedIndex >= 0
+          ? matchedIndex
+          : (startEpisodeIndex ?? resumeEpisodeIndex(saved, eps) ?? 0).clamp(
+              0,
+              eps.length - 1,
+            );
       if (!mounted) return;
       await Navigator.push(
         context,
@@ -3051,6 +3136,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
 /// 悬浮顶栏：51dp 搜索行与自适应高度频道条；视频流上透明、文字随页面配色。
 class _TopBar extends StatefulWidget {
+  final bool compact;
   final List<DramaChannel> channels;
   final int selected;
   final ValueChanged<int> onSelect;
@@ -3071,6 +3157,7 @@ class _TopBar extends StatefulWidget {
   final InstalledPlugin? pluginSource;
 
   const _TopBar({
+    this.compact = false,
     required this.channels,
     required this.selected,
     required this.onSelect,
@@ -3353,7 +3440,7 @@ class _TopBarState extends State<_TopBar> {
           // 搜索框（2026-10-25 用户反馈）。
           // 桌面端不渲染这一行：分区搜索只留频道条右端的搜索图标一处
           // 入口（与 _DramaPageState._topChromeHeight 的桌面高度一致）。
-          if (!isWindowsDesktop)
+          if (!isWindowsDesktop && !widget.compact)
             SizedBox(
               height: _dramaSearchRowHeight,
               child: Padding(
@@ -3399,7 +3486,7 @@ class _TopBarState extends State<_TopBar> {
                 // 官方 `ap3.xml` 的 `@id/h4f` 是 20dp 搜索钮，但手机端顶部
                 // 已有整条搜索框，两处入口重复（2026-10-25 用户要求移除）。
                 // 桌面端不渲染搜索行，搜索只留这一处入口。
-                if (isWindowsDesktop) ...[
+                if (isWindowsDesktop || widget.compact) ...[
                   IconButton(
                     key: const Key('drama_strip_search_button'),
                     tooltip: '搜索短剧',
@@ -3678,6 +3765,9 @@ class _ChannelTab extends StatelessWidget {
 /// Note: 进度条/信息层的官方数值出处 —
 /// docs/research/short-drama-decompile-comparison-20260921.md §8
 class _DramaFeedCard extends StatelessWidget {
+  final bool tabletLandscape;
+  final Widget? tabletControls;
+  final Widget? tabletNavigation;
   final MediaItem item;
   final bool opening;
   final Widget? video;
@@ -3709,6 +3799,9 @@ class _DramaFeedCard extends StatelessWidget {
 
   const _DramaFeedCard({
     required this.item,
+    this.tabletLandscape = false,
+    this.tabletControls,
+    this.tabletNavigation,
     required this.opening,
     this.video,
     this.statisticsOverlayBuilder,
@@ -3734,7 +3827,6 @@ class _DramaFeedCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
 
     return Stack(
@@ -3751,16 +3843,49 @@ class _DramaFeedCard extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               video ??
-                  StoryCover(
-                    item: item,
-                    cacheWidth: (size.width * pixelRatio).ceil(),
-                    alignment: Alignment.topCenter,
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final window = constraints.biggest;
+                      final wide = _InlineVideoLayer.showCompleteFrame(
+                        window,
+                        tabletLandscape,
+                      );
+                      return StoryCover(
+                        item: item,
+                        cacheWidth: (window.width * pixelRatio).ceil(),
+                        alignment: wide
+                            ? Alignment.center
+                            : Alignment.topCenter,
+                        fit: wide ? BoxFit.contain : BoxFit.cover,
+                      );
+                    },
                   ),
               // 弹幕在视频上、其余遮罩之下（官方信息流弹幕不出画面区）。
               ?danmakuOverlay,
             ],
           ),
         ),
+        if (tabletLandscape)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height:
+                MediaQuery.paddingOf(context).top +
+                _dramaStripHeightFor(context) +
+                32,
+            child: const IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xB3000000), Colors.transparent],
+                  ),
+                ),
+              ),
+            ),
+          ),
         // 官方 `cjk.xml`：底部渐变遮罩，`@drawable/yp` 是
         // `@color/oc`(#01000000) → `@color/ak`(#80000000)、angle 270。
         // 铺满整卡会把封面上半也压暗，所以只盖底部并根据 bottomInset 自适应抬高。
@@ -3791,10 +3916,10 @@ class _DramaFeedCard extends StatelessWidget {
         // `o8()`（`:1704-1721`，`d().pause()` / `d().resume()`）。
         // 全页播放页只由「全屏观看」(`mq3.e` / `aqi.xml`) 进入。
         Positioned(
-          top: 70,
+          top: tabletLandscape ? 64 : 70,
           left: 0,
           right: 0,
-          bottom: bottomInset + 160,
+          bottom: bottomInset + (tabletLandscape ? 100 : 160),
           child: _CardGestures(
             key: ValueKey('drama_card_${item.kind}_${item.id}'),
             enabled: _interactive,
@@ -3816,7 +3941,7 @@ class _DramaFeedCard extends StatelessWidget {
         // 官方进度条（`cjt.xml`）：整条高 16dp、轨道 1.0dip、滑块 1.5dip，
         // 已播 `@color/agn`=#1affffff、底槽 `@color/b8`=#4dffffff，左右 padding 16dp。
         // 自适应悬浮在底部导航栏之上，避免被底栏遮挡。
-        if (playback != null && !clearScreen)
+        if (playback != null && !clearScreen && !tabletLandscape)
           Positioned(
             left: 0,
             right: 0,
@@ -3826,7 +3951,7 @@ class _DramaFeedCard extends StatelessWidget {
         // 官方「取消静音」药丸（feed 变体 `mq3.c` + `bvf.xml`，108×36dp 展开），
         // 不是播放页的 `ck8.xml` 变体（12sp+16dp lottie、3s 定时）。官方出厂
         // 默认**有声**，药丸只在该会话静音时出现；形态细节见 _MuteHint 文档。
-        if (playback != null && !clearScreen)
+        if (playback != null && !clearScreen && !tabletLandscape)
           Positioned(
             left: 12,
             bottom: bottomInset + (isMediaDesktop ? 164 : 120),
@@ -3869,7 +3994,7 @@ class _DramaFeedCard extends StatelessWidget {
         // （`nk3.c` inflate `ad9.xml`，在 RelativeLayout 里 CENTER_IN_PARENT），
         // 然后是标题行（`d6g.xml`）、分类 chip 行（`d6f.xml` 的 `hdm`）、
         // 集数简介行（`m6` ShortSeriesExtendTextView）。整块挂在信息槽 `H3` 上。
-        if (!clearScreen)
+        if (!clearScreen && !tabletLandscape)
           Positioned(
             left: 12,
             right: 12,
@@ -3887,6 +4012,14 @@ class _DramaFeedCard extends StatelessWidget {
             ),
           ),
 
+        if (tabletControls != null && !clearScreen)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: bottomInset + 8,
+            child: tabletControls!,
+          ),
+        if (tabletNavigation != null) Positioned.fill(child: tabletNavigation!),
         if (opening)
           const Positioned.fill(
             child: ColoredBox(
@@ -3924,7 +4057,10 @@ class _DramaFeedCard extends StatelessWidget {
                 ]),
                 builder: (context, _) {
                   final window = constraints.biggest;
-                  final wide = isWindowsDesktop || window.width >= 840;
+                  final wide = _InlineVideoLayer.showCompleteFrame(
+                    window,
+                    tabletLandscape,
+                  );
                   final layout = PlayerVideoLayout.calculate(
                     window: window,
                     insets: EdgeInsets.zero,
@@ -5070,7 +5206,20 @@ class _InlineVideoLayer extends StatelessWidget {
   final MediaItem item;
   final InlineVideoPlayback playback;
 
-  const _InlineVideoLayer({required this.item, required this.playback});
+  final bool tabletLandscape;
+
+  const _InlineVideoLayer({
+    required this.item,
+    required this.playback,
+    this.tabletLandscape = false,
+  });
+
+  // 分栏后左侧可能是竖向盒子。窄分窗即使放不下侧栏，仍应保留完整画面。
+  static bool showCompleteFrame(Size window, bool tabletLandscape) =>
+      isWindowsDesktop ||
+      tabletLandscape ||
+      window.width >= 840 ||
+      (!isMediaDesktop && window.width > window.height && window.height >= 480);
 
   /// The cover laid over this card while nothing is playing (or before the
   /// first frame arrives).
@@ -5081,15 +5230,21 @@ class _InlineVideoLayer extends StatelessWidget {
   /// `contain` over a black backing — the same look as the video's
   /// `VideoFit.contain` right below. Phones keep a portrait card, so they
   /// keep filling.
-  Widget _cover(int cacheWidth, {required bool wide}) => ColoredBox(
-    color: Colors.black,
-    child: StoryCover(
-      key: ValueKey('drama_inline_cover_${item.kind}_${item.id}'),
-      item: item,
-      cacheWidth: cacheWidth,
-      alignment: Alignment.topCenter,
-      fit: wide ? BoxFit.contain : BoxFit.cover,
-    ),
+  Widget _cover(int cacheWidth, {required bool wide}) => Stack(
+    fit: StackFit.expand,
+    children: [
+      if (tabletLandscape)
+        PlayerBackdrop(url: item.cover)
+      else
+        const ColoredBox(color: Colors.black),
+      StoryCover(
+        key: ValueKey('drama_inline_cover_${item.kind}_${item.id}'),
+        item: item,
+        cacheWidth: cacheWidth,
+        alignment: wide ? Alignment.center : Alignment.topCenter,
+        fit: wide ? BoxFit.contain : BoxFit.cover,
+      ),
+    ],
   );
 
   @override
@@ -5102,7 +5257,7 @@ class _InlineVideoLayer extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final window = constraints.biggest;
-        final wide = isWindowsDesktop || window.width >= 840;
+        final wide = showCompleteFrame(window, tabletLandscape);
         final cacheWidth =
             (window.width * MediaQuery.devicePixelRatioOf(context)).ceil();
         return AnimatedBuilder(
@@ -5164,7 +5319,11 @@ class _InlineVideoLayer extends StatelessWidget {
                     !playback.firstFrame.value ||
                     videoSize.width <= 0 ||
                     videoSize.height <= 0)
-                  cover,
+                  cover
+                else if (tabletLandscape &&
+                    videoSize.height > videoSize.width &&
+                    layout.video.left >= 24)
+                  PlayerBackdrop.live(video: layout.video),
               ],
             );
           },

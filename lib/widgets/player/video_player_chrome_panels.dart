@@ -41,11 +41,15 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
   /// 下角已经显示当前档，点它直接开档位面板。底色与选集抽屉同为 #141414，
   /// 三块右侧浮层并排切换不跳色。
   Future<void> _showSideSettings() async {
+    final tabletLandscape = _tabletPlayer;
+    final initialFit = widget.videoFit;
+    final onFitChanged = widget.onVideoFitChanged;
     _setState(() => _modalOpen = true);
     try {
       await _showSidePanel<void>(
         background: const Color(0xFF141414),
         builder: (_) => PlayletSideSettingsFlow(
+          tabletLandscape: tabletLandscape,
           clearScreen: _clearScreen,
           onToggleClearScreen: _clearScreenPanelAvailable
               ? () => _setClearScreen(!_clearScreen)
@@ -69,8 +73,8 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
           statisticsEnabled: _statisticsVisible,
           onToggleStatistics: () =>
               _setState(() => _statisticsVisible = !_statisticsVisible),
-          videoFit: widget.videoFit,
-          onVideoFitChanged: widget.onVideoFitChanged,
+          videoFit: initialFit,
+          onVideoFitChanged: onFitChanged,
           defaultMute: widget.defaultMute,
           onDefaultMuteChanged: widget.onDefaultMuteChanged,
           onOpenListenMode: widget.onOpenListenMode,
@@ -783,12 +787,16 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
   }
 
   Future<void> _selectEpisode(int index) async {
-    IosAudioSession.cancelInterruption(_iosMediaOwner);
     if (index < 0 ||
         index >= widget.episodes.length ||
         index == widget.currentIndex) {
       return;
     }
+    if (widget.shortSeries && widget.episodes[index].disabled) {
+      PlayerToast.show(context, '该选集暂时无法播放');
+      return;
+    }
+    IosAudioSession.cancelInterruption(_iosMediaOwner);
     _endBoost();
     _cancelSeek(resume: false);
     await widget.onSelectEpisode(index);

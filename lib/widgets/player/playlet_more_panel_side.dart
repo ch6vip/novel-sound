@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/video_fit.dart';
 import '../../services/short_series_font_scale.dart';
 import 'drama_orientation_row.dart';
+import 'drama_ambient_row.dart';
 import 'playlet_danmaku_settings.dart';
 import 'playlet_font_scale_sheet.dart';
 import 'player_side_panel.dart';
@@ -30,6 +31,7 @@ class PlayletSideSettingsFlow extends StatefulWidget {
     this.fontScaleLabel,
     this.fontScale = false,
     this.showOrientation = false,
+    this.tabletLandscape = false,
     this.onFontScaleSelected,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
@@ -60,6 +62,7 @@ class PlayletSideSettingsFlow extends StatefulWidget {
   /// 字号出口可用时才出现「字体大小」行。
   final bool fontScale;
   final bool showOrientation;
+  final bool tabletLandscape;
   final VoidCallback? onFontScaleSelected;
 
   /// 当前详细统计浮层状态；回调非空时点击切换并关闭整串设置。
@@ -122,6 +125,7 @@ class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
       fontScaleLabel: _fontScaleLabel,
       fontScale: widget.fontScale,
       showOrientation: widget.showOrientation,
+      tabletLandscape: widget.tabletLandscape,
       videoFit: _videoFit,
       onVideoFitChanged: widget.onVideoFitChanged == null
           ? null
@@ -191,6 +195,7 @@ class PlayletMorePanelSide extends StatelessWidget {
     this.fontScaleLabel,
     this.fontScale = false,
     this.showOrientation = false,
+    this.tabletLandscape = false,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
     this.videoFit = VideoFit.adaptive,
@@ -213,6 +218,7 @@ class PlayletMorePanelSide extends StatelessWidget {
   final String? fontScaleLabel;
   final bool fontScale;
   final bool showOrientation;
+  final bool tabletLandscape;
 
   final bool statisticsEnabled;
   final VoidCallback? onToggleStatistics;
@@ -283,9 +289,11 @@ class PlayletMorePanelSide extends StatelessWidget {
       if (onVideoFitChanged != null)
         VideoFitRow(
           initialFit: videoFit,
+          landscape: tabletLandscape,
           onChanged: onVideoFitChanged!,
           dark: true,
         ),
+      if (tabletLandscape) const DramaAmbientRow(),
       if (danmakuSettings)
         PlayerSidePanelRow(
           rowKey: 'player-more-danmaku_settings',

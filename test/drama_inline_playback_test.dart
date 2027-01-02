@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
+import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/drama_download_sheet.dart';
 import 'package:fqapp/pages/drama_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
@@ -79,12 +80,17 @@ class _Session {
 
   /// 应用主题（深色适配用例显式传入；缺省走 MaterialApp 默认浅色）。
   ThemeData? theme;
+  double textScale = 1;
 
   /// 内容回包附带的多档流名（官方清晰度行的数据源；空 = 单流，行隐藏）。
   List<String> variantNames = [];
 
   /// 每部剧的目录集数（缺省单集）。续播到第 N 集的用例调大它。
   int episodeCount = 1;
+  String? fallbackEpisodeId;
+  bool directoryUnavailable = false;
+  Future<SeriesDetail> Function(String)? detailLoader;
+  int commentLoads = 0;
 
   /// The two notifiers the page's providers resolve to; kept as fields so a
   /// test can re-load the feed without a gesture.
@@ -103,7 +109,7 @@ class _Session {
                   '$tabType-${offset + index}',
                   aiGenerated: session.aiGeneratedItems,
                   intro: session.itemIntro,
-                ),
+                ).copyWith(episodeId: session.fallbackEpisodeId),
             ],
             nextOffset: offset == 0 ? session.nextOffset : null,
             sessionId: null,
@@ -119,12 +125,19 @@ class _Session {
     ],
     child: MaterialApp(
       theme: theme,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       home: TickerMode(
         enabled: tickerEnabled,
         child: DramaPage(
           directoryLoader: (id, tab) async {
             if (directoryGate != null) await directoryGate!.future;
             directoryCalls.add('$id:$tab');
+            if (directoryUnavailable) throw const ApiException('目录暂不可用');
             return [
               [
                 for (var n = 1; n <= episodeCount; n++)
@@ -152,8 +165,13 @@ class _Session {
             return response;
           },
           historyStore: store,
+          seriesDetailLoader: detailLoader,
           hotCommentsLoader: (seriesId) async =>
               hotComments.putIfAbsent(seriesId, () => const []),
+          seriesCommentLoader: (_) async {
+            commentLoads++;
+            return const PlayletCommentPage();
+          },
           playerFactory: () {
             final size = players.length < playerSizes.length
                 ? playerSizes[players.length]
@@ -179,8 +197,13 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-Future<void> _mount(WidgetTester tester, _Session session) async {
-  await tester.binding.setSurfaceSize(const Size(360, 800));
+Future<void> _mount(
+  WidgetTester tester,
+  _Session session, {
+  Size size = const Size(360, 800),
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   // Unmount before the test ends, then put the shared binding back: these
   // resets have to run while the test is still in progress.
@@ -188,7 +211,8 @@ Future<void> _mount(WidgetTester tester, _Session session) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await _flush(tester);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.binding.setSurfaceSize(null);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
   });
   await tester.pumpWidget(session.app());
   await _flush(tester);
@@ -233,8 +257,7 @@ void main() {
     await SwipeGuideStore.instance.markSeekHintShown();
   });
 
-  // The binding resets (surface size, lifecycle) live in _mount's tear-down:
-  // `setSurfaceSize` asserts that the test is still running.
+  // The view and lifecycle resets live in _mount's tear-down.
   tearDown(() async {
     QualityMemory.clearForTesting();
     DramaBrowsePreferences.instance.resetForTest();
@@ -252,6 +275,197 @@ void main() {
     } catch (_) {
       // Temp dirs live under the system temp folder; a failed cleanup is noise.
     }
+  });
+
+  for (final size in [const Size(800, 600), const Size(1280, 800)]) {
+    testWidgets('平板横屏推荐选集剧评沿用单一播放会话 $size', (tester) async {
+      final session = _Session(width: 1080, height: 1920)..episodeCount = 36;
+      await _mount(tester, session, size: size);
+      final sidebar = find.byKey(const Key('tablet-drama-sidebar'));
+      final feed = find.byKey(const Key('drama_feed'));
+      expect(sidebar, findsOneWidget);
+      expect(
+        tester.getRect(feed).right,
+        closeTo(tester.getRect(sidebar).left, .5),
+      );
+      expect(session.players, hasLength(1));
+      expect(session.commentLoads, 0);
+      final video = find.byKey(
+        const ValueKey('drama_inline_texture_video_16-0'),
+      );
+      final rect = tester.getRect(video);
+      expect(rect.width / rect.height, closeTo(9 / 16, .001));
+      expect(rect.left, greaterThanOrEqualTo(tester.getRect(feed).left));
+      expect(rect.right, lessThanOrEqualTo(tester.getRect(feed).right));
+      await tester.tap(find.byKey(const Key('tablet-drama-comments-tab')));
+      await _flush(tester);
+      expect(session.commentLoads, 1);
+      expect(session.players, hasLength(1));
+      expect(find.byType(PlayerPage), findsNothing);
+      await tester.tap(find.byKey(const Key('tablet-drama-episodes-tab')));
+      await _flush(tester);
+      await tester.tap(find.byKey(const ValueKey('tablet-drama-episode-1')));
+      await _flush(tester);
+      expect(session.contentCalls, contains('16-0-2:短剧'));
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('平板推荐收起侧栏与旋转保留当前剧集', (tester) async {
+    final session = _Session(width: 1080, height: 1920)..episodeCount = 12;
+    await _mount(tester, session, size: const Size(1024, 768));
+    await tester.tap(find.byKey(const ValueKey('tablet-drama-episode-1')));
+    await _flush(tester);
+    final before = session.contentCalls.length;
+    await tester.tap(find.byKey(const Key('tablet-drama-toggle-sidebar')));
+    await _flush(tester);
+    expect(find.byKey(const Key('tablet-drama-sidebar')), findsNothing);
+    expect(tester.getSize(find.byKey(const Key('drama_feed'))).width, 1024);
+    tester.view.physicalSize = const Size(768, 1024);
+    await _flush(tester);
+    expect(find.byKey(const Key('tablet-drama-sidebar')), findsNothing);
+    tester.view.physicalSize = const Size(1024, 768);
+    await _flush(tester);
+    await tester.tap(find.byKey(const Key('tablet-drama-toggle-sidebar')));
+    await _flush(tester);
+    expect(find.byKey(const Key('tablet-drama-sidebar')), findsOneWidget);
+    expect(session.contentCalls.length, before);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('平板推荐单集兜底不显示虚假集号和总数', (tester) async {
+    final session = _Session()
+      ..directoryUnavailable = true
+      ..fallbackEpisodeId = '16-0-5';
+    await _mount(tester, session, size: const Size(1280, 800));
+    expect(session.contentCalls, contains('16-0-5:短剧'));
+    expect(find.text('完整目录暂不可用'), findsOneWidget);
+    expect(find.text('共 1 集'), findsNothing);
+    expect(find.byKey(const Key('tablet-drama-sort')), findsNothing);
+    final tile = find.byKey(const ValueKey('tablet-drama-episode-0'));
+    expect(
+      find.descendant(of: tile, matching: find.text('当前')),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextButton>(tile).onPressed, isNull);
+  });
+
+  for (final recovered in [true, false]) {
+    testWidgets('平板单集兜底进全屏重新取目录并保留第5集 recovered=$recovered', (tester) async {
+      final session = _Session()
+        ..episodeCount = 12
+        ..fallbackEpisodeId = '16-0-5'
+        ..directoryUnavailable = true;
+      await _mount(tester, session, size: const Size(1280, 800));
+      final calls = session.directoryCalls.where((id) => id == '16-0:短剧');
+      final before = calls.length;
+      expect(before, greaterThan(0));
+      session.directoryUnavailable = !recovered;
+      await tester.tap(find.byKey(const Key('tablet-drama-fullscreen')));
+      await _flush(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      await _flush(tester);
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(calls.length, before + 1);
+      expect(page.eps.length, recovered ? 12 : 1);
+      expect(page.startIndex, recovered ? 4 : 0);
+      expect(page.eps[page.startIndex].itemId, '16-0-5');
+      expect(page.eps[page.startIndex].hasKnownIndex, recovered);
+    });
+  }
+
+  testWidgets('平板推荐切集后全屏直接沿用当前目录与集号', (tester) async {
+    final session = _Session(width: 1080, height: 1920)..episodeCount = 36;
+    await _mount(tester, session, size: const Size(1280, 800));
+    await tester.tap(find.byKey(const ValueKey('tablet-drama-episode-11')));
+    await _flush(tester);
+    final requests = session.directoryCalls.length;
+    await tester.tap(find.byKey(const Key('tablet-drama-fullscreen')));
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    await _flush(tester);
+    final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+    expect(page.openFullScreen, isTrue);
+    expect(page.startIndex, 11);
+    expect(page.eps[11].itemId, '16-0-12');
+    expect(session.directoryCalls.length, requests);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄分窗完整显示竖屏片源，横竖切换不重建播放器', (tester) async {
+    final session = _Session(width: 1080, height: 1920);
+    await _mount(tester, session, size: const Size(1024, 768));
+    final sidebar = find.byKey(const Key('tablet-drama-sidebar'));
+    expect(sidebar, findsOneWidget);
+    tester.view.physicalSize = const Size(768, 1024);
+    await _flush(tester);
+    expect(sidebar, findsNothing);
+    tester.view.physicalSize = const Size(680, 540);
+    await _flush(tester);
+    expect(sidebar, findsNothing);
+    expect(tester.getSize(find.byType(Texture)).height, closeTo(540, .5));
+    tester.view.physicalSize = const Size(800, 600);
+    await _flush(tester);
+    expect(sidebar, findsOneWidget);
+    expect(session.players, hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('平板横屏推荐深色大字号侧栏仍可选集', (tester) async {
+    final session = _Session(width: 1080, height: 1920)
+      ..episodeCount = 100
+      ..textScale = 1.8
+      ..theme = ThemeData.dark();
+    await _mount(tester, session, size: const Size(800, 600));
+    expect(find.byKey(const Key('tablet-drama-sidebar')), findsOneWidget);
+    expect(find.byKey(const Key('tablet-drama-episode-grid')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('tablet-drama-episode-1')));
+    await _flush(tester);
+    expect(session.contentCalls, contains('16-0-2:短剧'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('平板推荐右侧横拖不切频道，按钮可切换下一部', (tester) async {
+    final session = _Session()..episodeCount = 12;
+    await _mount(tester, session, size: const Size(1024, 768));
+    await tester.drag(
+      find.byKey(const Key('tablet-drama-sidebar')),
+      const Offset(-240, 0),
+    );
+    await _flush(tester);
+    expect(find.byKey(const Key('drama_feed')), findsOneWidget);
+    expect(session.directoryCalls, ['16-0:短剧']);
+    await tester.tap(find.byKey(const Key('tablet-drama-next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await _flush(tester);
+    expect(session.directoryCalls, contains('16-1:短剧'));
+    expect(find.byKey(const Key('tablet-drama-sidebar')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('平板推荐只对停留的剧加载原著，切集不重复拉取', (tester) async {
+    final requested = <String>[];
+    final session = _Session()
+      ..episodeCount = 3
+      ..detailLoader = (id) async {
+        requested.add(id);
+        return const SeriesDetail(
+          originalBook: SeriesRelateBook(id: 'book-1', title: '原著样例'),
+        );
+      };
+    await _mount(tester, session, size: const Size(1280, 800));
+    expect(requested, isEmpty);
+    await tester.pump(const Duration(milliseconds: 550));
+    await _flush(tester);
+    expect(find.text('原著样例'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tablet-drama-episode-1')));
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(requested, ['16-0']);
+    expect(find.text('原著样例'), findsOneWidget);
   });
 
   testWidgets('首卡自动起播，首帧到达前保留封面', (tester) async {

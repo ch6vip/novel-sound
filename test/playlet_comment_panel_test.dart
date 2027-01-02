@@ -3,6 +3,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/playlet_comment.dart';
+import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/widgets/comment_images.dart';
 import 'package:fqapp/widgets/player/playlet_comment_panel.dart';
 
@@ -33,6 +34,99 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  for (final window in [const Size(800, 600), const Size(1280, 800)]) {
+    testWidgets(
+      'side comment panel keeps hot-reply focus and full height at large text $window',
+      (tester) async {
+        await tester.binding.setSurfaceSize(window);
+        tester.view.physicalSize = window;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(() async {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          await tester.binding.setSurfaceSize(null);
+        });
+        final requestedReplies = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(1.8)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => PlayletCommentPanel.show(
+                    context,
+                    seriesId: '123',
+                    focusCommentId: 'c1',
+                    focusReplyId: 'r1',
+                    loader:
+                        ({
+                          required sort,
+                          required count,
+                          required cursor,
+                          required tag,
+                        }) async => const PlayletCommentPage(
+                          comments: [
+                            PlayletComment(
+                              id: 'c1',
+                              text: '这是一条热评',
+                              replyCount: 1,
+                            ),
+                          ],
+                        ),
+                    replyLoader:
+                        ({
+                          required commentId,
+                          required count,
+                          required cursor,
+                          refReplyId = '',
+                        }) async {
+                          requestedReplies.add(refReplyId);
+                          return const CommentReplyPage(
+                            replies: [CommentReply(id: 'r1', text: '这是一条回复')],
+                            totalCount: 1,
+                          );
+                        },
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        expect(requestedReplies, ['r1']);
+        expect(find.byKey(const ValueKey('playlet-reply-r1')), findsOneWidget);
+        final panel = tester.getRect(
+          find.byKey(const ValueKey('player-side-panel')),
+        );
+        expect(panel.right, closeTo(window.width, .1));
+        expect(panel.width, inInclusiveRange(320.0, 420.0));
+        expect(panel.height, closeTo(window.height, .1));
+        expect(
+          tester.getRect(find.byType(PlayletCommentPanel)).height,
+          closeTo(window.height, .1),
+        );
+        await tester.tap(find.byKey(const ValueKey('playlet-replies-back')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('playlet-comment-c1')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('playlet-comment-close')));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlayletCommentPanel), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets('the first page uses the smart-hot sort and shows the list', (

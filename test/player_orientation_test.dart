@@ -70,6 +70,70 @@ void main() {
     return modes;
   }
 
+  for (final window in [const Size(800, 600), const Size(1280, 800)]) {
+    testWidgets(
+      'tablet landscape portrait-source fullscreen and back keep orientation $window',
+      (tester) async {
+        await tester.binding.setSurfaceSize(window);
+        tester.view.physicalSize = window;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(() async {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          await tester.binding.setSurfaceSize(null);
+        });
+        final orientations = _OrientationLog()..install(tester);
+        final first = FakeNativePlayer(width: 1080, height: 1920)
+          ..isPlaying = true;
+        final next = FakeNativePlayer(width: 0, height: 0)..isPlaying = true;
+        Widget app(FakeNativePlayer player) => _app(
+          player,
+          shortSeries: true,
+          mode: PlayerLayoutMode.auto,
+          withSplit: true,
+        );
+        await tester.pumpWidget(app(first));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('player-split-stage')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+        await tester.pumpAndSettle();
+        expect(orientations.last, [
+          'DeviceOrientation.landscapeLeft',
+          'DeviceOrientation.landscapeRight',
+        ]);
+        expect(find.byKey(const ValueKey('player-split-stage')), findsNothing);
+        await tester.pumpWidget(app(next));
+        await tester.pumpAndSettle();
+        next.width = 1080;
+        next.height = 1920;
+        await tester.pumpWidget(app(next));
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(orientations.last, isEmpty);
+        expect(
+          orientations.requests.where(
+            (r) => r.contains('DeviceOrientation.portraitUp'),
+          ),
+          isEmpty,
+        );
+        expect(
+          find.byKey(const ValueKey('player-split-stage')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await first.dispose();
+        await next.dispose();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets('倒置竖屏全屏在返回动画期间换集不会请求正向', (tester) async {
     final modes = recordDramaModes(tester);
     final system = _OrientationLog()..install(tester);

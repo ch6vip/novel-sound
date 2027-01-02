@@ -1413,20 +1413,26 @@ class _PlayerPageState extends State<_PlayerSession>
         PlayerLayoutPreferences.hasSavedMode,
         PlayerPanelPreferences.defaultMuteListenable,
         if (_page.shortSeries) PlayerPanelPreferences.videoFit,
+        if (_page.shortSeries) PlayerPanelPreferences.landscapeVideoFit,
       ]),
-      builder: (context, _) => _chrome(PlayerLayoutPreferences.mode.value),
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) =>
+            _chrome(PlayerLayoutPreferences.mode.value, constraints.biggest),
+      ),
     );
   }
 
-  Widget _chrome(PlayerLayoutMode layoutMode) {
+  Widget _chrome(PlayerLayoutMode layoutMode, Size viewport) {
     // 官方播放页开关来自 config.json（`PlayerBottomStyleConfig` 等），
     // 每次 build 重读，配置变化无需重启页面。
     final style = PlayerStyleConfig.instance;
+    final landscapeFit = isDramaTabletLandscape(viewport);
     return VideoPlayerChrome.grouped(
       layoutMode:
           layoutMode == PlayerLayoutMode.immersive &&
               !PlayerLayoutPreferences.hasSavedMode.value &&
-              TabletLayout.activeOf(context, minWidth: 840) &&
+              (isDramaTabletLandscape(viewport) ||
+                  TabletLayout.activeOf(context, minWidth: 840)) &&
               _page.shortSeries &&
               !_page.openFullScreen
           ? PlayerLayoutMode.auto
@@ -1513,9 +1519,13 @@ class _PlayerPageState extends State<_PlayerSession>
       ),
       panel: PlayerPanelChromeBinding(
         videoFit: _page.shortSeries
-            ? PlayerPanelPreferences.videoFit.value
+            ? landscapeFit
+                  ? PlayerPanelPreferences.landscapeVideoFit.value
+                  : PlayerPanelPreferences.videoFit.value
             : VideoFit.contain,
-        onVideoFitChanged: _page.shortSeries ? _setVideoFit : null,
+        onVideoFitChanged: _page.shortSeries
+            ? (fit) => _setVideoFit(fit, landscape: landscapeFit)
+            : null,
         defaultMute: PlayerPanelPreferences.defaultMute,
         onDefaultMuteChanged: _page.shortSeries
             ? PlayerPanelPreferences.setDefaultMute
@@ -1613,14 +1623,14 @@ class _PlayerPageState extends State<_PlayerSession>
     final texture = player?.textureId;
     final inPictureInPicture = PipService.instance.inPictureInPicture.value;
     _schedulePictureInPictureUpdate();
-    // 竖屏短剧沿用滑动时的封面直到首帧就绪，不改变横屏视频的解码尺寸。
+    final hasVideoSize =
+        player != null && player.videoWidth > 0 && player.videoHeight > 0;
     final waiting =
         _initVideo ||
         texture == null ||
         player == null ||
         !player.firstFrameRendered ||
-        player.videoWidth <= 0 ||
-        player.videoHeight <= 0;
+        !hasVideoSize;
     final playerId = player?.playerId;
     // 普通全页播放与推荐流统一走 Texture（SurfaceProducer），避免默认
     // AndroidView（TLHC/VirtualDisplay）承载 SurfaceView 在部分 Android 机型与
@@ -1688,6 +1698,17 @@ class _PlayerPageState extends State<_PlayerSession>
                     key: const ValueKey('player-texture'),
                     textureId: texture,
                   ),
+          ),
+        // 首帧可能先于尺寸到达。保持输出挂载，等有真实宽高再露出纹理，
+        // 避免 0×0 时将竖剧短暂放大到整个横屏视口。
+        if (_page.shortSeries &&
+            texture != null &&
+            !hasVideoSize &&
+            !inPictureInPicture &&
+            MediaQuery.orientationOf(context) == Orientation.landscape)
+          const ColoredBox(
+            key: ValueKey('player-pending-size'),
+            color: Colors.black,
           ),
         if (waiting &&
             _page.shortSeries &&

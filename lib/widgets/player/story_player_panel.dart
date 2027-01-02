@@ -303,6 +303,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
   void didUpdateWidget(StoryPlayerPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.episodes, widget.episodes)) _needsLocate = true;
+    if (oldWidget.columns != widget.columns) _needsLocate = true;
     if (oldWidget.currentIndex != widget.currentIndex) _needsLocate = true;
   }
 

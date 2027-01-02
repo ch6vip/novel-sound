@@ -8,7 +8,7 @@ import 'desktop_platform.dart' show isMediaDesktop;
 
 /// 短剧播放器的全局偏好。
 ///
-/// - 画幅保存用户选择，横屏或小窗的临时适配不会改写它。
+/// - 竖屏和宽横屏分别保存画幅，小窗或异向片源的临时适配不会改写它。
 /// - **默认静音**：官方**不落盘**，只有 `tm3.b` 的静态字段
 ///   （`tm3/b.java:17-21`：`b/c/d/e/f` 均无初始化器，JVM 缺省全 false；
 ///   `m()` 开静音、`a()` 关静音、`g()` 启动时设置检查），
@@ -22,6 +22,8 @@ class PlayerPanelPreferences {
 
   static const videoFitKey = 'short_series_video_fit';
   static final videoFit = ValueNotifier(VideoFit.adaptive);
+  static const landscapeVideoFitKey = 'short_series_landscape_video_fit';
+  static final landscapeVideoFit = ValueNotifier(VideoFit.contain);
 
   /// 首帧前从启动时已打开的偏好读取。只有显式设置过旧开关才沿用旧值。
   static void loadVideoFit(SharedPreferences preferences) {
@@ -34,13 +36,26 @@ class PlayerPanelPreferences {
         _ => VideoFit.adaptive,
       },
     );
+    // 旧竖屏的铺满选择不迁移到横屏，升级后先保持完整画面。
+    landscapeVideoFit.value =
+        preferences.get(landscapeVideoFitKey) == VideoFit.fillFrame.storageName
+        ? VideoFit.fillFrame
+        : VideoFit.contain;
   }
 
-  static Future<bool> saveVideoFit(VideoFit fit) async {
-    videoFit.value = fit;
+  static Future<bool> saveVideoFit(
+    VideoFit fit, {
+    bool landscape = false,
+  }) async {
+    final selected = landscape && fit == VideoFit.adaptive
+        ? VideoFit.contain
+        : fit;
+    final notifier = landscape ? landscapeVideoFit : videoFit;
+    final key = landscape ? landscapeVideoFitKey : videoFitKey;
+    notifier.value = selected;
     try {
       final preferences = await SharedPreferences.getInstance();
-      return await preferences.setString(videoFitKey, fit.storageName);
+      return await preferences.setString(key, selected.storageName);
     } catch (_) {
       // 本次会话继续用选中的画幅，由调用方提示未保存。
       return false;

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:fqapp/services/player_preferences.dart';
+import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
@@ -372,6 +373,51 @@ void main() {
     await _flush(tester);
     expect(session.requests, ['1']);
   });
+
+  testWidgets('平板横屏首帧先于尺寸时不拉宽纹理，切换画幅后保持源比例', (tester) async {
+    // 与 assets/config/config.json 一致。旧底栏启动时自动清屏，没有全屏按钮。
+    final previousStyle = PlayerStyleConfig.instance;
+    PlayerStyleConfig.instance = const PlayerStyleConfig(
+      useNewPlayerBottomStyle: true,
+    );
+    addTearDown(() => PlayerStyleConfig.instance = previousStyle);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    final session = _Session(
+      shortSeries: true,
+      danmakuFetcher: (_) async => const PlayletCommentPage(),
+      factory: () => ControlledNativePlayer(hasFirstFrame: false)
+        ..width = 0
+        ..height = 0,
+    );
+    await _mount(tester, session, window: const Size(800, 600));
+    final player = session.players.single;
+    player.emitFirstFrame();
+    await _flush(tester);
+    final texture = find.byKey(const ValueKey('player-texture'));
+    final mask = find.byKey(const ValueKey('player-pending-size'));
+    expect(texture, findsOneWidget);
+    expect(tester.getRect(mask), tester.getRect(texture));
+    expect(tester.widget<ColoredBox>(mask).color, Colors.black);
+
+    player.emitVideoSize(1080, 1920);
+    await _flush(tester);
+    expect(mask, findsNothing);
+    expect(find.byKey(const ValueKey('player-split-stage')), findsOneWidget);
+    expect(tester.getSize(texture).aspectRatio, closeTo(9 / 16, .0001));
+    await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+    await _flush(tester);
+    expect(tester.getSize(texture), const Size(337.5, 600));
+    player.emitVideoSize(1920, 1080);
+    await _flush(tester);
+    expect(tester.getSize(texture), const Size(800, 450));
+    expect(tester.getCenter(texture), const Offset(400, 300));
+    expect(session.players, hasLength(1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('竖屏短剧首帧前显示封面，出画后移除', (tester) async {
     tester.view.physicalSize = const Size(1080, 2160);
@@ -1013,8 +1059,12 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-Future<void> _mount(WidgetTester tester, _Session session) async {
-  await tester.binding.setSurfaceSize(const Size(400, 800));
+Future<void> _mount(
+  WidgetTester tester,
+  _Session session, {
+  Size window = const Size(400, 800),
+}) async {
+  await tester.binding.setSurfaceSize(window);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());

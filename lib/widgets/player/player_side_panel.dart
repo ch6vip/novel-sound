@@ -28,6 +28,7 @@ class PlayerSidePanel {
     required Color background,
     required WidgetBuilder builder,
     String barrierLabel = '关闭',
+    double minimumWidth = 240,
   }) => showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
@@ -44,7 +45,10 @@ class PlayerSidePanel {
           alignment: Alignment.centerRight,
           child: SizedBox(
             key: const ValueKey('player-side-panel'),
-            width: widthFor(constraints.maxWidth),
+            width: widthFor(constraints.maxWidth).clamp(
+              minimumWidth.clamp(0.0, constraints.maxWidth),
+              constraints.maxWidth,
+            ),
             height: double.infinity,
             child: ThemeContainerSurface(
               slot: 'drawer',

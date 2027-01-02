@@ -77,6 +77,7 @@ import 'services/drama_feature_preferences.dart';
 import 'services/novel_home_preferences.dart';
 import 'services/drama_mute_preferences.dart';
 import 'services/drama_orientation.dart';
+import 'services/drama_ambient.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/quality_memory.dart';
@@ -472,6 +473,7 @@ Future<void> _loadLocalData() async {
     DramaBrowsePreferences.instance.loadFrom(sp);
     if (isMediaDesktop) DesktopVideoGain.instance.loadFrom(sp);
     DramaOrientation.load(sp);
+    DramaAmbient.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden
     // entry fallback resolves cleanly on the very first shell frame.
     StartupPreferences.instance.load(sp);

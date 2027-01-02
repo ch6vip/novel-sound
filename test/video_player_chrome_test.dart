@@ -442,6 +442,193 @@ void main() {
     });
   }
 
+  testWidgets('平板分栏和全屏拦截不可播的上一集，保持播放且下一集可用', (tester) async {
+    final player = FakeNativePlayer()..isPlaying = true;
+    final selected = <int>[];
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        currentIndex: 2,
+        episodes: List.generate(
+          4,
+          (i) => Chapter(
+            itemId: 'v$i',
+            title: '第${i + 1}集',
+            volumeName: '',
+            disabled: i == 1,
+          ),
+        ),
+        selected: selected,
+        layoutMode: PlayerLayoutMode.auto,
+        splitPanel: const Text('剧集侧栏'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final prefix in ['compact', 'landscape']) {
+      if (prefix == 'landscape') {
+        await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+        await tester.pumpAndSettle();
+      }
+      player.calls.clear();
+      await tester.tap(find.byKey(ValueKey('$prefix-previous')));
+      await tester.pump();
+      expect(selected, isEmpty);
+      expect(find.text('该选集暂时无法播放'), findsOneWidget);
+      expect(player.playing, isTrue);
+      expect(player.calls, isNot(contains('pause')));
+      PlayerToast.hide();
+      await tester.pump();
+    }
+    await tester.tap(find.byKey(const ValueKey('landscape-next')));
+    await tester.pump();
+    expect(selected, [3]);
+  });
+
+  testWidgets('平板自动收栏和全屏共用大触区，选集、拖动和退出保持可用', (tester) async {
+    final player = FakeNativePlayer()..isPlaying = true;
+    final selected = <int>[];
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        selected: selected,
+        title: '测试剧名',
+        currentIndex: 1,
+        episodes: List.generate(
+          6,
+          (i) => Chapter(itemId: '$i', title: '第$i集', volumeName: ''),
+        ),
+        layoutMode: PlayerLayoutMode.auto,
+        splitPanel: const Text('剧集侧栏'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Finder keyed(String name) => find.byKey(ValueKey(name));
+    expect(find.text('剧集侧栏'), findsNothing);
+    expect(
+      tester.getSize(keyed('compact-play')).height,
+      greaterThanOrEqualTo(48),
+    );
+    await tester.tap(keyed('compact-previous'));
+    await tester.pump();
+    await tester.tap(keyed('compact-next'));
+    await tester.pump();
+    expect(selected, [0, 2]);
+    await tester.tap(keyed('player-split-expand'));
+    await tester.pumpAndSettle();
+    expect(find.text('剧集侧栏'), findsOneWidget);
+    expect(
+      Theme.of(tester.element(find.text('剧集侧栏'))).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(keyed('tablet-collapse'));
+    await tester.pump();
+    expect(find.text('剧集侧栏'), findsNothing);
+    await tester.tap(keyed('compact-fullscreen'));
+    await tester.pumpAndSettle();
+    expect(keyed('landscape-next-card'), findsNothing);
+    final seek = tester.getRect(keyed('landscape-seek'));
+    expect(seek.height, greaterThanOrEqualTo(48));
+    expect(tester.getRect(keyed('landscape-time')).right, lessThan(seek.left));
+    expect(
+      tester.getRect(keyed('landscape-total-time')).left,
+      greaterThan(seek.right),
+    );
+    expect(find.text('00:20'), findsOneWidget);
+    final drag = await tester.startGesture(seek.center);
+    await drag.moveBy(const Offset(36, 0));
+    await tester.pump();
+    await drag.moveBy(Offset(seek.width / 4, 0));
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(player.currentPosition.inSeconds, greaterThanOrEqualTo(49));
+    expect(
+      player.calls.where((call) => call.startsWith('seek:')),
+      hasLength(1),
+    );
+    await tester.tap(keyed('landscape-episodes'));
+    // 正在播放的集号有循环动画，仅等待抽屉完成出入场。
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(keyed('story-episode-drawer'), findsOneWidget);
+    await tester.tap(keyed('story-episode-3'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(keyed('story-episode-drawer'), findsNothing);
+    expect(selected.last, 3);
+    await tester.tap(keyed('landscape-fullscreen'));
+    await tester.pumpAndSettle();
+    expect(keyed('compact-fullscreen'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    expect(keyed('player-split-expand'), findsNothing);
+    await tester.tap(keyed('video-surface'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(keyed('player-split-expand').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('窄平板大字号竖剧保留画幅、锁屏和清晰度入口', (tester) async {
+    final player = FakeNativePlayer(width: 1080, height: 1920)
+      ..isPlaying = true;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    });
+    tester.view.physicalSize = const Size(800, 600);
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        title: '很长的剧名' * 18,
+        textScaler: const TextScaler.linear(1.8),
+        layoutMode: PlayerLayoutMode.auto,
+        splitPanel: const Text('侧栏'),
+        landscapeLockEnabled: true,
+        showPictureInPictureButton: true,
+        qualityVariants: const [
+          EpisodeVariant(
+            name: '1080P',
+            url: 'u1080',
+            keyHex: 'k',
+            height: 1080,
+          ),
+          EpisodeVariant(name: '720P', url: 'u720', keyHex: 'k', height: 720),
+        ],
+        currentQualityUrl: 'u720',
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerBackdrop), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('video-frame'))),
+      const Size(337.5, 600),
+    );
+    expect(find.text('720P').hitTestable(), findsOneWidget);
+    final lock = find.byKey(const ValueKey('landscape-lock'));
+    await tester.tap(lock);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tablet-controls-layer')), findsNothing);
+    await tester.tap(lock);
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('landscape-play')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 4));
+  });
+
   testWidgets('shortSeries landscape shows the official bottom bar', (
     tester,
   ) async {
