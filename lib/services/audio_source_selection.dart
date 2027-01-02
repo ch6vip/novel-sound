@@ -398,6 +398,12 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         if (_closed) return;
         if (_resolvedStartSource != null) {
           await _startOrdered();
+          if (!_closed &&
+              _ready &&
+              !_switchingVersion &&
+              _bookId == request.bookId) {
+            unawaited(_extendDownloadedDirectory());
+          }
           return;
         }
       }
@@ -423,6 +429,41 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     } catch (error) {
       if (!_closed) _fail(error, _generation);
     }
+  }
+
+  /// Old downloads can contain only the saved chapter. Start playing from
+  /// disk first, then accept a complete directory without restarting playback.
+  Future<void> _extendDownloadedDirectory() async {
+    final loader = request.directoryLoader;
+    if (loader == null && _offline) return;
+    final bookId = _bookId;
+    final original = _sourceChapters;
+    final generation = _generation;
+    final List<Chapter> updated;
+    try {
+      updated = await (loader ?? _defaultDirectory)(
+        bookId,
+      ).timeout(const Duration(seconds: 20));
+    } catch (_) {
+      // Offline playback must remain usable when the catalogue is unavailable.
+      return;
+    }
+    if (!_current(generation) ||
+        _switchingVersion ||
+        !_ready ||
+        _bookId != bookId ||
+        !identical(original, _sourceChapters) ||
+        updated.length <= original.length) {
+      return;
+    }
+    final ids = updated.map((chapter) => chapter.itemId).toSet();
+    if (ids.contains('') ||
+        ids.length != updated.length ||
+        !original.every((chapter) => ids.contains(chapter.itemId))) {
+      return;
+    }
+    _sourceChapters = List.unmodifiable(updated);
+    await _orderChanged();
   }
 
   Future<Map<String, dynamic>?> _resolveInitialSource(

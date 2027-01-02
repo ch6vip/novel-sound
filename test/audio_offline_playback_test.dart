@@ -517,6 +517,7 @@ void main() {
     TimePointLoader? timePoints,
     MemoryReaderStore? history,
     bool backup = false,
+    Future<List<Chapter>> Function(String)? refreshDirectory,
   }) async {
     final navigator = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
@@ -528,10 +529,12 @@ void main() {
           bookId: 'book',
           title: '测试听书',
           chapters: [
-            for (final id in ['1', '2'])
+            for (final id in ['1', if (refreshDirectory == null) '2'])
               Chapter(itemId: id, title: '第$id章', volumeName: ''),
           ],
           initialToneId: initialToneId,
+          preferDownloadedStart: refreshDirectory != null,
+          directoryLoader: refreshDirectory,
           historyStore: history ?? MemoryReaderStore(),
           downloadStore: store,
           voicesLoader: () async => backup
@@ -650,6 +653,53 @@ void main() {
       expect(players, hasLength(2));
     },
   );
+
+  for (final valid in [true, false]) {
+    testWidgets(
+      'downloaded resume extends only a compatible directory (valid=$valid)',
+      (tester) async {
+        store.chapters['1|toneA'] = downloaded();
+        store.chapters['3|toneA'] = downloaded(itemId: '3');
+        final players = <FakeNativePlayer>[];
+        final requests = <String>[];
+        final directory = Completer<List<Chapter>>();
+        var reads = 0;
+        final context = await listeningSession(
+          tester,
+          players: players,
+          requests: requests,
+          initialToneId: 'toneA',
+          refreshDirectory: (id) {
+            reads++;
+            return directory.future;
+          },
+        );
+        await tester.pump();
+        expect(reads, 1);
+        expect(players.single.isPlaying, isTrue);
+        directory.complete([
+          for (final id in [valid ? '1' : 'missing', '3'])
+            Chapter(itemId: id, title: id, volumeName: ''),
+        ]);
+        await tester.pump();
+        expect(players, hasLength(1));
+        if (valid) {
+          players.first.completedEvents.add(true);
+          await waitFor(
+            tester,
+            () => players.length == 2 && players.last.isPlaying,
+          );
+          expect(players.last.calls, contains(startsWith('create:file://')));
+        } else {
+          expect(
+            AudioPlaybackScope.jumpToChapter(context, '3', Duration.zero),
+            isFalse,
+          );
+        }
+        expect(requests, isEmpty);
+      },
+    );
+  }
 
   testWidgets('cold resume with a saved automatic voice can seek offline', (
     tester,

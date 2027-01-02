@@ -34,6 +34,7 @@ import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/system_tts_file_synthesizer.dart';
 import 'package:fqapp/services/system_tts_voice_binding.dart';
 import 'package:fqapp/services/read_aloud_playback_settings.dart';
+import 'package:fqapp/services/read_aloud_cache_settings.dart';
 import 'package:fqapp/services/read_aloud_page_layout.dart';
 import 'package:fqapp/services/read_aloud_voice_parameters.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
@@ -353,6 +354,7 @@ void main() {
     PlaybackClock? clock,
     NarrationCheckpointStore? checkpointStore,
     Map<String, dynamic>? restoreCheckpoint,
+    ReadAloudCacheSettings? cacheSettings,
     void Function()? onStop,
     bool paused = false,
   }) async {
@@ -391,6 +393,7 @@ void main() {
       clock: clock,
       checkpointStore: checkpointStore,
       restoreCheckpoint: restoreCheckpoint,
+      cacheSettings: cacheSettings,
       onStop: onStop ?? () {},
       httpRule: httpDefault ? LegadoHttpTtsStore.instance.selectedRule : null,
       httpSynthesizer: transport ?? http,
@@ -1971,6 +1974,41 @@ function synthesize(text,voice,params,opts,ctx) {
     );
   }
 
+  test(
+    'a failed automatic manifest read leaves live Android playback alone',
+    () async {
+      final path = '${directory.path}/missing-plan';
+      nativeState = {
+        'owner': 'live',
+        'bookId': 'file-book',
+        'plan': path,
+        'wantPlay': true,
+      };
+      var retired = false;
+      final playback = await launch(
+        paused: true,
+        onStop: () => retired = true,
+        restoreCheckpoint: {
+          'nativePlan': path,
+          'nativeActive': true,
+          'nativeOwner': 'live',
+          'bookId': 'file-book',
+        },
+      );
+      await until(() => retired);
+      await playback.close();
+      expect(nativeState?['wantPlay'], true);
+      expect(
+        nativeCalls.where(
+          (c) =>
+              c.method == 'nativeNarrationCommand' ||
+              c.method == 'nativeNarrationStart',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
   for (final replaced in [true, false]) {
     test(
       'closing during attachment stops only the requested owner (replaced=$replaced)',
@@ -3203,7 +3241,12 @@ function synthesize(text,voice,params,opts,ctx) {
       final playback = await launch();
       await until(() => synths.length >= 3 && players.first.playing);
       expect(playback.usesSystemAudioFiles, isTrue);
-      expect(synths.map((a) => a['text']), ['甲。', '乙。', '丙。']);
+      expect(synths.first['text'], '甲。');
+      // Independent cache lookups can reach the synthesizer in either order.
+      expect(
+        synths.skip(1).map((a) => a['text']),
+        unorderedEquals(['乙。', '丙。']),
+      );
       expect(synths.first, containsPair('engine', 'native.a'));
       expect(synths.first, containsPair('voice', 'voice-a'));
       expect(synths.first, containsPair('rate', 1.5));
@@ -3248,9 +3291,14 @@ function synthesize(text,voice,params,opts,ctx) {
     'pause cancels active prefetch and does not synthesize queued work',
     () async {
       blockText = '乙。';
-      final playback = await launch();
+      // Keep the third sentence queued while the second owns the only slot.
+      final settings = ReadAloudCacheSettings();
+      await settings.setConcurrency(1);
+      final playback = await launch(cacheSettings: settings);
       await until(() => pending != null && players.first.playing);
+      expect(settings.scheduler.pending, 1);
       await playback.pause();
+      expect(settings.scheduler.pending, 0);
       await until(() => pending!.isCompleted);
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(synths.map((a) => a['text']), ['甲。', '乙。']);

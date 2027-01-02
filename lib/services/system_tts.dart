@@ -1385,6 +1385,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (active?['bookId'] == book.bookId) {
         attachedOwner = active?['owner'] as String?;
+        // A reader-initiated attach may have no checkpoint. From this point
+        // an explicit close must target the service we actually observed.
+        _attachingOwner = attachedOwner;
       }
       if (active != null && active['bookId'] != book.bookId) {
         await NativeNarration.command(active['owner'] as String, 'stop');
@@ -4262,7 +4265,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (liveOnly || closed || token != _generation) {
-        if (liveOnly && !closed && token == _generation) onStop();
+        if (liveOnly && !closed && token == _generation) {
+          // A failed automatic attach only retires the UI. Do not translate
+          // a missing manifest or changed source into a user stop command.
+          _attachingOwner = null;
+          onStop();
+        }
         return;
       }
       await openChapter(

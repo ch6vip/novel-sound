@@ -67,7 +67,11 @@ class NarrationCheckpointStore {
   ) {
     if (history.isEmpty ||
         !history.any(
-          (entry) => (entry['bookId'] ?? entry['id']) == saved['bookId'],
+          // A scoped audiobook or comic may share a raw ID with a deleted
+          // novel. Only a book history row can keep its narration eligible.
+          (entry) =>
+              (entry['kind'] == null || entry['kind'] == 'book') &&
+              (entry['bookId'] ?? entry['id']) == saved['bookId'],
         )) {
       return false;
     }

@@ -97,6 +97,31 @@ void main() {
     },
   );
 
+  test('same-ID audio or manga cannot restore a deleted book checkpoint', () {
+    final saved = snapshot('book')..['time'] = 5;
+    for (final kind in ['audio', 'manga']) {
+      expect(
+        NarrationCheckpointStore.shouldOffer(saved, [
+          {'kind': kind, 'bookId': 'book', 'id': '$kind:book', 'time': 1},
+        ]),
+        isFalse,
+      );
+    }
+    expect(
+      NarrationCheckpointStore.shouldOffer(saved, [
+        {'id': 'book', 'time': 1},
+      ]),
+      isTrue,
+    );
+    expect(
+      NarrationCheckpointStore.shouldOffer(saved, [
+        {'kind': 'audio', 'bookId': 'book', 'time': 6},
+        {'kind': 'book', 'bookId': 'book', 'time': 2},
+      ]),
+      isFalse,
+    );
+  });
+
   test(
     'newer audio for the same book and deleted history do not revive old narration',
     () {
