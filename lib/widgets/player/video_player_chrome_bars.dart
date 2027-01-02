@@ -42,7 +42,7 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
   }
 
   // 画面、封面、控件和统计信息共用一套几何。横屏和全屏都收起浏览栏，
-  // 只有竖屏全屏仍可按用户选择放大。
+  // 平板横屏收起侧栏后也允许同向画面等比铺满。
   PlayerVideoLayout _videoLayout({
     required Size window,
     required EdgeInsets insets,
@@ -57,9 +57,9 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     restingPanelFraction: _panelRestFraction,
     // 竖版画中画没有标题和选集栏，小窗口中也要把整块区域留给视频。
     fullScreen: _fullScreen || _windowLandscape || _pictureInPicture,
-    compact: compact,
+    compact: compact && !(_tabletPlayer && _splitCollapsed),
     shortSeries: widget.shortSeries,
-    windowed: _pictureInPicture || _isWindowed(window),
+    windowed: _pictureInPicture || _isWindowed(_viewportSize),
     portraitBottomInset: _portraitBottomInset,
   );
 
@@ -82,16 +82,20 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
       final frame = widget.shortSeries || fitVideo
           ? layout.video
           : layout.viewport;
+      final localFrame = frame.shift(-layout.viewport.topLeft);
       // 只裁视频视口外的部分。等比铺满时上下超出的画面不能盖到选集栏或抽屉。
       return Positioned.fromRect(
         rect: layout.viewport,
         child: Stack(
           clipBehavior: Clip.hardEdge,
           children: [
-            Positioned.fromRect(
-              rect: frame.shift(-layout.viewport.topLeft),
-              child: child!,
-            ),
+            Positioned.fromRect(rect: localFrame, child: child!),
+            if (_tabletPlayer &&
+                fitVideo &&
+                widget.player?.firstFrameRendered == true &&
+                localFrame.height > localFrame.width &&
+                localFrame.left >= 24)
+              Positioned.fill(child: PlayerBackdrop.live(video: localFrame)),
           ],
         ),
       );

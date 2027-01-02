@@ -17,6 +17,18 @@ import 'support/series_detail_fixtures.dart';
 ///
 /// 既有行为仍在 `series_detail_page_test.dart`。
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  // 旧用例验证手机单栏，Flutter 默认测试窗口 800×600 会进入平板布局。
+  final view = binding.platformDispatcher.views.first;
+  setUp(() {
+    view.physicalSize = const Size(390, 844);
+    view.devicePixelRatio = 1;
+  });
+  tearDown(() {
+    view.resetPhysicalSize();
+    view.resetDevicePixelRatio();
+  });
+
   testWidgets('跟随浅色主题：画布 + 剧集主色淡色带 + 品牌强调色播放钮', (tester) async {
     await pumpSeriesDetail(
       tester,
@@ -167,7 +179,7 @@ void main() {
           .width,
       420,
     );
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('详情返回空不是失败：照常渲染目录与播放钮', (tester) async {
     await tester.pumpWidget(

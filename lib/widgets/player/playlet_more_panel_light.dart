@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/video_fit.dart';
 import 'drama_orientation_row.dart';
+import 'drama_ambient_row.dart';
 import 'player_toast.dart';
 import 'quality_icon.dart';
 import 'video_fit_row.dart';
@@ -27,6 +28,7 @@ class PlayletMorePanelLight extends StatelessWidget {
   const PlayletMorePanelLight({
     super.key,
     this.videoFit = VideoFit.adaptive,
+    this.showAmbient = false,
     this.onVideoFitChanged,
     this.clearScreen = false,
     this.onToggleClearScreen,
@@ -46,6 +48,7 @@ class PlayletMorePanelLight extends StatelessWidget {
   });
 
   final VideoFit videoFit;
+  final bool showAmbient;
   final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool clearScreen;
   final VoidCallback? onToggleClearScreen;
@@ -179,6 +182,7 @@ class PlayletMorePanelLight extends StatelessWidget {
                           onOpenQuality!();
                         },
                       ),
+                    if (showAmbient) const DramaAmbientRow(dark: false),
                     if (onVideoFitChanged != null)
                       VideoFitRow(
                         initialFit: videoFit,

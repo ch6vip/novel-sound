@@ -15,6 +15,7 @@ import '../../services/library_store.dart';
 import '../../services/user_facing_error.dart';
 import '../../services/video_catalogue.dart';
 import '../drama_batch_download_button.dart';
+import '../tablet_layout.dart' show isDramaTabletLandscape;
 import 'related_series_sheet.dart';
 
 /// 快速选集半屏抽屉：在 Feed 流中无需跳页，快速预览剧集目录并就地选择集数或全屏观看。
@@ -29,6 +30,7 @@ class PlayletQuickCatalogSheet extends StatefulWidget {
   final ValueChanged<(List<Chapter>, int)>? onBatchDownload;
   final Future<SeriesDetail> Function(String)? seriesLoader;
   final ValueChanged<RelatedSeries>? onRelatedSeriesSelected;
+  final Future<List<RelatedSeries>> Function(String)? relatedSeriesLoader;
 
   const PlayletQuickCatalogSheet({
     super.key,
@@ -40,6 +42,7 @@ class PlayletQuickCatalogSheet extends StatefulWidget {
     this.onBatchDownload,
     this.seriesLoader,
     this.onRelatedSeriesSelected,
+    this.relatedSeriesLoader,
   });
 
   static Future<void> show(
@@ -54,6 +57,7 @@ class PlayletQuickCatalogSheet extends StatefulWidget {
     ValueChanged<(List<Chapter>, int)>? onBatchDownload,
     Future<SeriesDetail> Function(String)? seriesLoader,
     ValueChanged<RelatedSeries>? onRelatedSeriesSelected,
+    Future<List<RelatedSeries>> Function(String)? relatedSeriesLoader,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -68,6 +72,7 @@ class PlayletQuickCatalogSheet extends StatefulWidget {
         onBatchDownload: onBatchDownload,
         seriesLoader: seriesLoader,
         onRelatedSeriesSelected: onRelatedSeriesSelected,
+        relatedSeriesLoader: relatedSeriesLoader,
       ),
     );
   }
@@ -174,7 +179,9 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
-    final maxHeight = mediaQuery.size.height * 0.65;
+    final maxHeight =
+        mediaQuery.size.height *
+        (isDramaTabletLandscape(mediaQuery.size) ? .9 : .65);
 
     return Container(
       constraints: BoxConstraints(maxHeight: maxHeight),
@@ -331,6 +338,7 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
 
                   // Close button
                   GestureDetector(
+                    key: const ValueKey('quick-catalog-close'),
                     onTap: () => Navigator.of(context).pop(),
                     behavior: HitTestBehavior.opaque,
                     child: Container(
@@ -352,24 +360,31 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
               ),
             ),
 
-            // 官方 `catalogdialog/view/s`：同系列是选集弹层**内的一块**（双列
-            // 网格），不是一个会再开弹层的按钮。只在详情表明有关联时出现。
-            if (_hasRelatedSeries)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: RelatedSeriesBlock(
-                  seriesId: widget.item.seriesId ?? widget.item.id,
-                  title: '同系列剧',
-                  onSelected: (entry) {
-                    Navigator.pop(context);
-                    widget.onRelatedSeriesSelected?.call(entry);
-                  },
-                ),
-              ),
             const Divider(color: Color(0x1FFFFFFF), height: 1),
-
-            // Content body
-            Flexible(child: _buildBody(context)),
+            Flexible(
+              child: CustomScrollView(
+                key: const ValueKey('quick-catalog-scroll'),
+                shrinkWrap: true,
+                slivers: [
+                  if (_hasRelatedSeries)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                        child: RelatedSeriesBlock(
+                          seriesId: widget.item.seriesId ?? widget.item.id,
+                          title: '同系列剧',
+                          loader: widget.relatedSeriesLoader,
+                          onSelected: (entry) {
+                            Navigator.pop(context);
+                            widget.onRelatedSeriesSelected?.call(entry);
+                          },
+                        ),
+                      ),
+                    ),
+                  _buildBody(context),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -378,138 +393,146 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
 
   Widget _buildBody(BuildContext context) {
     if (_loading) {
-      return const SizedBox(
-        height: 200,
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Color(0xFFFA6725),
+      return const SliverToBoxAdapter(
+        child: SizedBox(
+          height: 200,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFFA6725),
+                  ),
                 ),
-              ),
-              SizedBox(height: 14),
-              Text(
-                '剧集加载中...',
-                style: TextStyle(fontSize: 13, color: Colors.white60),
-              ),
-            ],
+                SizedBox(height: 14),
+                Text(
+                  '剧集加载中...',
+                  style: TextStyle(fontSize: 13, color: Colors.white60),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
 
     if (_error != null) {
-      return SizedBox(
-        height: 180,
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                LucideIcons.circle_alert,
-                size: 32,
-                color: Colors.white38,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: const TextStyle(fontSize: 13, color: Colors.white70),
-              ),
-              const SizedBox(height: 14),
-              GestureDetector(
-                onTap: _loadDirectory,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0x26FFFFFF),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Text(
-                    '重试',
-                    style: TextStyle(fontSize: 13, color: Colors.white),
+      return SliverToBoxAdapter(
+        child: SizedBox(
+          height: 180,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  LucideIcons.circle_alert,
+                  size: 32,
+                  color: Colors.white38,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  _error!,
+                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                ),
+                const SizedBox(height: 14),
+                GestureDetector(
+                  onTap: _loadDirectory,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x26FFFFFF),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Text(
+                      '重试',
+                      style: TextStyle(fontSize: 13, color: Colors.white),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
     }
 
     if (_episodes.isEmpty) {
-      return const SizedBox(
-        height: 160,
-        child: Center(
-          child: Text(
-            '暂无剧集数据',
-            style: TextStyle(fontSize: 14, color: Colors.white54),
+      return const SliverToBoxAdapter(
+        child: SizedBox(
+          height: 160,
+          child: Center(
+            child: Text(
+              '暂无剧集数据',
+              style: TextStyle(fontSize: 14, color: Colors.white54),
+            ),
           ),
         ),
       );
     }
 
-    return GridView.builder(
+    return SliverPadding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 5,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-        childAspectRatio: 1.3,
-      ),
-      itemCount: _episodes.length,
-      itemBuilder: (context, index) {
-        final isCurrent = index == _currentIndex;
-        final highlight = isCurrent && expressiveControls(context);
-        final c = Theme.of(context).colorScheme;
-        final episodeNum = index + 1;
+      sliver: SliverGrid(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 5,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          childAspectRatio: 1.3,
+        ),
+        delegate: SliverChildBuilderDelegate((context, index) {
+          final isCurrent = index == _currentIndex;
+          final highlight = isCurrent && expressiveControls(context);
+          final c = Theme.of(context).colorScheme;
+          final episodeNum = index + 1;
 
-        return GestureDetector(
-          onTap: () {
-            Navigator.of(context).pop();
-            widget.onEpisodeSelected(index, _episodes);
-          },
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: highlight
-                  ? c.primary
-                  : isCurrent
-                  ? const Color(0x33FA6725)
-                  : const Color(0x14FFFFFF),
-              borderRadius: BorderRadius.circular(highlight ? 26 : 8),
-              border: Border.all(
+          return GestureDetector(
+            key: ValueKey('quick-catalog-episode-$index'),
+            onTap: () {
+              Navigator.of(context).pop();
+              widget.onEpisodeSelected(index, _episodes);
+            },
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
                 color: highlight
                     ? c.primary
                     : isCurrent
-                    ? const Color(0xFFFA6725)
+                    ? const Color(0x33FA6725)
                     : const Color(0x14FFFFFF),
-                width: 1,
+                borderRadius: BorderRadius.circular(highlight ? 26 : 8),
+                border: Border.all(
+                  color: highlight
+                      ? c.primary
+                      : isCurrent
+                      ? const Color(0xFFFA6725)
+                      : const Color(0x14FFFFFF),
+                  width: 1,
+                ),
+              ),
+              child: Text(
+                _episodes[index].hasKnownIndex ? '$episodeNum' : '当前',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: isCurrent ? FontWeight.bold : FontWeight.w500,
+                  color: highlight
+                      ? c.onPrimary
+                      : isCurrent
+                      ? const Color(0xFFFA6725)
+                      : Colors.white,
+                ),
               ),
             ),
-            child: Text(
-              _episodes[index].hasKnownIndex ? '$episodeNum' : '当前',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: isCurrent ? FontWeight.bold : FontWeight.w500,
-                color: highlight
-                    ? c.onPrimary
-                    : isCurrent
-                    ? const Color(0xFFFA6725)
-                    : Colors.white,
-              ),
-            ),
-          ),
-        );
-      },
+          );
+        }, childCount: _episodes.length),
+      ),
     );
   }
 }

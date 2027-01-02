@@ -10,8 +10,19 @@ import 'expressive/expressive_motion.dart';
 
 import '../services/shell_layout.dart';
 import '../services/app_theme_style.dart';
+import '../services/desktop_platform.dart' show isMediaDesktop;
 import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
+import 'player/player_video_layout.dart';
+
+/// 短剧根据窗口空间适配，不依赖侧边导航开关。嵌套面板还需检查
+/// 扣除导航栏、安全区之后的实际可用宽度。
+bool isDramaTabletLandscape(Size size) =>
+    !isMediaDesktop &&
+    PlayerVideoLayout.canAutoSplitSideways(
+      window: size,
+      insets: EdgeInsets.zero,
+    );
 
 class TabletLayout extends InheritedNotifier<ValueNotifier<bool>> {
   const TabletLayout({

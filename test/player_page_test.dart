@@ -10,6 +10,8 @@ import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/pip_service.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
+import 'package:fqapp/services/player_layout_preferences.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'package:fqapp/services/player_style_config.dart';
 
 import 'support/controlled_player.dart';
@@ -54,6 +56,59 @@ void main() {
     });
     return calls;
   }
+
+  testWidgets(
+    'tablet landscape defaults to auto without tablet navigation and respects saved layout',
+    (tester) async {
+      capturePipCalls(tester);
+      const window = Size(1024, 768);
+      await tester.binding.setSurfaceSize(window);
+      tester.view.physicalSize = window;
+      tester.view.devicePixelRatio = 1;
+      final previousMode = PlayerLayoutPreferences.mode.value;
+      final previousSaved = PlayerLayoutPreferences.hasSavedMode.value;
+      addTearDown(() async {
+        PlayerLayoutPreferences.mode.value = previousMode;
+        PlayerLayoutPreferences.hasSavedMode.value = previousSaved;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        await tester.binding.setSurfaceSize(null);
+      });
+      for (final saved in [false, true]) {
+        PlayerLayoutPreferences.mode.value = PlayerLayoutMode.immersive;
+        PlayerLayoutPreferences.hasSavedMode.value = saved;
+        final player = ControlledNativePlayer()
+          ..width = 1080
+          ..height = 1920;
+        await tester.pumpWidget(
+          _app(
+            store: ControlledReaderStore(),
+            player: player,
+            shortSeries: true,
+          ),
+        );
+        await _flush(tester);
+        await _flush(tester);
+        final chrome = tester.widget<VideoPlayerChrome>(
+          find.byType(VideoPlayerChrome),
+        );
+        expect(
+          chrome.layoutMode,
+          saved ? PlayerLayoutMode.immersive : PlayerLayoutMode.auto,
+        );
+        expect(
+          find.byKey(const ValueKey('player-split-stage')),
+          saved ? findsNothing : findsOneWidget,
+        );
+        expect(
+          player.calls.where((call) => call.startsWith('create:')),
+          hasLength(1),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _flush(tester);
+      }
+    },
+  );
 
   testWidgets('legacy automatic PiP opt-in stays off while manual PiP works', (
     tester,

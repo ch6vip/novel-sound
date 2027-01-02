@@ -27,6 +27,7 @@ class SeriesDetailReviews extends StatelessWidget {
     required this.failed,
     required this.onRetry,
     required this.onShowAll,
+    this.tablet = false,
   });
 
   static const maxListWidth = 420.0;
@@ -37,6 +38,7 @@ class SeriesDetailReviews extends StatelessWidget {
   final bool failed;
   final VoidCallback onRetry;
   final VoidCallback onShowAll;
+  final bool tablet;
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +82,9 @@ class SeriesDetailReviews extends StatelessWidget {
     final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: isWindowsDesktop || cardMode ? double.infinity : maxListWidth,
+        maxWidth: isWindowsDesktop || cardMode || tablet
+            ? double.infinity
+            : maxListWidth,
       ),
       child: Column(
         key: const ValueKey('series-detail-comment-list'),

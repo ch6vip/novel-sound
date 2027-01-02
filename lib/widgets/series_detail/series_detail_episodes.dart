@@ -35,6 +35,7 @@ class SeriesDetailEpisodes extends StatefulWidget {
     required this.onRetry,
     required this.onSelect,
     this.onDownload,
+    this.tablet = false,
   });
 
   /// 一段先展示的格子数（版式稿 4 行 × 6 列）。
@@ -54,6 +55,7 @@ class SeriesDetailEpisodes extends StatefulWidget {
   final bool failed;
   final VoidCallback onRetry;
   final ValueChanged<int> onSelect;
+  final bool tablet;
   final VoidCallback? onDownload;
 
   @override
@@ -61,9 +63,14 @@ class SeriesDetailEpisodes extends StatefulWidget {
 }
 
 class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
-  int get _columns => isWindowsDesktop ? 14 : 6;
-  int get _collapsedCount =>
-      isWindowsDesktop ? widget.pageSize : SeriesDetailEpisodes.collapsedCount;
+  int get _columns => isWindowsDesktop
+      ? 14
+      : widget.tablet
+      ? 8
+      : 6;
+  int get _collapsedCount => isWindowsDesktop || widget.tablet
+      ? widget.pageSize
+      : SeriesDetailEpisodes.collapsedCount;
 
   late int _range = widget.initialRange;
   bool _reversed = false;
@@ -101,34 +108,47 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final status = _headerAction(palette);
-              return SeriesSectionHeader(
-                title: '选集',
-                action: widget.onDownload == null
-                    ? status
-                    : ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: constraints.maxWidth * .72,
-                        ),
-                        child: Wrap(
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            ?status,
-                            DramaBatchDownloadButton(
-                              key: const ValueKey(
-                                'series-detail-batch-download',
+          if (widget.tablet) ...[
+            SeriesSectionHeader(
+              title: '选集',
+              action: rangeCount <= 1 && widget.episodes.isNotEmpty
+                  ? _reverseToggle(palette)
+                  : null,
+            ),
+            if (_headerAction(palette) case final status?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: SizedBox(width: double.infinity, child: status),
+              ),
+          ] else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final status = _headerAction(palette);
+                return SeriesSectionHeader(
+                  title: '选集',
+                  action: widget.onDownload == null
+                      ? status
+                      : ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth * .72,
+                          ),
+                          child: Wrap(
+                            alignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              ?status,
+                              DramaBatchDownloadButton(
+                                key: const ValueKey(
+                                  'series-detail-batch-download',
+                                ),
+                                onPressed: widget.onDownload!,
                               ),
-                              onPressed: widget.onDownload!,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-              );
-            },
-          ),
+                );
+              },
+            ),
           widget.episodes.isEmpty
               ? _emptyBody(palette)
               : _catalogBody(palette, range, rangeCount),
@@ -362,7 +382,13 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
       final columns =
           ((constraints.maxWidth + 6) /
-                  ((isWindowsDesktop ? 76 : 44) * scale + 6))
+                  ((isWindowsDesktop
+                              ? 76
+                              : widget.tablet
+                              ? 50
+                              : 44) *
+                          scale +
+                      6))
               .floor()
               .clamp(3, _columns);
       return GridView.builder(

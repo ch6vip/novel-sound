@@ -29,6 +29,8 @@ class SeriesDetailHero extends StatelessWidget {
     required this.shelfEnabled,
     required this.shelfBusy,
     required this.onToggleShelf,
+    this.tablet = false,
+    this.onDownload,
   });
 
   final String title;
@@ -44,10 +46,13 @@ class SeriesDetailHero extends StatelessWidget {
   final bool shelfEnabled;
   final bool shelfBusy;
   final VoidCallback onToggleShelf;
+  final bool tablet;
+  final VoidCallback? onDownload;
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (tablet) return _tabletHero(context, palette);
     if (AppUiScope.isClassic(context)) {
       return _buildCardHero(palette);
     }
@@ -72,6 +77,134 @@ class SeriesDetailHero extends StatelessWidget {
       ],
     );
   }
+
+  Widget _tabletHero(BuildContext context, HomePalette palette) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = MediaQuery.textScalerOf(context);
+            final minHeight =
+                scale.scale(26) * 2.5 + scale.scale(12) * 1.5 + 40;
+            return SizedBox(
+              height: (constraints.maxWidth * 9 / 16).clamp(
+                minHeight,
+                double.infinity,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _cover(
+                      palette,
+                      radius: 0,
+                      width: constraints.maxWidth,
+                      height: double.infinity,
+                      alignment: const Alignment(0, -0.55),
+                    ),
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.center,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Color(0xCC000000)],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 18,
+                      right: 18,
+                      bottom: 16,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CopyableText(
+                            title,
+                            textKey: const ValueKey('series-detail-title'),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 26,
+                              height: 1.25,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                          if (categories.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              categories.join(' · '),
+                              key: const ValueKey('series-detail-categories'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                height: 1.5,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+        Row(
+          key: const ValueKey('series-detail-actions'),
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const ValueKey('series-detail-play-button'),
+                onPressed: playEnabled ? onPlay : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: seriesAccent(palette),
+                  foregroundColor: seriesOnAccent(palette),
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                icon: const Icon(LucideIcons.play, size: 17),
+                label: Text(
+                  playLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              key: const ValueKey('series-detail-fav-button'),
+              tooltip: saved ? '取消收藏' : '收藏',
+              onPressed: shelfBusy || !shelfEnabled ? null : onToggleShelf,
+              icon: Icon(saved ? Icons.star : Icons.star_border),
+            ),
+            if (onDownload != null)
+              IconButton(
+                key: const ValueKey('series-detail-tablet-download'),
+                tooltip: '下载剧集',
+                onPressed: onDownload,
+                icon: const Icon(LucideIcons.download),
+              ),
+          ],
+        ),
+        if (statusLine.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            statusLine,
+            key: const ValueKey('series-detail-status'),
+            style: TextStyle(fontSize: 12, color: palette.muted),
+          ),
+        ],
+      ],
+    ),
+  );
 
   Widget _buildCardHero(HomePalette palette) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -201,6 +334,7 @@ class SeriesDetailHero extends StatelessWidget {
     double radius = 6,
     double width = 96,
     double height = 136,
+    Alignment alignment = Alignment.center,
   }) => Container(
     width: width,
     height: height,
@@ -221,6 +355,7 @@ class SeriesDetailHero extends StatelessWidget {
             fadeOutDuration: Duration.zero,
             imageUrl: coverUrl,
             fit: BoxFit.cover,
+            alignment: alignment,
             errorWidget: (_, _, _) => ColoredBox(
               color: palette.soft,
               child: Icon(LucideIcons.clapperboard, color: palette.muted),

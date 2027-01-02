@@ -45,7 +45,9 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
     return Positioned.fill(
       child: IgnorePointer(
         child: Align(
-          alignment: const Alignment(0, .62),
+          alignment: _tabletPlayer
+              ? const Alignment(0, .30)
+              : const Alignment(0, .62),
           child: AnimatedOpacity(
             key: const ValueKey('player-split-hint'),
             opacity: _splitHintVisible ? 1 : 0,
@@ -196,6 +198,7 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
   /// 叠加 inset；背景取主题 canvas，与面板同色，圆角切口不露出黑色。
   Widget _buildSplit(
     BuildContext context, {
+    required Color statusBarColor,
     required Size window,
     required EdgeInsets insets,
     required TextScaler outerScaler,
@@ -258,8 +261,7 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 只铺状态栏这一条：面板仍是浅色画布，只有压在黑视频上
-            // 的那条要跟视频同色（判据见 [splitStatusBarColor]）。
+            // 状态栏沿用应用主题的判定，不随观影侧栏局部变色。
             if (insets.top > 0)
               Positioned(
                 key: const ValueKey('player-split-status-bar'),
@@ -267,7 +269,7 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
                 right: 0,
                 top: 0,
                 height: insets.top,
-                child: ColoredBox(color: splitStatusBarColor(palette)),
+                child: ColoredBox(color: statusBarColor),
               ),
             SafeArea(
               child: MediaQuery(
@@ -342,7 +344,7 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
                     final stageLayer = Stack(
                       children: [
                         stage,
-                        if (_splitCollapsed)
+                        if (_splitCollapsed && !_useTabletBar(videoWidth))
                           Positioned(
                             right: 12,
                             bottom: sideBySide ? 12 : 64,

@@ -1195,7 +1195,12 @@ void main() {
           ),
         ],
         child: MaterialApp(
-          home: _Seams().page(channelLoader: () => channels.future),
+          home: _Seams().page(
+            channelLoader: () => channels.future,
+            directoryLoader: (id, _) async => [
+              [Chapter(itemId: '$id-1', title: '第1集', volumeName: '')],
+            ],
+          ),
         ),
       ),
     );

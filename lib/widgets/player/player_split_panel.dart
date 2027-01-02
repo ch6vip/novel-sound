@@ -8,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart' show formatCount;
 import '../../models/media_item.dart';
 import '../home/home_design.dart';
+import '../tablet_layout.dart' show isDramaTabletLandscape;
 import 'playlet_comment_panel.dart';
 import 'playlet_reply_panel.dart' show PlayletReplyPageLoader;
 import 'story_player_panel.dart';
@@ -511,7 +512,12 @@ class _PlayerSplitPanelState extends State<PlayerSplitPanel> {
     final episodes = StoryPlayerPanel(
       key: const ValueKey('player-split-episodes'),
       embedded: true,
-      columns: sideBySide ? 4 : 6,
+      // 平板侧栏最窄 320dp，五列仍能保留 48dp 的触区。
+      columns: !sideBySide
+          ? 6
+          : !largeText && isDramaTabletLandscape(MediaQuery.sizeOf(context))
+          ? 5
+          : 4,
       scrollController: _episodesScroll,
       episodes: widget.episodes,
       currentIndex: widget.currentIndex,

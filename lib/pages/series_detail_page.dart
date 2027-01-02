@@ -33,6 +33,7 @@ import '../widgets/series_detail/series_detail_reviews.dart';
 import '../widgets/series_detail/series_detail_theme.dart';
 import '../widgets/series_detail/series_detail_top_bar.dart';
 import '../widgets/theme_backdrop.dart';
+import '../widgets/tablet_layout.dart' show isDramaTabletLandscape;
 import 'detail_page.dart' show openBookDetail;
 import 'drama_download_sheet.dart';
 import 'player_page.dart' show PlayerPage;
@@ -143,6 +144,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   PlayletCommentPage? _comments;
 
   final ScrollController _scroll = ScrollController();
+  final ScrollController _tabletEpisodesScroll = ScrollController();
 
   @override
   void initState() {
@@ -167,6 +169,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   void dispose() {
     _requests.cancel();
     _scroll.dispose();
+    _tabletEpisodesScroll.dispose();
     super.dispose();
   }
 
@@ -536,18 +539,20 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                       title: cardShell ? topTitle : null,
                     ),
                     Expanded(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
+                      child: _responsiveContent(
+                        palette,
+                        primary: (tablet) => ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 840),
                           child: CustomScrollView(
                             key: const ValueKey('series-detail-content'),
                             controller: _scroll,
                             slivers: [
-                              SliverToBoxAdapter(child: _hero()),
-                              SliverToBoxAdapter(child: _episodeSection()),
+                              SliverToBoxAdapter(child: _hero(tablet: tablet)),
+                              if (!tablet)
+                                SliverToBoxAdapter(child: _episodeSection()),
                               SliverToBoxAdapter(child: _introSection()),
-                              SliverToBoxAdapter(child: _reviewsSection()),
+                              if (!tablet)
+                                SliverToBoxAdapter(child: _reviewsSection()),
                               if (_detail.originalBook != null)
                                 SliverToBoxAdapter(
                                   child: SeriesDetailBookSection(
@@ -607,9 +612,45 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     );
   }
 
-  Widget _hero() => ValueListenableBuilder<int>(
+  Widget _responsiveContent(
+    HomePalette palette, {
+    required Widget Function(bool tablet) primary,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (!isDramaTabletLandscape(MediaQuery.sizeOf(context)) ||
+          constraints.maxWidth < 760) {
+        return Align(alignment: Alignment.topCenter, child: primary(false));
+      }
+      return Row(
+        key: const ValueKey('series-detail-tablet-columns'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: (constraints.maxWidth * .48).clamp(300.0, 620.0),
+            child: primary(true),
+          ),
+          VerticalDivider(width: 1, thickness: .6, color: palette.line),
+          Expanded(
+            child: CustomScrollView(
+              key: const ValueKey('series-detail-tablet-episodes'),
+              controller: _tabletEpisodesScroll,
+              slivers: [
+                SliverToBoxAdapter(child: _episodeSection(tablet: true)),
+                SliverToBoxAdapter(child: _reviewsSection(tablet: true)),
+                const SliverToBoxAdapter(child: SizedBox(height: 24)),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _hero({bool tablet = false}) => ValueListenableBuilder<int>(
     valueListenable: ShelfStore.instance.listenable,
     builder: (context, _, _) => SeriesDetailHero(
+      tablet: tablet,
+      onDownload: tablet && _canDownloadEpisodes ? _downloadEpisodes : null,
       title: _titleText,
       coverUrl: ApiClient.instance.absoluteUrl(_coverText),
       statusLine: _statusLine(),
@@ -630,7 +671,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ),
   );
 
-  Widget _episodeSection() => SeriesDetailEpisodes(
+  Widget _episodeSection({bool tablet = false}) => SeriesDetailEpisodes(
+    tablet: tablet,
     episodes: _episodes,
     currentIndex: _currentIndex,
     watched: _watched,
@@ -643,23 +685,29 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     failed: _episodesFailed,
     onRetry: () => unawaited(_loadEpisodes()),
     onSelect: _play,
-    onDownload:
-        _historyDone &&
-            widget.seriesId.isNotEmpty &&
-            isVideoKind(widget.kind) &&
-            hasDownloadableEpisodes(_episodes)
-        ? () => DramaDownloadSheet.show(
-            context,
-            seriesId: widget.seriesId,
-            kind: widget.kind,
-            title: _titleText,
-            cover: _coverText,
-            episodes: _episodes,
-            currentIndex: _currentIndex,
-            qualities: widget.qualities,
-          )
-        : null,
+    onDownload: _canDownloadEpisodes ? _downloadEpisodes : null,
   );
+
+  bool get _canDownloadEpisodes =>
+      _historyDone &&
+      widget.seriesId.isNotEmpty &&
+      isVideoKind(widget.kind) &&
+      hasDownloadableEpisodes(_episodes);
+
+  void _downloadEpisodes() {
+    unawaited(
+      DramaDownloadSheet.show(
+        context,
+        seriesId: widget.seriesId,
+        kind: widget.kind,
+        title: _titleText,
+        cover: _coverText,
+        episodes: _episodes,
+        currentIndex: _currentIndex,
+        qualities: widget.qualities,
+      ),
+    );
+  }
 
   Widget _introSection() => SeriesDetailIntroSection(
     loading: !_detailDone,
@@ -669,7 +717,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     onRetry: () => unawaited(_loadDetail()),
   );
 
-  Widget _reviewsSection() => SeriesDetailReviews(
+  Widget _reviewsSection({bool tablet = false}) => SeriesDetailReviews(
+    tablet: tablet,
     comments: _comments?.comments ?? const <PlayletComment>[],
     total: _comments?.totalCount ?? _detail.commentCount,
     loading: _commentsLoading,

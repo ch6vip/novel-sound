@@ -23,8 +23,10 @@ import '../../models/book_comment.dart' show formatCount;
 import '../../models/playlet_comment.dart';
 import '../../services/api_client.dart';
 import '../home/home_design.dart';
+import '../tablet_layout.dart' show isDramaTabletLandscape;
 import 'playlet_discussion_tile.dart';
 import 'playlet_reply_panel.dart';
+import 'player_side_panel.dart';
 
 /// 一次「加载一页」的请求：宿主注入，测试可替身。
 typedef PlayletCommentPageLoader =
@@ -45,6 +47,7 @@ class PlayletCommentPanel extends StatefulWidget {
     this.focusReplyId = '',
     this.replyLoader,
     this.embedded = false,
+    this.sidePanel = false,
     this.onTotalChanged,
   });
 
@@ -54,6 +57,7 @@ class PlayletCommentPanel extends StatefulWidget {
   /// 筛选、分页、回复子面板保持不变。回复子面板的返回箭头仍回到评论列表；
   /// 嵌入态不拦截系统返回键，避免和播放页的 PopScope 争用同一次 pop。
   final bool embedded;
+  final bool sidePanel;
 
   /// 缺省走 `ApiClient.playletComments`。
   final PlayletCommentPageLoader? loader;
@@ -75,7 +79,7 @@ class PlayletCommentPanel extends StatefulWidget {
   final String focusReplyId;
   final PlayletReplyPageLoader? replyLoader;
 
-  /// 打开面板：官方入口在右侧竖栏，竖屏走底部弹窗。
+  /// 推荐、详情、播放和热评定位共用入口，横屏平板从右侧打开。
   static Future<void> show(
     BuildContext context, {
     required String seriesId,
@@ -84,22 +88,39 @@ class PlayletCommentPanel extends StatefulWidget {
     String focusCommentId = '',
     String focusReplyId = '',
     PlayletReplyPageLoader? replyLoader,
-  }) => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    // 深色 / OLED 弹层取 surface + 发丝边：与听书/详情弹层同一规则。
-    backgroundColor: homeSheetColor(HomePalette.of(context)),
-    shape: homeSheetShape(HomePalette.of(context), top: 16),
-    builder: (context) => PlayletCommentPanel(
+  }) {
+    final routeSize = Navigator.of(context).overlay?.context.size;
+    final sidePanel = isDramaTabletLandscape(
+      routeSize ?? MediaQuery.sizeOf(context),
+    );
+    final palette = HomePalette.of(context);
+    final panel = PlayletCommentPanel(
       seriesId: seriesId,
       loader: loader,
       initialTotal: total,
       focusCommentId: focusCommentId,
       focusReplyId: focusReplyId,
       replyLoader: replyLoader,
-    ),
-  );
+      sidePanel: sidePanel,
+    );
+    if (sidePanel) {
+      return PlayerSidePanel.show<void>(
+        context: context,
+        background: homeSheetColor(palette),
+        barrierLabel: '关闭剧评',
+        minimumWidth: 320,
+        builder: (_) => SafeArea(child: panel),
+      );
+    }
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: homeSheetColor(palette),
+      shape: homeSheetShape(palette, top: 16),
+      builder: (_) => panel,
+    );
+  }
 
   @override
   State<PlayletCommentPanel> createState() => _PlayletCommentPanelState();
@@ -297,7 +318,9 @@ class _PlayletCommentPanelState extends State<PlayletCommentPanel> {
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop) setState(() => _replyTarget = null);
         },
-        child: SizedBox(height: height * .62, child: replies),
+        child: widget.sidePanel
+            ? replies
+            : SizedBox(height: height * .62, child: replies),
       );
     }
     final content = Column(
@@ -309,7 +332,7 @@ class _PlayletCommentPanelState extends State<PlayletCommentPanel> {
         Expanded(child: _body()),
       ],
     );
-    if (widget.embedded) return content;
+    if (widget.embedded || widget.sidePanel) return content;
     return SizedBox(
       // 官方高度是屏幕高 × 系数（CommentDialogHelper.java:473-483）；竖屏用
       // 0.62 作为该系数在本布局下的等价，避免顶到状态栏。

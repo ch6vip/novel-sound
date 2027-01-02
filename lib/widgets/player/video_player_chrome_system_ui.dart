@@ -8,7 +8,6 @@ extension _VideoPlayerChromeSystemUi on _VideoPlayerChromeState {
     if (_panelOpen) {
       await _closePanel();
     } else if (_fullScreen) {
-      // 返回键的语义是「退出横屏、回到原来的竖屏页」，不是「留在横屏」。
       await _toggleFullScreen(backToPortrait: true);
     } else {
       await Navigator.maybePop(context);
@@ -24,6 +23,12 @@ extension _VideoPlayerChromeSystemUi on _VideoPlayerChromeState {
     // 官方在 Activity 退出横屏时无条件解锁（`EXIST_LAND_ACTIVITY`）。
     if (_fullScreen) _releaseLock();
     final leavingFullScreen = _fullScreen;
+    final pinPortrait =
+        leavingFullScreen && backToPortrait && !_tabletFullScreenLandscape;
+    _tabletFullScreenLandscape =
+        !leavingFullScreen &&
+        widget.shortSeries &&
+        isDramaTabletLandscape(_viewportSize);
     _setState(() {
       _fullScreen = !_fullScreen;
       // 全屏里控件会 3 秒收起；退出后回到竖屏浏览态，`_scheduleHide` 的
@@ -37,7 +42,7 @@ extension _VideoPlayerChromeSystemUi on _VideoPlayerChromeState {
     _scheduleHide();
     // 只有返回键会钉竖屏：它的语义是「回到原来的竖屏页」。点「退出全屏」
     // 则回到浏览态，设备仍横握时就该留在横屏（横屏浏览 UI），不抢方向。
-    await _applySystemUi(pinPortrait: leavingFullScreen && backToPortrait);
+    await _applySystemUi(pinPortrait: pinPortrait);
     if (mounted) _setState(() {});
   }
 
@@ -47,6 +52,9 @@ extension _VideoPlayerChromeSystemUi on _VideoPlayerChromeState {
     final operation = _systemUiUpdates.then((_) async {
       if (!mounted || _fullScreen != fullScreen) return;
       if (fullScreen) {
+        if (_entryLandscape && widget.shortSeries) {
+          _tabletFullScreenLandscape = isDramaTabletLandscape(_viewportSize);
+        }
         _portraitPinned = false;
         _portraitPinSuspended = false;
         // Android 15+ ignores Flutter's legacy immersiveSticky under

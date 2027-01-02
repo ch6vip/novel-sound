@@ -21,6 +21,18 @@ import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  // 旧用例验证手机单栏，Flutter 默认测试窗口 800×600 会进入平板布局。
+  final view = binding.platformDispatcher.views.first;
+  setUp(() {
+    view.physicalSize = const Size(390, 844);
+    view.devicePixelRatio = 1;
+  });
+  tearDown(() {
+    view.resetPhysicalSize();
+    view.resetDevicePixelRatio();
+  });
+
   test(
     'gapped video catalogue preserves every entry ID and resume position',
     () async {

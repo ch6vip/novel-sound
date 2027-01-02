@@ -336,8 +336,9 @@ extension _PlayerPageOverlays on _PlayerPageState {
     await _watched.mark(_page.bookId, [id]);
   }
 
-  Future<void> _setVideoFit(VideoFit fit) async {
-    if (!await PlayerPanelPreferences.saveVideoFit(fit) && mounted) {
+  Future<void> _setVideoFit(VideoFit fit, {bool landscape = false}) async {
+    if (!await PlayerPanelPreferences.saveVideoFit(fit, landscape: landscape) &&
+        mounted) {
       PlayerToast.show(context, '画幅已切换，但未能保存');
     }
   }
