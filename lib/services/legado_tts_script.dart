@@ -169,10 +169,19 @@ var source = {
 };
 var sourceApi = source;
 var baseUrl = source.getKey();
+var __sourceValues = Object.create(null);
+source.get = function(key){return __sourceValues[String(key)] || '';};
+source.put = function(key,value){
+ key=String(key);value=String(value);
+ if(key.length>256 || value.length>65536 ||
+    (!Object.prototype.hasOwnProperty.call(__sourceValues,key) && Object.keys(__sourceValues).length>=64)) throw new Error('TTS storage limit');
+ __sourceValues[key]=value;
+};
 ''');
     final script = LegadoJsEngine.liftAsyncHostCalls(
       job.script,
       javaGetIsHttp: true,
+      asyncMemberMethods: const {'execute'},
     );
     reply.send(inbox.sendPort);
     final source = await ready.future;

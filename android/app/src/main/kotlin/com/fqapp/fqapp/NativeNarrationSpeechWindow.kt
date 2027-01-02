@@ -61,20 +61,34 @@ internal class NativeNarrationSpeechWindow(
 }
 
 /** Ten-millisecond energy frames share the existing loudness decoder. */
-internal class NativeNarrationSpeechMeter(rate: Int, channels: Int) {
-    private val samplesPerFrame = (rate / 100) * channels
+internal class NativeNarrationSpeechMeter(private val rate: Int, private val channels: Int) {
     private val frames = ArrayList<Double>()
+    private val frameEnds = ArrayList<Long>()
     private var samples = 0
     private var energy = 0.0
+    private var channelSamples = 0
+    private var channelEnergy = 0.0
+    private var sampleFrames = 0L
     init { require(rate in 8000..384000 && channels in 1..8) }
     fun sample(value: Double) {
         if (frames.size >= 12000) return
-        energy += value * value
-        if (++samples < samplesPerFrame) return
-        frames.add(energy / samples); samples = 0; energy = 0.0
+        channelEnergy += value * value
+        if (++channelSamples < channels) return
+        energy += channelEnergy; samples += channels
+        channelSamples = 0; channelEnergy = 0.0; sampleFrames++
+        // Cumulative boundaries distribute fractional samples across bins and
+        // never split an interleaved channel frame.
+        val boundary = (rate.toLong() * (frames.size + 1) + 99) / 100
+        if (sampleFrames >= boundary) emitFrame()
+    }
+    private fun emitFrame() {
+        frames.add(energy / samples); frameEnds.add(sampleFrames)
+        samples = 0; energy = 0.0
     }
     fun finish(): NativeNarrationSpeechWindow? {
+        if (samples > 0 && frames.size < 12000) emitFrame()
         if (frames.size < 6 || frames.size >= 12000) return null
+        fun time(index: Int): Int = if (index == 0) 0 else (frameEnds[index - 1] * 1000 / rate).toInt()
         val reference = frames.sorted()[frames.size * 95 / 100]
         if (reference < 1e-8) return null
         val threshold = (reference * .0025).coerceIn(1e-9, .00016)
@@ -89,9 +103,9 @@ internal class NativeNarrationSpeechMeter(rate: Int, channels: Int) {
             when {
                 from == 0 -> first = (i - 2).coerceAtLeast(0)
                 i == frames.size -> last = (from + 2).coerceAtMost(frames.size)
-                i - from >= 10 -> pauses.add(NativeNarrationPause((from + 2) * 10, (i - 2) * 10))
+                i - from >= 10 -> pauses.add(NativeNarrationPause(time(from + 2), time(i - 2)))
             }
         }
-        return NativeNarrationSpeechWindow(frames.size * 10, first * 10, last * 10, pauses)
+        return NativeNarrationSpeechWindow(time(frames.size), time(first), time(last), pauses)
     }
 }

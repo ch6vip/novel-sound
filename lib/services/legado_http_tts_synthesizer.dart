@@ -313,6 +313,10 @@ class LegadoHttpTtsSynthesizer {
     }
     await beforeSend();
     await _waitForBudget(rule, cancellation);
+    final maximum = request['maxBytes'] ?? 256 * 1024;
+    if (maximum is! int || maximum < 1 || maximum > 256 * 1024) {
+      throw const FormatException('脚本响应大小上限无效');
+    }
     late final _HttpBytes response;
     try {
       response = await _exchange(
@@ -323,7 +327,7 @@ class LegadoHttpTtsSynthesizer {
         cancellation: cancellation,
         allowLocalTarget: rule.allowLocalTarget,
         timeoutMs: timeoutMs,
-        maxBytes: 256 * 1024,
+        maxBytes: maximum,
         decodeStreaming: false,
         allowEmptyResponse: true,
         beforeSend: beforeSend,

@@ -257,6 +257,244 @@ void main() {
     },
   );
   test(
+    'portrait extraction rejects a changed context route before using its reply',
+    () async {
+      respond = (_) async {
+        await features.saveRoute(
+          ReaderAiFeature.characters,
+          route.copyWith(contextWindow: 4096, outputTokenLimit: 512),
+        );
+        return '{"scene":"clicked","title":"白衣","description":"白衣","quotes":["林雨身着白衣"]}';
+      };
+      await expectLater(
+        features.extractCharacterLook(
+          bookId: 'book',
+          chapterId: 'portrait-context-change',
+          name: '林雨',
+          text: '林雨身着白衣。',
+          offset: 0,
+          cancellation: token,
+        ),
+        throwsA(
+          isA<AiNetworkException>().having(
+            (error) => error.code,
+            'code',
+            'PROVIDER_CHANGED',
+          ),
+        ),
+      );
+      expect(requests, hasLength(1));
+    },
+  );
+
+  test(
+    'long intact dialogue uses per-window NG compression and reloads original coordinates',
+    () async {
+      await features.saveRoute(
+        ReaderAiFeature.characters,
+        route.copyWith(contextWindow: 4096, outputTokenLimit: 512),
+      );
+      final quote = '“${'🌙完整对白' * 1400}”';
+      final text = [
+        for (var i = 0; i < 90; i++) '林雨说：“第$i次${'台词' * 30}。”',
+        '林雨说：$quote',
+        for (var i = 90; i < 180; i++) '林雨说：“第$i次${'台词' * 30}。”',
+      ].join('\n');
+      final chapter = StoryboardSource(text, const []).forGeneration;
+      final windows = features.storyboardWindows(chapter, const {});
+      expect(windows.length, greaterThan(1));
+      expect(windows.map((window) => window.source.text).join(), text);
+      final begin = text.indexOf(quote), end = begin + quote.length;
+      expect(
+        windows.where((window) => window.start <= begin && window.end >= end),
+        hasLength(1),
+      );
+      expect(
+        windows.any(
+          (window) => window.source.compactPrompt(const {}).contains('〔省略〕'),
+        ),
+        isTrue,
+      );
+      respond = (_) async {
+        final data = jsonDecode(requests.last.last['content'] as String) as Map;
+        final prompt = data['紧凑分镜正文'] as String;
+        return 'R [["R1","林雨"]]\nA\n${RegExp(r'⟦D([0-9]+)⟧').allMatches(prompt).map((m) => 'D${m[1]}|R1').join('\n')}';
+      };
+      var confirmed = 0;
+      final result = await features.generateStoryboardResult(
+        bookId: 'book',
+        chapterId: 'atomic-compressed',
+        chapter: chapter,
+        hints: const {},
+        performanceFields: const {},
+        canSend: () => true,
+        cancellation: token,
+        confirmWindowedRequests: (count, maximum) async {
+          confirmed = count;
+          expect(count, windows.length);
+          expect(maximum, count);
+          expect(requests, isEmpty);
+          return true;
+        },
+      );
+      expect(confirmed, requests.length);
+      expect(result.source!.text, text);
+      expect(result.source!.units, chapter.units);
+      final dialogueUnits = result.source!.units
+          .where((unit) => unit.start >= begin && unit.end <= end)
+          .toList();
+      expect(dialogueUnits.first.start, begin);
+      expect(dialogueUnits.last.end, end);
+      expect(
+        dialogueUnits
+            .map((unit) => text.substring(unit.start, unit.end))
+            .join(),
+        quote,
+      );
+      final cache = StoryboardCache('book', 'atomic-compressed', (
+        chapter: 0,
+        base: 0,
+      ));
+      await cache.save(result.source!, result.parts, scenes: result.scenes);
+      final restored = await cache.load(chapter);
+      expect(restored.source.text, text);
+      expect(restored.parts, result.parts);
+      expect(restored.source.units, result.source!.units);
+    },
+  );
+
+  for (final revoked in [false, true]) {
+    test(
+      'awaited dispatch guard prevents sending after ${revoked ? 'revocation' : 'cancellation'}',
+      () async {
+        var current = true;
+        await expectLater(
+          features.generateStoryboardResult(
+            bookId: 'book',
+            chapterId: 'dispatch-guard-$revoked',
+            chapter: chapter,
+            hints: const {},
+            canSend: () => current,
+            cancellation: token,
+            performanceFields: const {},
+            beforeStoryboardRequest: () async {
+              await Future<void>.value();
+              if (revoked) {
+                current = false;
+              } else {
+                token.cancel();
+              }
+            },
+          ),
+          throwsA(
+            isA<AiNetworkException>().having(
+              (error) => error.code,
+              'code',
+              revoked ? 'STALE_POSITION' : 'REQUEST_ABORTED',
+            ),
+          ),
+        );
+        expect(requests, isEmpty);
+      },
+    );
+  }
+
+  for (final automatic in [false, true]) {
+    for (final gate in [
+      'context',
+      'output',
+      'provider',
+      'credential',
+      'rotation',
+      'consent',
+      'device',
+    ]) {
+      test(
+        '${automatic ? 'automatic' : 'manual'} dispatch rechecks $gate after awaiting registration',
+        () async {
+          final profile = settings.provider('text')!;
+          addTearDown(() => settings.upsertProvider(profile));
+          if (automatic) {
+            await settings.setBookOverride('dispatch-guard', 'enabled', true);
+            addTearDown(() => settings.clearBookOverrides('dispatch-guard'));
+          }
+          var registered = false;
+          await expectLater(
+            features.generateStoryboardResult(
+              automatic: automatic,
+              bookId: 'dispatch-guard',
+              chapterId: 'dispatch-$automatic-$gate',
+              chapter: chapter,
+              hints: const {},
+              canSend: () => true,
+              cancellation: token,
+              performanceFields: const {},
+              beforeStoryboardRequest: () async {
+                registered = true;
+                switch (gate) {
+                  case 'context':
+                    await features.saveRoute(
+                      ReaderAiFeature.characters,
+                      route.copyWith(contextWindow: 4096),
+                    );
+                  case 'output':
+                    await features.saveRoute(
+                      ReaderAiFeature.characters,
+                      route.copyWith(outputTokenLimit: 512),
+                    );
+                  case 'provider':
+                    await settings.upsertProvider(
+                      profile.copyWith(baseUrl: 'https://changed.invalid/v1'),
+                    );
+                  case 'rotation':
+                    await AiCredentialStore.instance.write(
+                      'text-key',
+                      'rotated-fixture',
+                    );
+                    addTearDown(
+                      () => AiCredentialStore.instance.write(
+                        'text-key',
+                        'mock-text',
+                      ),
+                    );
+                  case 'credential':
+                    await settings.upsertProvider(
+                      profile.copyWith(credentialRef: 'changed-key'),
+                    );
+                  case 'consent':
+                    await settings.saveDevice(
+                      const AiDeviceSettings(cloudConsent: false),
+                    );
+                  case 'device':
+                    await settings.saveDevice(
+                      const AiDeviceSettings(
+                        cloudConsent: true,
+                        deviceDisabled: true,
+                      ),
+                    );
+                }
+              },
+            ),
+            throwsA(
+              isA<AiNetworkException>().having(
+                (error) => error.code,
+                'code',
+                switch (gate) {
+                  'consent' => 'NO_CONSENT',
+                  'device' => 'DEVICE_DISABLED',
+                  _ => 'PROVIDER_CHANGED',
+                },
+              ),
+            ),
+          );
+          expect(registered, isTrue);
+          expect(requests, isEmpty);
+        },
+      );
+    }
+  }
+
+  test(
     'multi-window requests need explicit additional consent and lift original offsets',
     () async {
       await features.saveRoute(

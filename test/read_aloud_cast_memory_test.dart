@@ -41,6 +41,54 @@ void main() {
   }
 
   test(
+    'ambiguous cross-chapter aliases cannot borrow a voice and deleted evidence retracts the ambiguity',
+    () async {
+      final first = roles(0, '林雨又名小雨。\n“你好。”');
+      await save(first, 'R [["R1","林雨"]]\nA\nD1|R1\nL [["R1","小雨","林雨又名小雨"]]');
+      first.applyCastingChoices({
+        first.castingTargets.single.key: const ReadAloudVoiceChoice(
+          'first-auto',
+          .9,
+        ),
+      });
+      await first.save();
+      final second = roles(1, '苏雨又名小雨。\n“再见。”');
+      await second.load();
+      await save(second, 'R [["R1","苏雨"]]\nA\nD1|R1\nL [["R1","小雨","苏雨又名小雨"]]');
+      second.applyCastingChoices({
+        second.castingTargets
+            .singleWhere((target) => target.key.name == '苏雨')
+            .key: const ReadAloudVoiceChoice(
+          'second-auto',
+          .9,
+        ),
+      });
+      await second.save();
+      final current = roles(2, '小雨说：“我来了。”');
+      await current.load();
+      expect(current.speakerHints['小雨'], isNot(anyOf('林雨', '苏雨')));
+      expect(current.canonical('小雨'), '小雨');
+      expect(current.roleVoice('小雨'), isNull);
+      expect(current.voices['林雨'], 'first-auto');
+      expect(current.voices['苏雨'], 'second-auto');
+      final removed = (await StoryboardCache.chapters(
+        first.bookId,
+      )).singleWhere((chapter) => chapter.chapterId == second.chapterId);
+      await StoryboardCache.clearChapters(first.bookId, [removed.cacheId]);
+      await current.reloadStoryboard();
+      expect(current.speakerHints['小雨'], '林雨');
+      expect(current.canonical('小雨'), '林雨');
+      expect(current.roleVoice('林雨'), 'first-auto');
+      expect(current.voices['苏雨'], isNull);
+      await current.save();
+      final reopened = roles(2, current.text);
+      await reopened.load();
+      expect(reopened.speakerHints['小雨'], '林雨');
+      expect(reopened.roleVoice('林雨'), 'first-auto');
+    },
+  );
+
+  test(
     'a mentioned alias survives a crowded roster and recent identities precede older history',
     () async {
       final crowded = roles(0, '旧称149说：“你好。”');

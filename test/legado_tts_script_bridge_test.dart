@@ -94,7 +94,12 @@ function synthesize(){return {url:'/speech',body:{
     );
     expect(result['source'], startsWith('ttsEngineV2:'));
     expect(result['tag'], '桥接测试');
-    expect(result['nativeAccess'], everyElement('undefined'));
+    expect(result['nativeAccess'], [
+      'object',
+      'undefined',
+      'undefined',
+      'undefined',
+    ]);
   });
 
   test(

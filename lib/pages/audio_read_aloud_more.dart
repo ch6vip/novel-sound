@@ -118,6 +118,7 @@ class _OptionsState extends State<_Options> {
           castDestination: confirmed.castDestination,
           storyboardDestination: confirmed.storyboardDestination,
           storyboardOnDemand: confirmed.storyboardOnDemand,
+          resumeStoryboard: confirmed.resumeStoryboard,
           confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
               showReadAloudNativeStoryboardWindowsConfirmation(
                 context,

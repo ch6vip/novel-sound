@@ -59,6 +59,7 @@ class ReadAloudPcmBridgeDeviceTest {
     @Test fun compressedMp3StartsBeforeEof() = compressedStartsBeforeEof("tone.mp3", "audio/mpeg")
     @Test fun compressedAdtsAacStartsBeforeEof() = compressedStartsBeforeEof("tone.aac", "audio/aac")
     @Test fun compressedOggOpusStartsBeforeEof() = compressedStartsBeforeEof("tone.opus", "audio/ogg")
+    @Test fun compressedFlacStartsBeforeEof() = compressedStartsBeforeEof("tone.flac", "audio/flac")
     @Test fun progressivePcmWavStartsBeforeEof() = compressedStartsBeforeEof("synthetic.wav", "audio/wav", silentWav(6 * 32_000))
 
     private fun compressedStartsBeforeEof(asset: String, expectedMime: String, generatedBytes: ByteArray? = null) {

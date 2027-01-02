@@ -437,8 +437,9 @@ class LegadoJsEngine {
   static String liftAsyncHostCalls(
     String script, {
     bool javaGetIsHttp = false,
+    Set<String> asyncMemberMethods = const {},
   }) {
-    if (!script.contains('java')) return script;
+    if (!script.contains('java') && asyncMemberMethods.isEmpty) return script;
     // Use the interpreter's tokens so code samples inside strings, regexes,
     // comments and WebView payloads stay untouched. Keep original offsets
     // until all nested calls have been located.
@@ -539,6 +540,69 @@ class LegadoJsEngine {
       parents[fn] = ownerAt(fn);
     }
 
+    // A method name alone cannot identify a host operation. In particular a
+    // user's synchronous execute() callback must keep its existing contract.
+    // Register only variables assigned from this explicit compatibility API.
+    final asyncReceivers = <(int?, String)>{};
+    final localBindings = <(int?, String)>{};
+    bool locallyBound(String name, int? scope) {
+      while (true) {
+        if (localBindings.contains((scope, name))) return true;
+        if (scope == null) return false;
+        scope = parents[scope];
+      }
+    }
+
+    if (asyncMemberMethods.isNotEmpty) {
+      for (var i = 1; i + 1 < tokens.length; i++) {
+        if (tokens[i].type == TokenType.identifier &&
+            (const {'var', 'let', 'const'}.contains(tokens[i - 1].lexeme) ||
+                tokens[i + 1].type == TokenType.assign &&
+                    tokens[i - 1].type != TokenType.dot)) {
+          localBindings.add((ownerAt(i), tokens[i].lexeme));
+        }
+      }
+      for (final entry in bodies.entries) {
+        final fn = entry.key;
+        final params = tokens[fn].type == TokenType.keywordFunction
+            ? fn + (tokens[fn + 1].type == TokenType.identifier ? 2 : 1)
+            : fn;
+        final close = matching[params];
+        if (close != null && close > params && close < entry.value.start) {
+          for (var i = params + 1; i < close; i++) {
+            if (tokens[i].type == TokenType.identifier) {
+              localBindings.add((fn, tokens[i].lexeme));
+            }
+          }
+        } else if (tokens[fn].type == TokenType.identifier) {
+          localBindings.add((fn, tokens[fn].lexeme));
+        }
+      }
+      const builder = [
+        'Packages',
+        '.',
+        'org',
+        '.',
+        'jsoup',
+        '.',
+        'Jsoup',
+        '.',
+        'connect',
+        '(',
+      ];
+      for (var i = 2; i + builder.length <= tokens.length; i++) {
+        if (tokens[i - 1].type != TokenType.assign ||
+            tokens[i - 2].type != TokenType.identifier) {
+          continue;
+        }
+        if (!locallyBound('Packages', ownerAt(i)) &&
+            List.generate(builder.length, (j) => tokens[i + j].lexeme).join() ==
+                builder.join()) {
+          asyncReceivers.add((ownerAt(i), tokens[i - 2].lexeme));
+        }
+      }
+    }
+
     // Match only direct names and dotted references, e.g. section.content.init.
     // Don't assume every object with a method of the same name is asynchronous.
     int pathStart(int end) {
@@ -553,6 +617,52 @@ class LegadoJsEngine {
 
     String path(int start, int end) =>
         tokens.getRange(start, end + 1).map((t) => t.lexeme).join();
+
+    // Follow only this bridge's fluent builder methods. An arbitrary execute
+    // method, a shadowed local receiver, or an unrelated call stays synchronous.
+    int? builderStart(int end, int? scope) {
+      if (end < 0) return null;
+      if (tokens[end].type == TokenType.identifier) {
+        while (true) {
+          if (asyncReceivers.contains((scope, tokens[end].lexeme))) return end;
+          if (localBindings.contains((scope, tokens[end].lexeme))) return null;
+          if (scope == null) return null;
+          scope = parents[scope];
+        }
+      }
+      if (tokens[end].type != TokenType.rightParen) return null;
+      final open = matching[end];
+      if (open == null || open < 1) return null;
+      final method = tokens[open - 1];
+      final start = pathStart(open - 1);
+      if (path(start, open - 1) == 'Packages.org.jsoup.Jsoup.connect' &&
+          !locallyBound('Packages', scope)) {
+        return start;
+      }
+      if (open >= 3 &&
+          tokens[open - 2].type == TokenType.dot &&
+          const {
+            'method',
+            'header',
+            'userAgent',
+            'requestBody',
+            'timeout',
+            'maxBodySize',
+            'ignoreContentType',
+            'ignoreHttpErrors',
+            'followRedirects',
+          }.contains(method.lexeme)) {
+        return builderStart(open - 3, scope);
+      }
+      // Parentheses around a builder preserve its receiver identity.
+      if (method.type == TokenType.identifier ||
+          method.type == TokenType.rightParen ||
+          method.type == TokenType.rightBracket) {
+        return null;
+      }
+      final inner = builderStart(end - 1, scope);
+      return inner == open + 1 ? open : null;
+    }
 
     String? assignedName(int value) {
       if (value < 2 || tokens[value - 2].type != TokenType.identifier) {
@@ -627,6 +737,15 @@ class LegadoJsEngine {
           final method = tokens[open - 1];
           if (method.type != TokenType.identifier && method.lexeme != 'get') {
             continue;
+          }
+          if (asyncMemberMethods.contains(method.lexeme) &&
+              open >= 3 &&
+              tokens[open - 2].type == TokenType.dot) {
+            final start = builderStart(open - 3, ownerAt(open));
+            if (start != null) {
+              pending.add((start: start, close: i, owner: ownerAt(start)));
+              continue;
+            }
           }
           final start = pathStart(open - 1);
           final prev = start > 0 ? tokens[start - 1].type : null;

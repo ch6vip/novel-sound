@@ -154,6 +154,9 @@ class _StoryboardState extends State<_Storyboard> {
   bool _preparing = false;
   final _selectedCacheIds = <String>{};
   int _view = 0, _readGeneration = 0, _reloadGeneration = 0;
+  String? _sceneSource;
+  final _collapsedScenes = <int>{};
+  final _expandedSegments = <int>{};
   SystemTtsPlayback get tts => widget.tts;
   bool get _cacheBusy =>
       _preparing ||
@@ -739,6 +742,32 @@ class _StoryboardState extends State<_Storyboard> {
             .firstOrNull;
     final scenes = selected?.scenes ?? const <StoryScene>[];
     final units = source?.units ?? cached?.units ?? const <StoryUnit>[];
+    final sceneSource =
+        '${cached?.cacheId ?? current.chapterId}:${source?.signature}:'
+        '${scenes.map((scene) => '${scene.start}-${scene.end}').join(',')}';
+    if (_sceneSource != sceneSource) {
+      _sceneSource = sceneSource;
+      _expandedSegments.clear();
+      final currentUnit = cached == null
+          ? units.indexWhere(
+              (unit) =>
+                  tts.spokenOffset >= unit.start && tts.spokenOffset < unit.end,
+            )
+          : -1;
+      final initial =
+          scenes
+              .where(
+                (scene) =>
+                    currentUnit >= scene.start && currentUnit < scene.end,
+              )
+              .firstOrNull ??
+          scenes.firstOrNull;
+      _collapsedScenes
+        ..clear()
+        ..addAll(
+          scenes.where((scene) => scene != initial).map((scene) => scene.start),
+        );
+    }
     final indices =
         units.isNotEmpty
               ? List<int>.generate(units.length, (index) => index)
@@ -749,7 +778,14 @@ class _StoryboardState extends State<_Storyboard> {
       for (final scene in scenes.where((scene) => scene.start == index)) {
         rows.add(scene);
       }
-      rows.add(index);
+      if (!scenes.any(
+        (scene) =>
+            _collapsedScenes.contains(scene.start) &&
+            index >= scene.start &&
+            index < scene.end,
+      )) {
+        rows.add(index);
+      }
     }
     final lines = {
       if (roles != null)
@@ -803,18 +839,30 @@ class _StoryboardState extends State<_Storyboard> {
                   itemBuilder: (context, rowIndex) {
                     final row = rows[rowIndex];
                     if (row is StoryScene) {
-                      return ListTile(
-                        key: ValueKey('read-aloud-story-scene-${row.start}'),
-                        title: Text(
-                          row.title,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        subtitle: Text(
-                          [
-                            if (row.time.isNotEmpty) row.time,
-                            if (row.location.isNotEmpty) row.location,
-                            '第 ${row.start + 1}–${row.end} 段',
-                          ].join(' · '),
+                      final expanded = !_collapsedScenes.contains(row.start);
+                      return Semantics(
+                        expanded: expanded,
+                        child: ListTile(
+                          key: ValueKey('read-aloud-story-scene-${row.start}'),
+                          title: Text(
+                            row.title,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          subtitle: Text(
+                            [
+                              if (row.time.isNotEmpty) row.time,
+                              if (row.location.isNotEmpty) row.location,
+                              '第 ${row.start + 1}–${row.end} 段',
+                            ].join(' · '),
+                          ),
+                          trailing: Icon(
+                            expanded ? Icons.expand_less : Icons.expand_more,
+                          ),
+                          onTap: () => setState(() {
+                            if (!_collapsedScenes.remove(row.start)) {
+                              _collapsedScenes.add(row.start);
+                            }
+                          }),
                         ),
                       );
                     }
@@ -837,52 +885,80 @@ class _StoryboardState extends State<_Storyboard> {
                         : selected?.performances[i]?.description ??
                               current.performances[i]?.description;
                     final live = cached == null;
-                    return ListTile(
-                      key: ValueKey('read-aloud-story-$i'),
-                      selected:
-                          live &&
-                          unit != null &&
-                          tts.spokenOffset >= unit.start &&
-                          tts.spokenOffset < unit.end,
-                      title: Text(
-                        [
-                          name,
-                          if (kind == SpeechKind.thought) '心声',
-                          if (kind == SpeechKind.temporary) '临时人物',
-                          ?stage,
-                          if (corrected) '已校正',
-                        ].join(' · '),
+                    final hasDetails = performance?.isNotEmpty == true;
+                    final expanded = _expandedSegments.contains(i);
+                    void preview() {
+                      if (!_current(current) || unit == null) return;
+                      tts.seekToSentence(current.chapterId, unit.start);
+                      Navigator.pop(context);
+                    }
+
+                    return Semantics(
+                      expanded: hasDetails ? expanded : null,
+                      child: ListTile(
+                        key: ValueKey('read-aloud-story-$i'),
+                        selected:
+                            live &&
+                            unit != null &&
+                            tts.spokenOffset >= unit.start &&
+                            tts.spokenOffset < unit.end,
+                        title: Text(
+                          [
+                            name,
+                            if (kind == SpeechKind.thought) '心声',
+                            if (kind == SpeechKind.temporary) '临时人物',
+                            ?stage,
+                            if (corrected) '已校正',
+                          ].join(' · '),
+                        ),
+                        subtitle: Text(
+                          [
+                            source != null && unit != null
+                                ? source.text
+                                      .substring(unit.start, unit.end)
+                                      .trim()
+                                : unit == null
+                                ? '第 ${i + 1} 段 · 旧缓存无坐标'
+                                : '第 ${i + 1} 段 · UTF-16 ${unit.start}–${unit.end}',
+                            if (expanded && hasDetails) performance,
+                          ].join('\n'),
+                        ),
+                        trailing: live
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (unit != null && tts.canSeekSentence)
+                                    IconButton(
+                                      key: ValueKey(
+                                        'read-aloud-story-preview-$i',
+                                      ),
+                                      tooltip: '从第 ${i + 1} 段开始朗读',
+                                      icon: const Icon(
+                                        Icons.headphones_outlined,
+                                      ),
+                                      onPressed: preview,
+                                    ),
+                                  IconButton(
+                                    key: ValueKey(
+                                      'read-aloud-story-correct-$i',
+                                    ),
+                                    tooltip: '校正第 ${i + 1} 段说话人',
+                                    icon: const Icon(Icons.edit_outlined),
+                                    onPressed: _request == null
+                                        ? () => _correct(current, i)
+                                        : null,
+                                  ),
+                                ],
+                              )
+                            : null,
+                        onTap: hasDetails
+                            ? () => setState(() {
+                                if (!_expandedSegments.remove(i)) {
+                                  _expandedSegments.add(i);
+                                }
+                              })
+                            : null,
                       ),
-                      subtitle: Text(
-                        [
-                          source != null && unit != null
-                              ? source.text
-                                    .substring(unit.start, unit.end)
-                                    .trim()
-                              : unit == null
-                              ? '第 ${i + 1} 段 · 旧缓存无坐标'
-                              : '第 ${i + 1} 段 · UTF-16 ${unit.start}–${unit.end}',
-                          if (performance != null && performance.isNotEmpty)
-                            performance,
-                        ].join('\n'),
-                      ),
-                      trailing: live
-                          ? IconButton(
-                              key: ValueKey('read-aloud-story-correct-$i'),
-                              tooltip: '校正第 ${i + 1} 段说话人',
-                              icon: const Icon(Icons.edit_outlined),
-                              onPressed: _request == null
-                                  ? () => _correct(current, i)
-                                  : null,
-                            )
-                          : null,
-                      onTap: live && unit != null && tts.canSeekSentence
-                          ? () {
-                              if (!_current(current)) return;
-                              tts.seekToSentence(current.chapterId, unit.start);
-                              Navigator.pop(context);
-                            }
-                          : null,
                     );
                   },
                 ),

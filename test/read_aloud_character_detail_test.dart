@@ -222,12 +222,30 @@ void main() {
       await tester.drag(pager, const Offset(-280, 0));
       await tester.pumpAndSettle();
       final controller = tester.widget<PageView>(pager).controller!;
+      final delegate =
+          tester.widget<PageView>(pager).childrenDelegate
+              as SliverChildBuilderDelegate;
+      expect(
+        delegate.findChildIndexCallback!(
+          ValueKey('read-aloud-character-portrait-${second.id}'),
+        ),
+        1,
+      );
       expect(controller.page, closeTo(1, .01));
       expect(draft['林雨'].portraitPath, cover);
       draft.removePortrait('林雨', second.id);
       await tester.pumpAndSettle();
       expect(controller.page, closeTo(0, .01));
       expect(draft['林雨'].portraits.single.path, cover);
+      final latest =
+          tester.widget<PageView>(pager).childrenDelegate
+              as SliverChildBuilderDelegate;
+      expect(
+        latest.findChildIndexCallback!(
+          ValueKey('read-aloud-character-portrait-${second.id}'),
+        ),
+        isNull,
+      );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
@@ -257,6 +275,54 @@ void main() {
     expect(find.textContaining('章节或朗读引擎已改变'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final eink in [false, true]) {
+    testWidgets(
+      'explicit portrait preview zooms and resets on ${eink ? 'eink' : 'colour'}',
+      (tester) async {
+        await tester.runAsync(() async {
+          await draft.addPortrait(
+            '林雨',
+            Uint8List.fromList(
+              img.encodePng(img.Image(width: 80, height: 120)),
+            ),
+            title: '日常',
+            description: '白衣',
+          );
+        });
+        final cover = draft['林雨'].portraitPath;
+        await open(tester, eink: eink);
+        await tester.tap(
+          find.byKey(const ValueKey('read-aloud-character-detail-preview')),
+        );
+        await tester.pumpAndSettle();
+        final zoom = find.byKey(
+          const ValueKey('read-aloud-character-portrait-zoom'),
+        );
+        final controller = tester
+            .widget<InteractiveViewer>(zoom)
+            .transformationController!;
+        expect(controller.value.getMaxScaleOnAxis(), 1);
+        await tester.tap(find.byTooltip('放大立绘'));
+        await tester.pump();
+        expect(controller.value.getMaxScaleOnAxis(), 2);
+        await tester.tap(find.byTooltip('缩小立绘'));
+        await tester.pump();
+        expect(controller.value.getMaxScaleOnAxis(), 1);
+        await tester.tap(find.byTooltip('放大立绘'));
+        await tester.pump();
+        await tester.tap(find.text('重置缩放'));
+        await tester.pump();
+        expect(controller.value.getMaxScaleOnAxis(), 1);
+        expect(draft['林雨'].portraitPath, cover);
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+        expect(zoom, findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
 
   test(
     'portrait extraction uses full original chapter and preserves inline spaces',

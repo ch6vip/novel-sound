@@ -910,6 +910,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
         castDestination: confirmed?.castDestination,
         storyboardDestination: confirmed?.storyboardDestination,
         storyboardOnDemand: confirmed?.storyboardOnDemand ?? false,
+        resumeStoryboard: confirmed?.resumeStoryboard ?? false,
         confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
             showReadAloudNativeStoryboardWindowsConfirmation(
               context,

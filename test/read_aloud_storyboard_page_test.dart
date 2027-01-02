@@ -9,6 +9,7 @@ import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
 import 'package:fqapp/services/read_aloud_local_chapter.dart';
 import 'package:fqapp/services/storyboard_dialogue.dart';
+import 'package:fqapp/services/story_performance.dart';
 import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -129,7 +130,7 @@ void main() {
       await tester.ensureVisible(
         find.byKey(ValueKey('read-aloud-story-$unit')),
       );
-      await tester.tap(find.byKey(ValueKey('read-aloud-story-$unit')));
+      await tester.tap(find.byKey(ValueKey('read-aloud-story-preview-$unit')));
       await flush(tester);
       expect(playback.seek, (
         chapter: 'c1',
@@ -138,6 +139,109 @@ void main() {
       expect(playback.applied, 0);
     },
   );
+
+  testWidgets('scene headers collapse and restore their exact source rows', (
+    tester,
+  ) async {
+    await mount(tester);
+    final header = find.byKey(const ValueKey('read-aloud-story-scene-0'));
+    final first = find.byKey(const ValueKey('read-aloud-story-0'));
+    expect(first, findsOneWidget);
+    await tester.tap(header);
+    await flush(tester);
+    expect(first, findsNothing);
+    expect(header, findsOneWidget);
+    expect(playback.seek, isNull);
+    await tester.tap(header);
+    await flush(tester);
+    expect(first, findsOneWidget);
+    expect(networkReads, 0);
+    expect(playback.applied, 0);
+  });
+
+  testWidgets(
+    'segment details expand independently from playback and correction',
+    (tester) async {
+      const instruction = '压低声音，句末停顿';
+      final roles = playback.roles;
+      await roles.storyboardCache.save(
+        roles.source,
+        roles.storyboard!,
+        title: '第一章',
+        scenes: [
+          StoryScene(start: 0, end: roles.source.units.length, title: '夜色中的门外'),
+        ],
+        performances: StoryPerformance.decodeOptional([
+          {'unit': 1, 'performanceInstruction': instruction},
+        ], roles.source.units.length),
+      );
+      await mount(tester);
+      final row = find.byKey(const ValueKey('read-aloud-story-0'));
+      expect(find.textContaining(instruction), findsNothing);
+      await tester.tap(row);
+      await flush(tester);
+      expect(find.textContaining(instruction), findsOneWidget);
+      expect(playback.seek, isNull);
+      expect(playback.applied, 0);
+      await tester.tap(row);
+      await flush(tester);
+      expect(find.textContaining(instruction), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('read-aloud-story-preview-0')),
+      );
+      await flush(tester);
+      expect(playback.seek, (
+        chapter: 'c1',
+        offset: roles.source.units.first.start,
+      ));
+      expect(networkReads, 0);
+    },
+  );
+
+  for (final followPlayback in [false, true]) {
+    testWidgets(
+      'scene groups initially expand ${followPlayback ? 'the current' : 'the first'} scene and retain manual collapse',
+      (tester) async {
+        final roles = playback.roles;
+        final units = roles.source.units;
+        expect(units.length, greaterThan(1));
+        await roles.storyboardCache.save(
+          roles.source,
+          roles.storyboard!,
+          title: '第一章',
+          scenes: [
+            const StoryScene(start: 0, end: 1, title: '场景一'),
+            StoryScene(start: 1, end: units.length, title: '场景二'),
+          ],
+        );
+        playback.offset = followPlayback ? units[1].start : -1;
+        await mount(tester);
+        final expanded = followPlayback ? 1 : 0;
+        final collapsed = followPlayback ? 0 : 1;
+        expect(
+          find.byKey(ValueKey('read-aloud-story-$expanded')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey('read-aloud-story-$collapsed')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(ValueKey('read-aloud-story-scene-$expanded')),
+        );
+        await flush(tester);
+        playback.notifyListeners();
+        await flush(tester);
+        expect(
+          find.byKey(ValueKey('read-aloud-story-$expanded')),
+          findsNothing,
+        );
+        expect(networkReads, 0);
+        expect(playback.seek, isNull);
+        expect(playback.applied, 0);
+      },
+    );
+  }
 
   testWidgets(
     'book cache opens a different local chapter without switching or network',
@@ -706,7 +810,8 @@ class _Playback extends ChangeNotifier implements SystemTtsPlayback {
   @override
   bool get canSeekSentence => true;
   @override
-  int get spokenOffset => 0;
+  int get spokenOffset => offset;
+  int offset = 0;
   @override
   String get chapterTitle => '第一章';
   ({String chapter, int offset})? seek;

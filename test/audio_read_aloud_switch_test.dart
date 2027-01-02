@@ -518,9 +518,21 @@ void main() {
       await useControl(tester, live);
       expect(find.text('按播放进度生成'), findsOneWidget);
       await _capture(tester, 'background-storyboard-live-$mode');
+      final resume = find.byKey(
+        const ValueKey('read-aloud-native-board-resume'),
+      );
+      expect(tester.widget<CheckboxListTile>(resume).value, isFalse);
+      await useControl(tester, resume);
+      await _capture(tester, 'background-storyboard-resume-$mode');
+      await useControl(tester, live);
+      expect(resume, findsNothing);
+      await useControl(tester, live);
+      expect(tester.widget<CheckboxListTile>(resume).value, isFalse);
+      await useControl(tester, resume);
       await useControl(tester, confirm);
       expect(selection!.storyboardDestination, first);
       expect(selection!.storyboardOnDemand, isTrue);
+      expect(selection!.resumeStoryboard, isTrue);
 
       await open();
       await useControl(tester, cast);
@@ -779,7 +791,10 @@ void main() {
     );
     expect(find.text('生成分镜'), findsOneWidget);
     await _capture(tester, 'storyboard');
-    await useControl(tester, find.byKey(const ValueKey('read-aloud-story-0')));
+    await useControl(
+      tester,
+      find.byKey(const ValueKey('read-aloud-story-preview-0')),
+    );
     expect(find.text('生成分镜'), findsNothing);
     expect(tts.wantPlay, isFalse);
     expect(spoken(), isEmpty);

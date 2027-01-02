@@ -7,6 +7,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DataSource
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -52,6 +54,12 @@ internal class NativeNarrationStreamDataSource(private val stream: NativeNarrati
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun nativeNarrationStreamingSource(file: File, stream: NativeNarrationGrowingStream): ProgressiveMediaSource =
-    ProgressiveMediaSource.Factory(DataSource.Factory { NativeNarrationStreamDataSource(stream) })
-        .createMediaSource(MediaItem.Builder().setUri(Uri.fromFile(file)).setMimeType(stream.mimeType).build())
+internal fun nativeNarrationStreamingSource(file: File, stream: NativeNarrationGrowingStream): ProgressiveMediaSource {
+    val dataSource = DataSource.Factory { NativeNarrationStreamDataSource(stream) }
+    val factory = if (stream.mimeType == "audio/flac") {
+        ProgressiveMediaSource.Factory(dataSource, ExtractorsFactory {
+            arrayOf<Extractor>(NativeNarrationFlacExtractor(stream))
+        })
+    } else ProgressiveMediaSource.Factory(dataSource)
+    return factory.createMediaSource(MediaItem.Builder().setUri(Uri.fromFile(file)).setMimeType(stream.mimeType).build())
+}

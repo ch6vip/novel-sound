@@ -501,23 +501,31 @@ class LegadoHttpTtsCache {
     return value as T;
   }
 
-  HttpTtsCachedClip _lease(File file, [LegadoTtsSpeechMarks? speechMarks]) {
+  HttpTtsCachedClip _lease(
+    Directory root,
+    File file, [
+    LegadoTtsSpeechMarks? speechMarks,
+  ]) {
     _pins.update(file.path, (count) => count + 1, ifAbsent: () => 1);
     return HttpTtsCachedClip._(
       file,
       () {
         _unpin(file);
-        unawaited(_trimAfterRelease());
+        // Queue maintenance before release returns. Resolving the directory
+        // again would let a following usage query overtake this cleanup.
+        unawaited(_trimAfterRelease(root));
       },
-      () => _lease(file, speechMarks),
+      () => _lease(root, file, speechMarks),
       () => !_invalid.contains(file.path),
       speechMarks,
     );
   }
 
-  Future<void> _trimAfterRelease() async {
+  Future<void> _trimAfterRelease(Directory root) async {
     try {
-      await trim();
+      await _locked(root, () => _trim(root));
+    } on FileSystemException {
+      // OS cache cleanup or a busy decoder must not interrupt playback.
     } catch (error) {
       // Release is synchronous. Keep maintenance failures visible without
       // sending an unhandled channel error into the playback event loop.
@@ -675,7 +683,7 @@ class LegadoHttpTtsCache {
         }
         if (!await reusable(entry)) continue;
         requireCurrent();
-        return _lease(entry, await _readSpeechMarks(entry));
+        return _lease(root, entry, await _readSpeechMarks(entry));
       }
       return null;
     });
@@ -741,7 +749,7 @@ class LegadoHttpTtsCache {
           await reusable(file)) {
         requireCurrent();
         onHit?.call();
-        return _lease(file, await _readSpeechMarks(file));
+        return _lease(root, file, await _readSpeechMarks(file));
       }
       // A pinned entry may already be absent from the directory listing.
       if (!exists && _pins.containsKey(file.path)) _invalid.add(file.path);
@@ -761,7 +769,7 @@ class LegadoHttpTtsCache {
         await temporary.rename(file.path);
         await _writeSpeechMarks(file, audio);
         if ((_bookEpochs[scope] ?? 0) != epoch) _retired.add(file.path);
-        final clip = _lease(file, audio.speechMarks);
+        final clip = _lease(root, file, audio.speechMarks);
         try {
           await _trim(root);
         } catch (_) {

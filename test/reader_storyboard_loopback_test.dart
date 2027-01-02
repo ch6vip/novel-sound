@@ -53,6 +53,7 @@ class _NativeStoryboardPlan {
   final nativeCalls = <MethodCall>[];
   Map<String, dynamic>? _nativeState;
   SystemTtsPlayback? _playback;
+  Future<void> Function()? afterStart;
 
   SystemTtsPlayback get playback => _playback!;
 
@@ -118,6 +119,7 @@ class _NativeStoryboardPlan {
           'loading': false,
           'ended': false,
         };
+        await fixture.afterStart?.call();
         return true;
       }
       if (call.method == 'nativeNarrationCommand') {
@@ -259,6 +261,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ReaderAiFeaturesStore features;
   late AiSettingsStore settings;
+  late Map<String, String> secureKeys;
   late HttpServer server;
   late IOClient client;
   late ReaderAiRequestCancellation token;
@@ -401,7 +404,7 @@ void main() {
     final root = await Directory.systemTemp.createTemp('storyboard-loopback-');
     Hive.init(root.path);
     SharedPreferences.setMockInitialValues({});
-    mockSecureKeyStorage();
+    secureKeys = mockSecureKeyStorage();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
@@ -1291,6 +1294,204 @@ void main() {
       _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
     },
   );
+
+  for (final mode in [
+    'opted-in',
+    'double-play',
+    'late-start',
+    'default',
+    'revoked',
+    'changed-route',
+    'old-counter',
+  ]) {
+    test('cold storyboard resume after process loss: $mode', () async {
+      final bookId = 'cold-boards-$mode';
+      await createRoles(bookId);
+      await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+      final fixture = await _NativeStoryboardPlan.create(bookId, [
+        '“第一句。”',
+        '“第二句。”',
+      ]);
+      addTearDown(fixture.close);
+      final first = fixture.playback;
+      await first.prepareNativeBackground(
+        autoplay: false,
+        storyboardOnDemand: true,
+        resumeStoryboard: mode != 'default',
+        storyboardDestination: await first.planStoryboardDestination(),
+      );
+      expect(received, isEmpty);
+      final state = fixture._nativeState!;
+      final path = state['plan'] as String;
+      final plan = await fixture.plan();
+      _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+      expect(
+        plan.contents.join(),
+        isNot(contains('fqapp_narration_resume_v1')),
+      );
+      if (mode == 'old-counter') {
+        for (var i = 1; i <= 2; ++i) {
+          final started = Completer<void>(), release = Completer<void>();
+          Future<void>? responding;
+          reply = (request, _) =>
+              responding = partialReply(request, started, release.future);
+          await first.resume();
+          state.addAll({'boardChapter': 0, 'boardToken': i});
+          try {
+            await started.future.timeout(const Duration(seconds: 8));
+            await first.pause();
+            state.remove('boardToken');
+            state.remove('boardChapter');
+          } finally {
+            release.complete();
+            await responding;
+          }
+        }
+        expect(received, hasLength(2));
+      }
+      // Snapshot the mock device store at process loss. Explicit close is
+      // only fixture cleanup and must itself remove the local grant.
+      const key = 'fqapp_narration_resume_v1';
+      final grant = secureKeys[key];
+      expect(grant != null, mode != 'default');
+      if (grant != null) {
+        expect(grant, isNot(contains('第一句')));
+        expect(grant, isNot(contains(bookId)));
+        expect(grant, isNot(contains('loopback')));
+      }
+      await first.close();
+      for (var i = 0; i < 40 && secureKeys.containsKey(key); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(secureKeys, isNot(contains(key)));
+      if (grant != null) secureKeys[key] = grant;
+      if (mode == 'revoked') {
+        await settings.setBookOverride(bookId, 'enabled', false);
+      }
+      if (mode == 'changed-route') {
+        await features.saveRoute(
+          ReaderAiFeature.characters,
+          const ReaderAiFeatureRoute(
+            providerId: 'local',
+            modelId: 'loopback',
+            contextWindow: 4096,
+            outputTokenLimit: 1024,
+          ),
+        );
+      }
+      await File(
+        '$path/position.json',
+      ).writeAsString(jsonEncode({'chapter': 0, 'clip': 0, 'positionMs': 127}));
+      final restored = SystemTtsPlayback(
+        first.book,
+        beforePlay: () async {},
+        onStop: () {},
+        restoreCheckpoint: {'nativePlan': path},
+      );
+      fixture._playback = restored;
+      restored.start(paused: true);
+      for (
+        var i = 0;
+        i < 150 && (!restored.nativeBackground || restored.spokenText.isEmpty);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+      expect(restored.nativeBackground, isTrue, reason: restored.error);
+      expect(restored.wantPlay, isFalse);
+      expect(received, hasLength(mode == 'old-counter' ? 2 : 0));
+      reply = (request, body) => respond(request, compactReply(body));
+      if (mode == 'double-play') {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('fqapp/ai_request');
+        final entered = Completer<void>(), release = Completer<void>();
+        var leases = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'acquire') return null;
+          leases++;
+          if (!entered.isCompleted) entered.complete();
+          await release.future;
+          return 'local-lease';
+        });
+        final firstTap = restored.resume();
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          final secondTap = restored.resume();
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          expect(
+            fixture.nativeCalls.where(
+              (c) => c.method == 'nativeNarrationStart',
+            ),
+            hasLength(1),
+          );
+          release.complete();
+          await Future.wait([firstTap, secondTap]);
+          expect(leases, 1);
+          expect(
+            fixture.nativeCalls.where(
+              (c) => c.method == 'nativeNarrationStart',
+            ),
+            hasLength(2),
+          );
+        } finally {
+          if (!release.isCompleted) release.complete();
+          messenger.setMockMethodCallHandler(
+            channel,
+            (call) async => call.method == 'acquire' ? 'local-lease' : null,
+          );
+        }
+      } else if (mode == 'late-start') {
+        final entered = Completer<void>(), release = Completer<void>();
+        fixture.afterStart = () async {
+          fixture.afterStart = null;
+          entered.complete();
+          await release.future;
+        };
+        final old = restored.resume();
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          await restored.pause();
+          await restored.resume();
+        } finally {
+          release.complete();
+          await old;
+        }
+        expect(fixture._nativeState?['wantPlay'], true);
+      } else {
+        await restored.resume();
+      }
+      final start =
+          fixture.nativeCalls
+                  .lastWhere((c) => c.method == 'nativeNarrationStart')
+                  .arguments
+              as Map;
+      expect(start['positionMs'], 127);
+      final eligible = const {
+        'opted-in',
+        'double-play',
+        'late-start',
+        'old-counter',
+      }.contains(mode);
+      expect(
+        start['options']['boardSession'],
+        eligible ? state['owner'] : isNull,
+      );
+      if (eligible) {
+        expect(
+          await finishLiveRequest(fixture, 0, 1),
+          mode == 'old-counter' ? 'boardLimit' : 'boardReady',
+        );
+        expect(received, hasLength(mode == 'old-counter' ? 2 : 1));
+        expect(
+          await StoryboardCache.chapters(bookId),
+          hasLength(mode == 'old-counter' ? 0 : 1),
+        );
+      } else {
+        expect(received, isEmpty);
+      }
+    });
+  }
 
   for (final attempts in [1, 2]) {
     test(

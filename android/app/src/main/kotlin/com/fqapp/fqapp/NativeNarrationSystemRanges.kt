@@ -34,15 +34,45 @@ internal class NativeNarrationSystemRanges(private val text: String) {
     @Synchronized fun complete(durationMs: Long = 0, speech: NativeNarrationSpeechWindow? = null): IntArray? {
         if (invalid || rate == 0 || ranges.isEmpty() || ranges.last().end != offsets.size) return null
         val starts = IntArray(offsets.size)
+        val silences = if (durationMs > 0 && speech != null && speech.durationMs > 0) {
+            speech.pauses.sortedBy { it.startMs }.map {
+                it.startMs.toLong() * durationMs / speech.durationMs to
+                    it.endMs.toLong() * durationMs / speech.durationMs
+            }
+        } else emptyList()
+        var firstPause = 0
         ranges.forEachIndexed { index, range ->
             val start = range.frame.toLong() * 1000 / rate
             val count = range.end - range.first
             val end = ranges.getOrNull(index + 1)?.let { it.frame.toLong() * 1000 / rate }
                 ?: if (durationMs > 0 && speech != null && speech.durationMs > 0)
                     speech.lastMs.toLong() * durationMs / speech.durationMs else durationMs
-            if (count > 1 && (end <= start || end - start < count)) return null
+            val pauses = ArrayList<Pair<Long, Long>>()
+            if (count > 1) {
+                while (firstPause < silences.size && silences[firstPause].second <= start) firstPause++
+                for (p in firstPause until silences.size) {
+                    if (silences[p].first >= end) break
+                    val from = silences[p].first.coerceAtLeast(start)
+                    val until = silences[p].second.coerceAtMost(end)
+                    if (until > from) {
+                        val previous = pauses.lastOrNull()
+                        if (previous != null && from <= previous.second) {
+                            pauses[pauses.lastIndex] = previous.first to maxOf(previous.second, until)
+                        } else pauses.add(from to until)
+                    }
+                }
+            }
+            val voiced = end - start - pauses.sumOf { it.second - it.first }
+            if (count > 1 && (end <= start || voiced < count)) return null
+            var pauseIndex = 0
+            var shift = 0L
             for (i in 0 until count) {
-                val time = if (i == 0) start else start + (end - start) * i / count
+                var time = start + voiced * i / count + shift
+                while (i > 0 && pauseIndex < pauses.size && time >= pauses[pauseIndex].first) {
+                    val (from, to) = pauses[pauseIndex++]
+                    time += to - from
+                    shift += to - from
+                }
                 if (time !in 0..NativeNarrationSpeechMarks.MAX_TIME.toLong() ||
                     durationMs > 0 && time >= durationMs) return null
                 starts[range.first + i] = time.toInt()

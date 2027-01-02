@@ -29,6 +29,7 @@ import 'book_replacement_context.dart';
 import 'text_replacement_engine.dart';
 import 'text_replacement_store.dart';
 import 'api_client.dart';
+import 'app_log.dart';
 import 'audio_playback_choice.dart';
 import 'audio_preferences.dart';
 import 'backend_transport.dart';
@@ -684,10 +685,18 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   BackendRequest? _nativeExportRequest;
   ReadAloudPlanStoryboard? _planStoryboard;
   ReadAloudLiveBoards? _liveBoards;
+  ReadAloudPlanStoryboard? _pendingBoardRecovery;
+  Future<void>? _attachingBoards;
+  Future<void>? _dormantPlay;
+  int _nativeResumeRevision = 0;
   int _boardRevision = 0;
   String? nativeStoryboardStatus;
 
   void _releaseLiveBoards() {
+    _attachingBoards = null;
+    _dormantPlay = null;
+    _pendingBoardRecovery?.dispose();
+    _pendingBoardRecovery = null;
     _liveBoards?.close();
     _liveBoards = null;
     _boardRevision = 0;
@@ -708,9 +717,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     PortraitDestination? castDestination,
     PortraitDestination? storyboardDestination,
     bool storyboardOnDemand = false,
+    bool resumeStoryboard = false,
     ConfirmStoryboardWindows? confirmStoryboardWindows,
   }) async {
     if (nativePreparing || closed || !isAndroidPlatform) return;
+
     final castRevision = castSession.grantRevision;
     if (nativeBackground) {
       await _nativeCommand(autoplay ? 'play' : 'pause');
@@ -735,6 +746,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           book.bookId,
           storyboardDestination,
           live ? null : confirmStoryboardWindows,
+          recoverable: live && resumeStoryboard,
         );
       }
       await cacheSettings.load();
@@ -759,341 +771,20 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             entry.itemId,
           ),
       };
-      final pageLayout = _readAloudPageLayout;
-      final usedSources = <String>[];
-      final sourceSnapshots = <String, Object>{};
-      final scriptSettings = <String, Object>{};
       final approval = _planStoryboard;
-      var confirmDeferred = confirmStoryboardWindows;
-      var hasDeferredChapters = false;
-      Future<Map<String, dynamic>> buildChapter(
-        int number, {
-        Map<String, dynamic>? saved,
-        LiveBoardTask? liveTask,
-        String? previousTail,
-        bool Function()? active,
-      }) async {
-        bool current() => active?.call() ?? !cancelled();
-        final entry = entries[number];
-        final sourceIndex = book.chapters.indexWhere(
-          (c) => c.itemId == entry.itemId,
-        );
-        late final String text;
-        late final String content;
-        late final int titleEnd;
-        late final Iterable<String> paragraphs;
-        if (saved == null) {
-          final request = _nativeExportRequest = BackendRequest();
-          final display = await book
-              .loadDisplay(sourceIndex, request: request)
-              .timeout(
-                const Duration(seconds: 30),
-                onTimeout: () {
-                  request.cancel();
-                  throw TimeoutException('章节准备超时');
-                },
-              );
-          if (!current()) throw StateError('准备已取消');
-          final blocks = display.bodyBlocks(entry.title);
-          final spoken = systemTtsSpokenText(entry.title, blocks);
-          text = spoken.text;
-          titleEnd = spoken.titleLength > 0 && spoken.titleLength < text.length
-              ? spoken.titleLength + 1
-              : 0;
-          content = display.source.toCacheText();
-          paragraphs = blocks.whereType<ChapterParagraph>().map((p) => p.text);
-        } else {
-          if (saved['id'] != entry.itemId || !current()) {
-            throw StateError('分镜任务已变化');
-          }
-          text = saved['text'] as String;
-          titleEnd = saved['titleEnd'] as int;
-          content = saved['sourceContent'] as String;
-          paragraphs = text.substring(titleEnd).split('\n');
-        }
-        final engine = isHttpTts ? 'http:${httpRule!.id}' : prefs.engine;
-        Future<NarrationRoles> loadScript() async {
-          final roles = NarrationRoles(
-            book.bookId,
-            entry.itemId,
-            text,
-            engine,
-            position: (chapter: sourceIndex, base: 0),
-          );
-          await roles.load(originalId: entry.itemId);
-          return roles;
-        }
-
-        var script = await loadScript();
-        final deferred =
-            live &&
-            saved == null &&
-            script.enabled &&
-            script.storyboard == null;
-        final boards = deferred ? null : approval;
-        if (deferred) {
-          hasDeferredChapters = true;
-          await approval!.confirmDeferred(
-            roles: script,
-            title: entry.title.isEmpty ? '第 ${number + 1} 章' : entry.title,
-            performanceFields: _performanceFields(script),
-            confirm: confirmDeferred,
-            current: current,
-          );
-        }
-        if (boards != null &&
-            await boards.prepare(
-              roles: script,
-              title: entry.title,
-              paragraphs: paragraphs,
-              previousTail: previousTail,
-              deferred: saved != null,
-              onSend: liveTask?.onSend,
-              performanceFields: _performanceFields(script),
-              current: current,
-              onRequest: () {
-                if (saved != null) return;
-                nativePreparationProgress =
-                    '正在为第 ${number + 1} / ${entries.length} 章生成分镜';
-                notifyListeners();
-              },
-            )) {
-          if (!current()) throw StateError('准备已取消');
-          script = await loadScript();
-        }
-        if (!deferred &&
-            castDestination != null &&
-            script.enabled &&
-            script.castingTargets.isNotEmpty &&
-            current()) {
-          if (saved == null) {
-            nativePreparationProgress =
-                '正在为第 ${number + 1} / ${entries.length} 章选音';
-            notifyListeners();
-          }
-          final assigned = await castSession.prepare(
-            roles: script,
-            confirmedPlanDestination: castDestination,
-            current: () =>
-                current() &&
-                castSession.grantRevision == castRevision &&
-                castSession.destination == castDestination,
-            reload: loadScript,
-            catalogue: castingOptions,
-            speakers: castingSpeakers,
-          );
-          if (!current()) throw StateError('准备已取消');
-          script = assigned ?? await loadScript();
-        }
-        if (!current()) throw StateError('准备已取消');
-        final pagesWithTitle = pageLayout == null
-            ? const <ReadAloudPageRange>[]
-            : _layoutReadAloudChapter(
-                pageLayout,
-                text: text,
-                titleEnd: titleEnd,
-                roles: script,
-                maxLength: 300,
-                trailerAllowance: 16,
-                skipTitle: false,
-                activeOffset: number == startIndex
-                    ? pageLayout.activeOffset
-                    : 0,
-              );
-        final pagesWithoutTitle = pageLayout == null || titleEnd == 0
-            ? pagesWithTitle
-            : _layoutReadAloudChapter(
-                pageLayout,
-                text: text,
-                titleEnd: titleEnd,
-                roles: script,
-                maxLength: 300,
-                trailerAllowance: 16,
-                skipTitle: true,
-                activeOffset: number == startIndex
-                    ? pageLayout.activeOffset
-                    : titleEnd,
-              );
-        final pages = playbackSettings.skipChapterTitle
-            ? pagesWithoutTitle
-            : pagesWithTitle;
-        final clips = <Map<String, dynamic>>[];
-        final chapterSources = <String>{};
-        for (var cursor = 0; cursor < text.length;) {
-          final sentence = nextNarrationCue(
-            text,
-            cursor,
-            maxLength: 300,
-            trailerAllowance: 16,
-            roles: script,
-            voice: isHttpTts ? null : prefs.voice,
-          );
-          if (sentence == null) break;
-          var end = sentence.end;
-          if (titleEnd > sentence.start && titleEnd < end) end = titleEnd;
-          if (playbackSettings.readByPage) {
-            for (final page in pages) {
-              if (page.end > sentence.start && page.end < end) end = page.end;
-            }
-          }
-          final voice = sentence.voice;
-          final piece = speechInput(text.substring(sentence.start, end));
-          final delivery = _delivery(
-            piece,
-            sentence.line,
-            voice,
-            script: script,
-            rateOverride: prefs.safeRate,
-            pitchOverride: prefs.safePitch,
-            filePlayback: true,
-            preferences: prefs,
-          );
-          Map<String, dynamic> recipe;
-          String key;
-          if (_voiceIsHttp(voice)) {
-            final rule = _resolveHttpVoice(
-              voice,
-            ).forExpression(script.expressionAt(sentence.start));
-            if (!usedSources.contains(rule.id) && chapterSources.add(rule.id)) {
-              final url = rule.validate().url.toString();
-              final allowed = await NativeNarration.channel.invokeMethod<bool>(
-                'nativeNarrationAllowsUrl',
-                {'url': url},
-              );
-              if (allowed == false) {
-                throw StateError(
-                  'Android 网络策略不允许此 HTTP 地址独立后台播放，请使用 HTTPS 服务或继续原朗读模式',
-                );
-              }
-              if (!current()) throw StateError('准备已取消');
-              final source = httpSources.firstWhere(
-                (source) => source.id == rule.id,
-              );
-              if (source.script.isNotEmpty && !source.scriptAllowed) {
-                throw StateError('朗读脚本未授权');
-              }
-              _nativeHttpSources.add(rule.id);
-              final snapshot = source.toJson();
-              if (liveTask == null ||
-                  !await liveTask.containsSource(rule.id, snapshot)) {
-                if (!current()) throw StateError('准备已取消');
-                final settings = source.script.isEmpty
-                    ? null
-                    : await LegadoTtsScript.backgroundSettings(
-                        source,
-                        cancellation:
-                            liveTask?.cancellation ??
-                            (_nativeExportRequest = BackendRequest()),
-                      );
-                if (!current() || !httpSources.contains(source)) {
-                  throw StateError('音源或分镜任务已变化');
-                }
-                if (liveTask != null) {
-                  liveTask.register(rule.id, snapshot, settings);
-                } else {
-                  if (settings != null) scriptSettings[rule.id] = settings;
-                  sourceSnapshots[rule.id] = snapshot;
-                  usedSources.add(rule.id);
-                }
-              }
-            }
-            final rate =
-                (delivery?['roleRate'] as num?)?.toDouble() ?? prefs.safeRate;
-            recipe = {
-              'kind': 'http',
-              if (rule.requestBudget case final budget?) ...{
-                'budgetSource': rule.id,
-                'budgetCount': budget.count,
-                'budgetMilliseconds': budget.milliseconds,
-              },
-              'text': LegadoHttpTtsSynthesizer.normalizeSpeakText(piece),
-              if (rule.script.isEmpty)
-                ...LegadoHttpTtsSynthesizer.prepareRequest(
-                  rule: rule,
-                  text: piece,
-                  rate: rate,
-                )
-              else ...{
-                'scriptSource': rule.id,
-                'scriptRate': rate,
-                'tone': rule.selectedToneId,
-                'emotion': rule.selectedEmotionTag,
-                'expression': rule.expression,
-              },
-              'playbackRate': rule.validate().usesSpeakSpeed ? 1.0 : rate,
-              'playbackPitch': delivery?['rolePitch'] ?? 1.0,
-              'volume': delivery?['roleVolume'] ?? 1.0,
-              'balance': script.enabled && script.balance,
-              'thoughtRate': rate,
-              'voiceGain': delivery?['voiceGain'] ?? 1.0,
-            };
-            if (recipe['method'] == 'GET' && recipe['body'] != null) {
-              throw StateError('带正文的 GET 规则暂不支持独立后台模式，请继续使用原朗读模式');
-            }
-            key = LegadoHttpTtsCache.key(rule, piece, rate);
-          } else {
-            final ref = SystemTtsVoiceBinding.isEncoded(voice)
-                ? SystemTtsVoiceBinding.decode(voice!)
-                : SystemTtsVoiceBinding(voice: voice);
-            final engine = ref.engine ?? defaultEngine;
-            final name = ref.voice ?? (ref.engine == null ? prefs.voice : null);
-            final rate =
-                (delivery?['roleRate'] as num?)?.toDouble() ?? prefs.safeRate;
-            final pitch =
-                (delivery?['rolePitch'] as num?)?.toDouble() ?? prefs.safePitch;
-            recipe = {
-              'kind': 'system',
-              'text': piece,
-              'engine': engine,
-              'voice': name,
-              'rate': rate,
-              'pitch': pitch,
-              'volume': delivery?['roleVolume'] ?? 1.0,
-              'balance': script.enabled && script.balance,
-              'thoughtRate': rate,
-              'voiceGain': delivery?['voiceGain'] ?? 1.0,
-            };
-            key = SystemTtsFileSynthesizer.key(
-              text: piece,
-              engine: engine,
-              voice: name,
-              rate: rate,
-              pitch: pitch,
-            );
-          }
-          recipe['thought'] =
-              script.enabled &&
-              script.kindAt(sentence.line) == SpeechKind.thought;
-          clips.add({
-            'key': key,
-            'start': sentence.start,
-            'end': end,
-            'recipe': recipe,
-          });
-          cursor = end;
-        }
-        return {
-          'id': entry.itemId,
-          'title': entry.title,
-          'text': text,
-          'titleEnd': titleEnd,
-          'pageRanges': [
-            for (final page in pages) {'start': page.start, 'end': page.end},
-          ],
-          'pageRangesWithTitle': [
-            for (final page in pagesWithTitle)
-              {'start': page.start, 'end': page.end},
-          ],
-          'pageRangesWithoutTitle': [
-            for (final page in pagesWithoutTitle)
-              {'start': page.start, 'end': page.end},
-          ],
-          'sourceContent': content,
-          if (deferred) 'needsStoryboard': true,
-          'clips': clips,
-        };
-      }
-
+      final recipes = _nativeChapterRecipes(
+        owner: owner,
+        entries: entries,
+        prefs: prefs,
+        defaultEngine: defaultEngine,
+        startIndex: startIndex,
+        cancelled: cancelled,
+        approval: approval,
+        live: live,
+        castRevision: castRevision,
+        castDestination: castDestination,
+        confirmStoryboardWindows: confirmStoryboardWindows,
+      );
       prepared = await NativeNarrationPlanWriter.write(
         root: Directory(root),
         owner: owner,
@@ -1103,9 +794,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           'title': book.title,
           'cover': book.coverUrl,
           'httpRuleId': httpRule?.id,
-          'httpSourceIds': usedSources,
-          'httpSources': sourceSnapshots,
-          'scriptSettings': scriptSettings,
+          'httpSourceIds': recipes.sources,
+          if (live && resumeStoryboard) 'checkBoardRecovery': true,
+          'httpSources': recipes.snapshots,
+          'scriptSettings': recipes.settings,
           'preferences': {
             'engine': prefs.engine,
             'voice': prefs.voice,
@@ -1129,9 +821,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             notifyListeners();
           }
         },
-        chapter: (number) => buildChapter(number),
+        chapter: recipes.export,
       );
-      confirmDeferred = null;
+      final hasDeferredChapters = recipes.finish();
       if (cancelled()) throw StateError('准备已取消');
       _validateNativeSources(
         jsonDecode(await File('${prepared.path}/manifest.json').readAsString())
@@ -1194,6 +886,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       await _scheduler.notificationReady;
       await NativePlayer.stopListenForeground(owner: _mediaOwner);
       if (hasDeferredChapters && approval != null) {
+        await approval.enableRecovery(owner);
+        if (cancelled() || approval.cancelled) throw StateError('分镜准备已取消');
         _planStoryboard = null;
         _liveBoards = ReadAloudLiveBoards(
           owner: owner,
@@ -1201,13 +895,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           count: entries.length,
           approval: approval,
           cancelCasting: castSession.cancel,
-          build: (number, data, previous, active, task) => buildChapter(
-            number,
-            liveTask: task,
-            saved: data,
-            previousTail: previous,
-            active: () => active() && !closed && _nativeOwner == owner,
-          ),
+          build: recipes.rebuild,
         );
         await _liveBoards!.attach(book.bookId);
         if (cancelled()) throw StateError('准备已取消');
@@ -1277,6 +965,385 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       nativePreparationProgress = null;
       if (!closed) notifyListeners();
     }
+  }
+
+  // Export and cold continuation must use the same cue and source builder.
+  // The restored builder can only operate on chapters already on disk.
+  ({
+    Future<Map<String, dynamic>> Function(int) export,
+    LiveChapterBuilder rebuild,
+    List<String> sources,
+    Map<String, Object> snapshots,
+    Map<String, Object> settings,
+    bool Function() finish,
+  })
+  _nativeChapterRecipes({
+    required String owner,
+    required List<Chapter> entries,
+    required SystemTtsPreferences prefs,
+    required String? defaultEngine,
+    required int startIndex,
+    required bool Function() cancelled,
+    required ReadAloudPlanStoryboard? approval,
+    required bool live,
+    Object? castRevision,
+    PortraitDestination? castDestination,
+    ConfirmStoryboardWindows? confirmStoryboardWindows,
+  }) {
+    final pageLayout = _readAloudPageLayout;
+    final usedSources = <String>[];
+    final sourceSnapshots = <String, Object>{};
+    final scriptSettings = <String, Object>{};
+
+    var confirmDeferred = confirmStoryboardWindows;
+    var hasDeferredChapters = false;
+    Future<Map<String, dynamic>> buildChapter(
+      int number, {
+      Map<String, dynamic>? saved,
+      LiveBoardTask? liveTask,
+      String? previousTail,
+      bool Function()? active,
+    }) async {
+      bool current() => active?.call() ?? !cancelled();
+      final entry = entries[number];
+      final sourceIndex = book.chapters.indexWhere(
+        (c) => c.itemId == entry.itemId,
+      );
+      late final String text;
+      late final String content;
+      late final int titleEnd;
+      late final Iterable<String> paragraphs;
+      if (saved == null) {
+        final request = _nativeExportRequest = BackendRequest();
+        final display = await book
+            .loadDisplay(sourceIndex, request: request)
+            .timeout(
+              const Duration(seconds: 30),
+              onTimeout: () {
+                request.cancel();
+                throw TimeoutException('章节准备超时');
+              },
+            );
+        if (!current()) throw StateError('准备已取消');
+        final blocks = display.bodyBlocks(entry.title);
+        final spoken = systemTtsSpokenText(entry.title, blocks);
+        text = spoken.text;
+        titleEnd = spoken.titleLength > 0 && spoken.titleLength < text.length
+            ? spoken.titleLength + 1
+            : 0;
+        content = display.source.toCacheText();
+        paragraphs = blocks.whereType<ChapterParagraph>().map((p) => p.text);
+      } else {
+        if (saved['id'] != entry.itemId || !current()) {
+          throw StateError('分镜任务已变化');
+        }
+        text = saved['text'] as String;
+        titleEnd = saved['titleEnd'] as int;
+        content = saved['sourceContent'] as String;
+        paragraphs = text.substring(titleEnd).split('\n');
+      }
+      final engine = isHttpTts ? 'http:${httpRule!.id}' : prefs.engine;
+      Future<NarrationRoles> loadScript() async {
+        final roles = NarrationRoles(
+          book.bookId,
+          entry.itemId,
+          text,
+          engine,
+          position: (chapter: sourceIndex, base: 0),
+        );
+        await roles.load(originalId: entry.itemId);
+        return roles;
+      }
+
+      var script = await loadScript();
+      final deferred =
+          live && saved == null && script.enabled && script.storyboard == null;
+      final boards = deferred ? null : approval;
+      if (deferred) {
+        hasDeferredChapters = true;
+        await approval!.confirmDeferred(
+          roles: script,
+          title: entry.title.isEmpty ? '第 ${number + 1} 章' : entry.title,
+          performanceFields: _performanceFields(script),
+          confirm: confirmDeferred,
+          current: current,
+        );
+      }
+      if (boards != null &&
+          await boards.prepare(
+            roles: script,
+            title: entry.title,
+            paragraphs: paragraphs,
+            previousTail: previousTail,
+            deferred: saved != null,
+            onSend: liveTask?.onSend,
+            performanceFields: _performanceFields(script),
+            current: current,
+            onRequest: () {
+              if (saved != null) return;
+              nativePreparationProgress =
+                  '正在为第 ${number + 1} / ${entries.length} 章生成分镜';
+              notifyListeners();
+            },
+          )) {
+        if (!current()) throw StateError('准备已取消');
+        script = await loadScript();
+      }
+      if (!deferred &&
+          castDestination != null &&
+          script.enabled &&
+          script.castingTargets.isNotEmpty &&
+          current()) {
+        if (saved == null) {
+          nativePreparationProgress =
+              '正在为第 ${number + 1} / ${entries.length} 章选音';
+          notifyListeners();
+        }
+        final assigned = await castSession.prepare(
+          roles: script,
+          confirmedPlanDestination: castDestination,
+          current: () =>
+              current() &&
+              castSession.grantRevision == castRevision &&
+              castSession.destination == castDestination,
+          reload: loadScript,
+          catalogue: castingOptions,
+          speakers: castingSpeakers,
+        );
+        if (!current()) throw StateError('准备已取消');
+        script = assigned ?? await loadScript();
+      }
+      if (!current()) throw StateError('准备已取消');
+      final pagesWithTitle = pageLayout == null
+          ? const <ReadAloudPageRange>[]
+          : _layoutReadAloudChapter(
+              pageLayout,
+              text: text,
+              titleEnd: titleEnd,
+              roles: script,
+              maxLength: 300,
+              trailerAllowance: 16,
+              skipTitle: false,
+              activeOffset: number == startIndex ? pageLayout.activeOffset : 0,
+            );
+      final pagesWithoutTitle = pageLayout == null || titleEnd == 0
+          ? pagesWithTitle
+          : _layoutReadAloudChapter(
+              pageLayout,
+              text: text,
+              titleEnd: titleEnd,
+              roles: script,
+              maxLength: 300,
+              trailerAllowance: 16,
+              skipTitle: true,
+              activeOffset: number == startIndex
+                  ? pageLayout.activeOffset
+                  : titleEnd,
+            );
+      final pages = playbackSettings.skipChapterTitle
+          ? pagesWithoutTitle
+          : pagesWithTitle;
+      final clips = <Map<String, dynamic>>[];
+      final chapterSources = <String>{};
+      for (var cursor = 0; cursor < text.length;) {
+        final sentence = nextNarrationCue(
+          text,
+          cursor,
+          maxLength: 300,
+          trailerAllowance: 16,
+          roles: script,
+          voice: isHttpTts ? null : prefs.voice,
+        );
+        if (sentence == null) break;
+        var end = sentence.end;
+        if (titleEnd > sentence.start && titleEnd < end) end = titleEnd;
+        if (playbackSettings.readByPage) {
+          for (final page in pages) {
+            if (page.end > sentence.start && page.end < end) end = page.end;
+          }
+        }
+        final voice = sentence.voice;
+        final piece = speechInput(text.substring(sentence.start, end));
+        final delivery = _delivery(
+          piece,
+          sentence.line,
+          voice,
+          script: script,
+          rateOverride: prefs.safeRate,
+          pitchOverride: prefs.safePitch,
+          filePlayback: true,
+          preferences: prefs,
+        );
+        Map<String, dynamic> recipe;
+        String key;
+        if (_voiceIsHttp(voice)) {
+          final rule = _resolveHttpVoice(
+            voice,
+          ).forExpression(script.expressionAt(sentence.start));
+          if (!usedSources.contains(rule.id) && chapterSources.add(rule.id)) {
+            final url = rule.validate().url.toString();
+            final allowed = await NativeNarration.channel.invokeMethod<bool>(
+              'nativeNarrationAllowsUrl',
+              {'url': url},
+            );
+            if (allowed == false) {
+              throw StateError(
+                'Android 网络策略不允许此 HTTP 地址独立后台播放，请使用 HTTPS 服务或继续原朗读模式',
+              );
+            }
+            if (!current()) throw StateError('准备已取消');
+            final source = httpSources.firstWhere(
+              (source) => source.id == rule.id,
+            );
+            if (source.script.isNotEmpty && !source.scriptAllowed) {
+              throw StateError('朗读脚本未授权');
+            }
+            _nativeHttpSources.add(rule.id);
+            final snapshot = source.toJson();
+            if (liveTask == null ||
+                !await liveTask.containsSource(rule.id, snapshot)) {
+              if (!current()) throw StateError('准备已取消');
+              final settings = source.script.isEmpty
+                  ? null
+                  : await LegadoTtsScript.backgroundSettings(
+                      source,
+                      cancellation:
+                          liveTask?.cancellation ??
+                          (_nativeExportRequest = BackendRequest()),
+                    );
+              if (!current() || !httpSources.contains(source)) {
+                throw StateError('音源或分镜任务已变化');
+              }
+              if (liveTask != null) {
+                liveTask.register(rule.id, snapshot, settings);
+              } else {
+                if (settings != null) scriptSettings[rule.id] = settings;
+                sourceSnapshots[rule.id] = snapshot;
+                usedSources.add(rule.id);
+              }
+            }
+          }
+          final rate =
+              (delivery?['roleRate'] as num?)?.toDouble() ?? prefs.safeRate;
+          recipe = {
+            'kind': 'http',
+            if (rule.requestBudget case final budget?) ...{
+              'budgetSource': rule.id,
+              'budgetCount': budget.count,
+              'budgetMilliseconds': budget.milliseconds,
+            },
+            'text': LegadoHttpTtsSynthesizer.normalizeSpeakText(piece),
+            if (rule.script.isEmpty)
+              ...LegadoHttpTtsSynthesizer.prepareRequest(
+                rule: rule,
+                text: piece,
+                rate: rate,
+              )
+            else ...{
+              'scriptSource': rule.id,
+              'scriptRate': rate,
+              'tone': rule.selectedToneId,
+              'emotion': rule.selectedEmotionTag,
+              'expression': rule.expression,
+            },
+            'playbackRate': rule.validate().usesSpeakSpeed ? 1.0 : rate,
+            'playbackPitch': delivery?['rolePitch'] ?? 1.0,
+            'volume': delivery?['roleVolume'] ?? 1.0,
+            'balance': script.enabled && script.balance,
+            'thoughtRate': rate,
+            'voiceGain': delivery?['voiceGain'] ?? 1.0,
+          };
+          if (recipe['method'] == 'GET' && recipe['body'] != null) {
+            throw StateError('带正文的 GET 规则暂不支持独立后台模式，请继续使用原朗读模式');
+          }
+          key = LegadoHttpTtsCache.key(rule, piece, rate);
+        } else {
+          final ref = SystemTtsVoiceBinding.isEncoded(voice)
+              ? SystemTtsVoiceBinding.decode(voice!)
+              : SystemTtsVoiceBinding(voice: voice);
+          final engine = ref.engine ?? defaultEngine;
+          final name = ref.voice ?? (ref.engine == null ? prefs.voice : null);
+          final rate =
+              (delivery?['roleRate'] as num?)?.toDouble() ?? prefs.safeRate;
+          final pitch =
+              (delivery?['rolePitch'] as num?)?.toDouble() ?? prefs.safePitch;
+          recipe = {
+            'kind': 'system',
+            'text': piece,
+            'engine': engine,
+            'voice': name,
+            'rate': rate,
+            'pitch': pitch,
+            'volume': delivery?['roleVolume'] ?? 1.0,
+            'balance': script.enabled && script.balance,
+            'thoughtRate': rate,
+            'voiceGain': delivery?['voiceGain'] ?? 1.0,
+          };
+          key = SystemTtsFileSynthesizer.key(
+            text: piece,
+            engine: engine,
+            voice: name,
+            rate: rate,
+            pitch: pitch,
+          );
+        }
+        recipe['thought'] =
+            script.enabled &&
+            script.kindAt(sentence.line) == SpeechKind.thought;
+        clips.add({
+          'key': key,
+          'start': sentence.start,
+          'end': end,
+          'recipe': recipe,
+        });
+        cursor = end;
+      }
+      return {
+        'id': entry.itemId,
+        'title': entry.title,
+        'text': text,
+        'titleEnd': titleEnd,
+        'pageRanges': pageLayout == null && saved != null
+            ? saved['pageRanges']
+            : [
+                for (final page in pages)
+                  {'start': page.start, 'end': page.end},
+              ],
+        'pageRangesWithTitle': pageLayout == null && saved != null
+            ? saved['pageRangesWithTitle']
+            : [
+                for (final page in pagesWithTitle)
+                  {'start': page.start, 'end': page.end},
+              ],
+        'pageRangesWithoutTitle': pageLayout == null && saved != null
+            ? saved['pageRangesWithoutTitle']
+            : [
+                for (final page in pagesWithoutTitle)
+                  {'start': page.start, 'end': page.end},
+              ],
+        'sourceContent': content,
+        if (deferred) 'needsStoryboard': true,
+        'clips': clips,
+      };
+    }
+
+    return (
+      export: (number) => buildChapter(number),
+      rebuild: (number, data, previous, active, task) => buildChapter(
+        number,
+        liveTask: task,
+        saved: data,
+        previousTail: previous,
+        active: () => active() && !closed && _nativeOwner == owner,
+      ),
+      sources: usedSources,
+      snapshots: sourceSnapshots,
+      settings: scriptSettings,
+      finish: () {
+        confirmDeferred = null;
+        return hasDeferredChapters;
+      },
+    );
   }
 
   void _validateNativeSources(Map manifest) {
@@ -1364,6 +1431,25 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           'clip': position['clip'],
           'positionMs': position['positionMs'],
         };
+        if (manifest['checkBoardRecovery'] == true && !closed) {
+          try {
+            final pending = await ReadAloudPlanStoryboard.recover(
+              book.bookId,
+              manifest['owner'] as String,
+            );
+            if (closed ||
+                _nativeOwner != manifest['owner'] ||
+                _nativeDormantState == null) {
+              pending?.dispose();
+            } else {
+              _pendingBoardRecovery = pending;
+              if (pending != null) nativeStoryboardStatus = '续播时继续生成缺失分镜';
+            }
+          } catch (e) {
+            AppLog.w('read-aloud', '无法恢复分镜授权，保留原配音（${e.runtimeType}）');
+          }
+        }
+        if (closed || _nativeOwner != manifest['owner']) return false;
         await _loadDormantChapter();
       }
       await _syncReadAloudNativePolicy();
@@ -1377,6 +1463,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (attachedOwner != null) {
         await NativeNarration.command(attachedOwner, 'stop');
       }
+      _releaseLiveBoards();
       _nativeOwner = null;
       _ready = false;
       _systemFileSynthesis = false;
@@ -1593,6 +1680,48 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _resumeLiveBoards(String owner) async {
+    final approval = _pendingBoardRecovery;
+    final plan = _nativePlan;
+    if (approval == null || plan == null || _liveBoards != null) return;
+    bool current() =>
+        !closed &&
+        _nativeOwner == owner &&
+        _nativePlan == plan &&
+        !approval.cancelled;
+    if (!current()) return;
+    try {
+      final defaultEngine =
+          _systemDefaults.engine ?? (await SystemTts.engines()).defaultEngine;
+      if (!current()) return;
+      final recipes = _nativeChapterRecipes(
+        owner: owner,
+        entries: List.of(_chapters),
+        prefs: _systemDefaults,
+        defaultEngine: defaultEngine,
+        startIndex: index,
+        cancelled: () => !current(),
+        approval: approval,
+        live: true,
+      );
+      final worker = ReadAloudLiveBoards(
+        owner: owner,
+        plan: plan,
+        count: _chapters.length,
+        approval: approval,
+        cancelCasting: castSession.cancel,
+        build: recipes.rebuild,
+      );
+      _pendingBoardRecovery = null;
+      _liveBoards = worker;
+      await worker.attach(book.bookId);
+      if (!current() && identical(_liveBoards, worker)) _releaseLiveBoards();
+    } catch (e) {
+      if (_nativeOwner == owner && _nativePlan == plan) _releaseLiveBoards();
+      AppLog.w('read-aloud', '无法恢复分镜服务，保留原配音（${e.runtimeType}）');
+    }
+  }
+
   Future<void> _nativeCommand(
     String action, {
     int? chapter,
@@ -1604,18 +1733,23 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final dormant = _nativeDormantState;
     if (action == 'pause' || action == 'stop') _liveBoards?.interrupt();
     if (dormant != null) {
+      // Coalesce repeated media-key taps throughout service start. A pause or
+      // seek invalidates playback but may reuse the same in-flight AI lease.
       if (action == 'play') {
-        await beforePlay();
-        await _startNativePlan(
-          _nativePlan!.path,
-          chapter: dormant['chapter'] as int,
-          clip: completed ? 0 : dormant['clip'] as int,
-          positionMs: completed ? 0 : dormant['positionMs'] as int,
-        );
-        _nativeDormantState = null;
-        await _pollNative();
-      } else if ((action == 'chapter' || action == 'textSeek') &&
-          chapter != null) {
+        if (_dormantPlay case final pending?) return pending;
+        final attempt = ++_nativeResumeRevision;
+        final start = _playDormant(owner, dormant, attempt);
+        _dormantPlay = start;
+        try {
+          await start;
+        } finally {
+          if (identical(start, _dormantPlay)) _dormantPlay = null;
+        }
+        return;
+      }
+      _dormantPlay = null;
+      ++_nativeResumeRevision;
+      if ((action == 'chapter' || action == 'textSeek') && chapter != null) {
         _nativeDormantState = {
           'chapter': chapter,
           'clip': clip,
@@ -1632,6 +1766,44 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       clip: clip,
       positionMs: positionMs,
     );
+    await _pollNative();
+  }
+
+  Future<void> _playDormant(
+    String owner,
+    Map<String, dynamic> dormant,
+    int attempt,
+  ) async {
+    bool current() =>
+        !closed &&
+        _nativeOwner == owner &&
+        identical(_nativeDormantState, dormant) &&
+        attempt == _nativeResumeRevision;
+    await beforePlay();
+    if (!current()) return;
+    final attaching = _attachingBoards ??= _resumeLiveBoards(owner);
+    try {
+      await attaching;
+    } finally {
+      if (identical(_attachingBoards, attaching)) _attachingBoards = null;
+    }
+    if (!current()) return;
+    await _startNativePlan(
+      _nativePlan!.path,
+      chapter: dormant['chapter'] as int,
+      clip: completed ? 0 : dormant['clip'] as int,
+      positionMs: completed ? 0 : dormant['positionMs'] as int,
+    );
+    if (closed || _nativeOwner != owner) {
+      await NativeNarration.command(owner, 'stop');
+      return;
+    }
+    if (!current()) {
+      if (_dormantPlay != null || _nativeDormantState == null) return;
+      await NativeNarration.command(owner, 'pause');
+      if (!identical(_nativeDormantState, dormant)) return;
+    }
+    _nativeDormantState = null;
     await _pollNative();
   }
 

@@ -23,6 +23,7 @@ import 'portrait_styles.dart';
 import 'reader_characters.dart';
 import 'listening_review.dart';
 import 'narration_mix.dart';
+import 'read_aloud_board_recovery.dart';
 import 'read_aloud_storyboard.dart';
 import 'read_aloud_storyboard_context.dart';
 import 'read_aloud_casting.dart';
@@ -351,6 +352,17 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
   ) async {
     await load();
     await _serialize(() async {
+      if (feature == ReaderAiFeature.characters &&
+          jsonEncode(route(feature).toJson()) != jsonEncode(value.toJson())) {
+        try {
+          await ReadAloudBoardRecovery().revokeAll();
+        } catch (error, stack) {
+          Error.throwWithStackTrace(
+            StateError('清除朗读分镜恢复授权失败，角色模型设置未保存（${error.runtimeType}）'),
+            stack,
+          );
+        }
+      }
       final next = {..._routes, feature: value};
       final sp = await SharedPreferences.getInstance();
       final ok = await sp.setString(
@@ -591,12 +603,23 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
           budget.input(output);
     }
 
-    var input = chapter;
-    if (!fits(chapter)) {
-      final compressed = chapter.compactWindow;
-      if (fits(compressed)) input = compressed;
-    }
-    return planStoryboardWindows(input, fits);
+    // A whole chapter may need several windows even after NG compression.
+    // Apply the same representation choice to each complete candidate window.
+    // Otherwise one long, compressible turn rejects the entire batch merely
+    // because unrelated dialogue made the full chapter too large.
+    return List.unmodifiable([
+      for (final window in planStoryboardWindows(
+        chapter,
+        (part) => fits(part) || fits(part.compactWindow),
+      ))
+        (
+          start: window.start,
+          end: window.end,
+          source: fits(window.source)
+              ? window.source
+              : window.source.compactWindow,
+        ),
+    ]);
   }
 
   Future<StoryboardResult> generateStoryboardResult({
@@ -614,7 +637,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     StoryPosition position = const (chapter: 0, base: 0),
     Future<bool> Function(int requests, int maximumRequests)?
     confirmWindowedRequests,
-    void Function()? beforeStoryboardRequest,
+    FutureOr<void> Function()? beforeStoryboardRequest,
   }) async {
     await load();
     cancellation.throwIfCancelled();
@@ -622,6 +645,13 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     final destination =
         confirmedDestination ?? portraitDestination(ReaderAiFeature.characters);
     final routeSnapshot = jsonEncode(selectedRoute.toJson());
+    final settings = AiSettingsStore.instance;
+    final credentialRef = settings
+        .provider(selectedRoute.providerId)
+        ?.credentialRef;
+    final credentialRevision = AiCredentialStore.instance.revision(
+      credentialRef,
+    );
     void verify() {
       cancellation.throwIfCancelled();
       if (!canSend()) {
@@ -634,24 +664,27 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
           '模型或窗口设置已变化，未继续发送分镜',
         );
       }
-      if (automatic) {
-        _verifyDestination(
-          destination,
-          portraitDestination(ReaderAiFeature.characters),
+      _verifyDestination(
+        destination,
+        portraitDestination(ReaderAiFeature.characters),
+      );
+      if (settings.provider(selectedRoute.providerId)?.credentialRef !=
+              credentialRef ||
+          AiCredentialStore.instance.revision(credentialRef) !=
+              credentialRevision) {
+        throw const AiNetworkException('PROVIDER_CHANGED', '服务凭据已变化，未继续发送分镜');
+      }
+      if (automatic && !settings.resolve(bookId).enabled) {
+        throw const AiNetworkException('DISABLED', '本书 AI 已关闭，未继续生成分镜');
+      }
+      if (settings.device.deviceDisabled) {
+        throw const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求');
+      }
+      if (!settings.device.hasCloudConsent) {
+        throw AiNetworkException(
+          'NO_CONSENT',
+          settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
         );
-        final settings = AiSettingsStore.instance;
-        if (!settings.resolve(bookId).enabled) {
-          throw const AiNetworkException('DISABLED', '本书 AI 已关闭，未继续生成分镜');
-        }
-        if (settings.device.deviceDisabled) {
-          throw const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求');
-        }
-        if (!settings.device.hasCloudConsent) {
-          throw AiNetworkException(
-            'NO_CONSENT',
-            settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
-          );
-        }
       }
     }
 
@@ -669,16 +702,14 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
         allowStructuralRepair: allowStructuralRepair,
         confirmedDestination: destination,
         hints: hints,
-        canSend: automatic
-            ? () {
-                verify();
-                return true;
-              }
-            : canSend,
+        canSend: () {
+          verify();
+          return true;
+        },
         cancellation: cancellation,
         position: position,
       );
-      if (automatic) verify();
+      verify();
       return result;
     }
     // Single-chapter consent does not silently authorize a batch of calls.
@@ -758,7 +789,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       '上一次分镜未通过结构校验。重新返回完整R/A分区及要求的S分区，检查编号、场景覆盖和证据格式，不要解释。';
 
   Future<StoryboardResult> _generateStoryboardSingleResult({
-    void Function()? beforeStoryboardRequest,
+    FutureOr<void> Function()? beforeStoryboardRequest,
     bool automatic = false,
     required String bookId,
     required String chapterId,
@@ -840,7 +871,11 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
             baseUrl: profile.baseUrl,
             modelId: model,
           ));
-          beforeStoryboardRequest?.call();
+          await beforeStoryboardRequest?.call();
+          cancellation.throwIfCancelled();
+          if (!canSend()) {
+            throw const AiNetworkException('STALE_POSITION', '朗读章节已变化，未发送分镜');
+          }
           final response = await _chatClient.complete(
             profile: profile,
             apiKey: key,
@@ -1248,7 +1283,20 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     cancellation?.throwIfCancelled();
     final selected =
         confirmedDestination ?? portraitDestination(ReaderAiFeature.characters);
-    final budget = route(ReaderAiFeature.characters).contextBudget;
+    final selectedRoute = route(ReaderAiFeature.characters);
+    final routeSnapshot = jsonEncode(selectedRoute.toJson());
+    final budget = selectedRoute.contextBudget;
+    void verifyRoute() {
+      cancellation?.throwIfCancelled();
+      if (jsonEncode(route(ReaderAiFeature.characters).toJson()) !=
+          routeSnapshot) {
+        throw const AiNetworkException(
+          'PROVIDER_CHANGED',
+          '模型或上下文预算已变化，未继续提取造型',
+        );
+      }
+    }
+
     return CharacterPortraitLook.extract(
       contextBudget: budget,
       neighbors: neighbors,
@@ -1261,6 +1309,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       prompt: prompt,
       hasReference: hasReference,
       request: (instruction, source) async {
+        verifyRoute();
         Future<String> send(bool overBudget) => _run<String>(
           feature: ReaderAiFeature.characters,
           bookId: bookId,
@@ -1269,12 +1318,16 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
           kind: AiRunKind.readerCharacters,
           confirmedOverBudget: overBudget,
           cancellation: cancellation,
-          preflight: (profile, key, model) => _verifyDestination(selected, (
-            providerId: profile.id,
-            baseUrl: profile.baseUrl,
-            modelId: model,
-          )),
+          preflight: (profile, key, model) {
+            verifyRoute();
+            _verifyDestination(selected, (
+              providerId: profile.id,
+              baseUrl: profile.baseUrl,
+              modelId: model,
+            ));
+          },
           operation: (profile, key, model, timeout, abort, report) async {
+            verifyRoute();
             _verifyDestination(selected, (
               providerId: profile.id,
               baseUrl: profile.baseUrl,
@@ -1295,6 +1348,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
               abortTrigger: abort,
             );
             report(response.usage);
+            verifyRoute();
             return response.content;
           },
         );

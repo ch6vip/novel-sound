@@ -8,11 +8,13 @@ class ReadAloudNativeBackgroundSelection {
     this.castDestination,
     this.storyboardDestination,
     this.storyboardOnDemand = false,
+    this.resumeStoryboard = false,
   });
 
   final PortraitDestination? castDestination;
   final PortraitDestination? storyboardDestination;
   final bool storyboardOnDemand;
+  final bool resumeStoryboard;
 }
 
 /// Optional selections belong only to this invocation. Dismissing the dialog
@@ -27,6 +29,7 @@ showReadAloudNativeBackgroundConfirmation(
   var cast = false;
   var storyboard = false;
   var onDemand = false;
+  var resume = false;
   return showDialog<ReadAloudNativeBackgroundSelection>(
     context: context,
     builder: (dialog) => StatefulBuilder(
@@ -104,7 +107,7 @@ showReadAloudNativeBackgroundConfirmation(
                 value: storyboard,
                 onChanged: (value) => update(() {
                   storyboard = value == true;
-                  if (!storyboard) onDemand = false;
+                  if (!storyboard) onDemand = resume = false;
                 }),
               ),
               if (storyboard)
@@ -116,10 +119,26 @@ showReadAloudNativeBackgroundConfirmation(
                   subtitle: const Text(
                     '本次播放允许在后台发送当前章和下一章，包括熄屏期间。暂停会中止请求。'
                     '恢复播放会在已确认的次数内重试，已发送的请求可能收费。'
-                    '长章在准备时确认分段数，播放时才发送。失败时沿用原配音。退出后需重新授权。',
+                    '长章在准备时确认分段数，播放时才发送。失败时沿用原配音。默认仅本次有效。',
                   ),
                   value: onDemand,
-                  onChanged: (value) => update(() => onDemand = value == true),
+                  onChanged: (value) => update(() {
+                    onDemand = value == true;
+                    if (!onDemand) resume = false;
+                  }),
+                ),
+              if (storyboard && onDemand)
+                CheckboxListTile(
+                  key: const ValueKey('read-aloud-native-board-resume'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('系统中断后，续播时继续分镜'),
+                  subtitle: const Text(
+                    '在本机保留此计划的分镜授权 24 小时。重新打开后，点播放才会继续发送，仍可能收费。'
+                    '沿用原请求上限，不恢复 AI 选音。切回普通朗读或关闭本书 AI 即撤销。',
+                  ),
+                  value: resume,
+                  onChanged: (value) => update(() => resume = value == true),
                 ),
             ] else ...[
               const SizedBox(height: 12),
@@ -139,6 +158,7 @@ showReadAloudNativeBackgroundConfirmation(
               ReadAloudNativeBackgroundSelection(
                 castDestination: cast ? castDestination : null,
                 storyboardOnDemand: storyboard && onDemand,
+                resumeStoryboard: storyboard && onDemand && resume,
                 storyboardDestination: storyboard
                     ? storyboardDestination
                     : null,

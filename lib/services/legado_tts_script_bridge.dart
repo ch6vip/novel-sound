@@ -201,6 +201,8 @@ abstract final class LegadoTtsScriptBridge {
 /// Network methods use a single bounded RPC. The controlling isolate checks
 /// the origin, local-network grant and current background approval itself.
 const legadoTtsScriptNetworkBootstrap = r'''
+// This is a JS compatibility object, never a native package loader.
+var Packages = {org:{jsoup:{Connection:{Method:{GET:'GET',POST:'POST',HEAD:'HEAD'}}}}};
 (function() {
   function response(r) {
     var h = r.headers || {};
@@ -248,5 +250,34 @@ const legadoTtsScriptNetworkBootstrap = r'''
     for (var i=0; i<urls.length; i++) out.push(await java.connect(urls[i]));
     return out;
   };
+  Packages.org.jsoup.Jsoup = {connect:function(url) {
+    var verb='GET', headers=Object.create(null), body=null, timeoutSeconds=null;
+    var maximum=262144, errors=false;
+    var connection={
+      method:function(value){verb=String(value).toUpperCase();return connection;},
+      header:function(name,value){headers[String(name)]=String(value);return connection;},
+      userAgent:function(value){return connection.header('User-Agent',value);},
+      requestBody:function(value){body=String(value);return connection;},
+      timeout:function(value){
+        value=Number(value);if(!isFinite(value)||value<=0)throw new Error('TTS timeout');
+        timeoutSeconds=value/1000;return connection;
+      },
+      maxBodySize:function(value){
+        value=Number(value);if(!Number.isInteger(value)||value<1||value>262144)throw new Error('TTS response limit');
+        maximum=value;return connection;
+      },
+      ignoreContentType:function(value){if(value!==true)throw new Error('TTS requires text response');return connection;},
+      ignoreHttpErrors:function(value){errors=Boolean(value);return connection;},
+      followRedirects:function(value){if(value!==false)throw new Error('TTS redirects unavailable');return connection;},
+      execute:async function(){
+        var r=await sendMessageAsync('__tts_http',{
+          method:verb,url:String(url),headers:headers,body:body,timeout:timeoutSeconds,maxBytes:maximum
+        });
+        if(!errors && (r.code<200 || r.code>=300))throw new Error('TTS HTTP '+r.code);
+        return response(r);
+      }
+    };
+    return connection;
+  }};
 })()
 ''';

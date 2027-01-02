@@ -23,6 +23,7 @@ import 'read_aloud_roles.dart';
 import 'read_aloud_character_art.dart';
 import 'read_aloud_engine_manager.dart';
 import 'read_aloud_player_panel.dart';
+import 'read_aloud_control_transition.dart';
 import 'read_aloud_dialogue_text.dart';
 import 'read_aloud_caption.dart';
 import 'read_aloud_color_picker.dart';
@@ -1243,47 +1244,12 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
 
     Widget toolbar(Widget child, {required bool top}) => previewing
         ? const SizedBox.shrink()
-        : IgnorePointer(
-            ignoring: !controls,
-            child: ExcludeSemantics(
-              excluding: !controls,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: controls ? 1 : 0),
-                duration: animate && !previewing
-                    ? Duration(
-                        milliseconds: controls || expandingText ? 210 : 160,
-                      )
-                    : Duration.zero,
-                curve: Curves.easeOutCubic,
-                builder: (context, value, child) {
-                  final content = FractionalTranslation(
-                    translation: Offset(0, (1 - value) * (top ? -.1 : 1 / 12)),
-                    child: Opacity(opacity: value, child: child),
-                  );
-                  // Only the transcript reclaims the hidden controls' space.
-                  // Cover and caption geometry stays stable in cover mode.
-                  if (!expandingText) return content;
-                  return ClipRect(
-                    child: ConstrainedBox(
-                      key: ValueKey(
-                        top
-                            ? 'read-aloud-transcript-top-inset'
-                            : 'read-aloud-transcript-bottom-inset',
-                      ),
-                      constraints: BoxConstraints(minHeight: top ? 0 : 48),
-                      child: Align(
-                        alignment: top
-                            ? Alignment.topCenter
-                            : Alignment.bottomCenter,
-                        heightFactor: value,
-                        child: content,
-                      ),
-                    ),
-                  );
-                },
-                child: child,
-              ),
-            ),
+        : ReadAloudControlTransition(
+            visible: controls,
+            top: top,
+            animate: animate,
+            reclaimSpace: expandingText,
+            child: child,
           );
 
     Widget controlsPane(BoxConstraints bounds) {

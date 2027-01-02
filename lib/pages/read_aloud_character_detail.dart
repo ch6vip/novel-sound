@@ -11,6 +11,31 @@ import '../widgets/app_motion.dart';
 import 'read_aloud_character_art.dart';
 import 'read_aloud_surface.dart';
 
+/// Keep the gesture controller alive until the dialog's exit transition ends.
+class _PortraitZoomController extends StatefulWidget {
+  const _PortraitZoomController({required this.builder});
+  final Widget Function(BuildContext, TransformationController, StateSetter)
+  builder;
+
+  @override
+  State<_PortraitZoomController> createState() =>
+      _PortraitZoomControllerState();
+}
+
+class _PortraitZoomControllerState extends State<_PortraitZoomController> {
+  final _transform = TransformationController();
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _transform, setState);
+}
+
 /// Keeps the complete source body and converts its saved reading coordinate.
 /// Appearance evidence is checked against this same text by the AI service.
 ({String text, int offset}) characterPortraitChapter({
@@ -168,26 +193,51 @@ class _ReadAloudCharacterDetailPageState
     CharacterSilhouetteStyle style,
   ) => showDialog<void>(
     context: context,
-    builder: (dialog) => ReadAloudDialog(
-      title: Text(image.title.isEmpty ? '人物立绘' : image.title),
-      content: SizedBox(
-        height: MediaQuery.sizeOf(dialog).height * .6,
-        child: InteractiveViewer(
-          minScale: 1,
-          maxScale: 5,
-          child: ReadAloudCharacterPortrait(
-            art: widget.draft[widget.name].copyWith(portraitPath: image.path),
-            style: style,
-            eink: widget.eink,
+    builder: (dialog) => _PortraitZoomController(
+      builder: (context, transform, setPreviewState) {
+        void zoom(double scale) => setPreviewState(() {
+          final target = scale.clamp(1.0, 5.0).toDouble();
+          transform.value = Matrix4.diagonal3Values(target, target, 1);
+        });
+        final scale = transform.value.getMaxScaleOnAxis();
+        return ReadAloudDialog(
+          title: Text(image.title.isEmpty ? '人物立绘' : image.title),
+          content: SizedBox(
+            height: MediaQuery.sizeOf(dialog).height * .6,
+            child: InteractiveViewer(
+              key: const ValueKey('read-aloud-character-portrait-zoom'),
+              transformationController: transform,
+              minScale: 1,
+              maxScale: 5,
+              onInteractionEnd: (_) => setPreviewState(() {}),
+              child: ReadAloudCharacterPortrait(
+                art: widget.draft[widget.name].copyWith(
+                  portraitPath: image.path,
+                ),
+                style: style,
+                eink: widget.eink,
+              ),
+            ),
           ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialog),
-          child: const Text('关闭'),
-        ),
-      ],
+          actions: [
+            IconButton(
+              tooltip: '缩小立绘',
+              onPressed: scale > 1 ? () => zoom(scale - 1) : null,
+              icon: const Icon(Icons.zoom_out),
+            ),
+            IconButton(
+              tooltip: '放大立绘',
+              onPressed: scale < 5 ? () => zoom(scale + 1) : null,
+              icon: const Icon(Icons.zoom_in),
+            ),
+            TextButton(onPressed: () => zoom(1), child: const Text('重置缩放')),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
     ),
   );
 
@@ -275,9 +325,21 @@ class _ReadAloudCharacterDetailPageState
                       key: const ValueKey('read-aloud-character-portraits'),
                       controller: _pages,
                       itemCount: images.length,
+                      findChildIndexCallback: (key) {
+                        if (key is! ValueKey<String>) return null;
+                        final index = images.indexWhere(
+                          (image) =>
+                              'read-aloud-character-portrait-${image.id}' ==
+                              key.value,
+                        );
+                        return index < 0 ? null : index;
+                      },
                       onPageChanged: (index) =>
                           setState(() => _imageId = images[index].id),
                       itemBuilder: (_, index) => Semantics(
+                        key: ValueKey(
+                          'read-aloud-character-portrait-${images[index].id}',
+                        ),
                         label: '${widget.name}立绘 ${index + 1}/${images.length}',
                         image: true,
                         button: true,
@@ -298,6 +360,24 @@ class _ReadAloudCharacterDetailPageState
                       child: Container(
                         height: MediaQuery.paddingOf(context).top,
                         color: Colors.black.withValues(alpha: .30),
+                      ),
+                    ),
+                  if (active != null)
+                    Positioned(
+                      top: MediaQuery.paddingOf(context).top + 62,
+                      right: 12,
+                      child: IconButton(
+                        key: const ValueKey(
+                          'read-aloud-character-detail-preview',
+                        ),
+                        tooltip: '查看立绘大图',
+                        onPressed: () => _preview(active, style),
+                        style: IconButton.styleFrom(
+                          backgroundColor: overlay,
+                          foregroundColor: ink,
+                          minimumSize: const Size(48, 48),
+                        ),
+                        icon: const Icon(Icons.zoom_in),
                       ),
                     ),
                   Align(

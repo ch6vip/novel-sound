@@ -55,8 +55,19 @@ dependency for playback of system voices and static sources. Only an approved
 session with deferred chapters retains the existing `PlaybackRuntimeHost`
 for access to the book's AI permissions, credentials, cache and budget. The
 activity may leave the foreground. The service releases this lease when the
-work completes or the session ends. A cold start cannot restore that approval.
-The original playback path remains available for ordinary listening.
+work completes or the session ends. The original playback path remains
+available for ordinary listening.
+
+A separate, default-off choice allows deferred boards to resume after process
+loss. Android stores one device-local grant for at most 24 hours. It contains
+opaque book, chapter, route and provider fingerprints, the plan owner, window
+counts and reserved requests. The playback manifest carries only a lookup hint.
+A cold start restores the paused cursor. Only an explicit play command can
+reacquire the AI lease. Each attempt reserves its allowance before sending,
+so an interrupted request still counts. Revocation, expired or unreadable
+state, a changed chapter or a provider mismatch leaves the prepared audio
+recipe available. A recovered plan never restores the casting grant.
+Closing the session or disabling the book's AI invalidates recovery.
 
 Sleep timers travel with the start request: the remaining duration becomes an
 elapsed-realtime deadline before service readiness, and chapter timers use an
@@ -116,11 +127,14 @@ and a recreated UI reads the active service timer without resetting it.
 
 * The service can play PCM16 during synthesis from Android TTS callbacks and
   explicitly configured SSE or WebSocket sources. The growing WAV is temporary.
-  Both Android players also accept MP3, ADTS AAC, Ogg Opus and bounded
+  Both Android players also accept MP3, ADTS AAC, Ogg Opus, native FLAC and bounded
   RIFF/WAVE (8/16/24/32-bit PCM or 32-bit float) from incremental
   HTTP, SSE and WebSocket responses. The encoded probe checks actual frames
   before exposing a growing input to Media3. A MIME type alone cannot start
-  playback. Unsupported framing falls back to the complete synthesis.
+  playback. For FLAC the extractor may drain an already buffered frame
+  before blocking on network input. A complete sample permits one deferred
+  refill. Without a new sample the next read blocks normally. Unsupported
+  framing falls back to the complete synthesis.
   The Android service resets an unpublished probe on a transport retry.
   The foreground player discards a partial probe and uses the complete retried
   response. Neither path appends a new response to an already playing stream.
@@ -139,8 +153,11 @@ and a recreated UI reads the active service timer without resetting it.
   The persisted budget is read again after restart.
 
 * Android system synthesis can supply frame positions via onRangeStart.
-  Valid anchors refine page boundaries. In gaps without timestamps the
-  player estimates speech progress using spoken characters and pauses.
+  Valid anchors refine page boundaries. Inside multi-character ranges,
+  interpolation excludes detected pauses while retaining callback start
+  frames. The meter uses cumulative sample boundaries for fractional frame
+  rates such as 11025 Hz. In gaps without timestamps the player estimates
+  speech progress using spoken characters and pauses.
   Alignment depends on the engine and the recording.
 
 * Current and next audio are retained; synthesis is on demand. A matching current
@@ -196,10 +213,10 @@ separate checks, including separate tests of synthesis and decoding.
 | Resolve approved JavaScript on demand | Verified | A two-chapter Flutter export kept the voice choice. The service executor produced PCM from a scripted HTTP SSE response before the final event and published a 64,044-byte WAV on completion. |
 | Play and reopen a growing stream | Verified | Media3 advanced beyond 250 ms before EOF. The foreground bridge and service decoder reopened at 600 ms. Bridge teardown removed its own temporary files. |
 | Recover after a missing stream or decoder failure | Verified | Controlled Flutter players reused the original synthesis, kept the paused position and released the cache lease after cancellation. |
-| Stream system voices, HTTP, SSE and WebSocket audio | Partial | Android supports PCM16 callbacks and framed MP3, ADTS AAC and Ogg Opus. Other codecs and whole-clip gain measurement use complete files. Vendor voices need device testing. |
+| Stream system voices, HTTP, SSE and WebSocket audio | Partial | Android supports PCM16 callbacks and framed MP3, ADTS AAC, Ogg Opus, FLAC and WAV. Other codecs and whole-clip gain measurement use complete files. Vendor voices need device testing. |
 | Pause at real page boundaries | Partial | Queue tests cover waiting for timing, layout changes and cancellation. Without speech marks the cue time is estimated. |
 | Eviction across books and engines | Partial | JVM and Flutter tests exercise late publication, deferred eviction, lease protection and orphan cleanup. Concurrent writes can temporarily exceed the shared snapshot budget. |
-| Background ownership and interruption | Implemented | The device CI service test exercises screen-off playback, focus, chapter changes and release. OEM battery management, calls and physical Bluetooth remain device checks. |
+| Background ownership and interruption | Implemented | The device instrumentation suite includes screen-off playback, focus, chapter changes and release. OEM battery management, calls and physical Bluetooth remain device checks. |
 | Select voices across chapters | Verified | Local TLS fixtures and storage tests cover scoped opt-in, withdrawal, budget reservation, saved choices and hidden future roles. Manual changes take priority. |
 | Allocate AI context and recognize scenes | Partial | Compatible model catalogues, bounded prompts and approved multi-window requests were tested locally. Token estimates and model quality require provider validation. |
 | Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. |
@@ -207,21 +224,24 @@ separate checks, including separate tests of synthesis and decoding.
 | Generate missing boards during playback | Verified | A MuMu three-chapter fixture made no AI or audio requests while paused. After returning to the launcher, all three HTTPS requests occurred with the activity paused. The third request started after the second chapter began. The fixture verified three cached chapters. The display stayed awake. |
 | Resume an interrupted board with a new JS voice | Verified | On MuMu Android 12 the first loopback HTTPS request was interrupted. A new token completed that chapter. Four requests including the interruption produced three cached boards. Both audio requests used the newly registered JS source and the third chapter was requested only after promotion. All four requests ran with the activity paused and display awake. |
 | Confirm deferred long chapters | Verified | Flutter, simulated native channel and local HTTPS. Rejection prevented transmission. Approved windows used the confirmed request count. Interruptions counted towards the limit. Invalid replies on MuMu exercised the capped fallback. |
-| Import NG JavaScript sources | Partial | Seven pinned scripts cover metadata and opt-in. Local servers exercised Mossland, MiMo and MultiTTS. Fish, StepAudio and Next Edge checks cover request construction. Translator supports catalogue lookup only. The transport keeps its timeout cap and does not implicitly enable cookies. |
+| Import NG JavaScript sources | Partial | Seven pinned scripts cover metadata and opt-in. Local servers exercised Mossland, MiMo and MultiTTS. Fish, StepAudio and Next Edge checks cover request construction. Translator catalogue lookup and its SSML / Jsoup helpers are tested with synthetic authentication. Direct vendor authentication has not been verified. The transport keeps its timeout cap and does not implicitly enable cookies. |
 | Play progressive WAV | Verified | The MuMu Media3 bridge played a synthetic PCM16 WAV while the final bytes were withheld. Other supported sample formats have parser coverage only. |
-| Refine page timing | Partial | JVM tests cover range callbacks and estimation. The MuMu pagination fixture exercised playback and pause after Flutter engine destruction. Provider-specific range accuracy still needs measurement. |
-| Coordinate audio storage | Verified | JVM fixtures exercise both directories, simultaneous writes, retained clips, a persisted limit and deferred eviction. Flutter exercises clear during publication. Real low-storage and process-kill tests remain open. |
-| Recover the AI session after process death | Not implemented | The opt-in is session-only. A restart reads committed chapters and uses the fallback for missing boards. A new preparation can request fresh consent. |
+| Refine page timing | Partial | JVM tests cover range anchors, interpolation across pauses and non-integral samples per 10 ms frame. The MuMu pagination fixture exercised playback and pause after Flutter engine destruction. Provider-specific range accuracy still needs measurement. |
+| Coordinate audio storage | Verified | JVM fixtures exercise both directories, simultaneous writes, retained clips, a persisted limit and deferred eviction. Flutter exercises clear during publication and checks that cross-instance usage waits for cleanup after the last lease is released. Real low-storage and process-kill tests remain open. |
+| Recover approved boards after process death | Verified | On MuMu Android 12 an isolated debug app prepared a two-chapter plan, saved an encrypted grant and exited by force-stop. A new process restored the paused cursor, sent no requests for five seconds, then issued a loopback HTTPS request after play. A new cached chapter and native board revision 1 were observed. Flutter fixtures separately cover default-off, exhausted limits, repeated play, stale callbacks and revocation. |
+| Revoke while no player exists | Verified | Flutter tests change and restore cloud consent, device settings, book AI, provider address, credential reference, same-reference key rotation and the character route. Unrelated providers, books and scene models retain the grant. |
+| Apply NG Jsoup helpers | Partial | The Translator SSML builder and HTTP helper ran with local authentication and synthetic audio. The bounded bridge accepts same-origin requests and per-invocation source values. Vendor authentication and arbitrary Java APIs are outside this test. |
 | Run NG MultiTTS on a local provider | Verified | The upstream script read a dynamic catalogue from a loopback server and sent the selected voice to the synthesis endpoint in Flutter tests. The responses were synthetic. |
 | Resolve a dynamic voice in the independent service | Verified | On a freshly started MuMu instance, a new installation fetched the catalogue from a local server through the approved JS bridge. The server checked the selected voice and withheld the last SSE event until the first PCM was readable. Both the dynamic and static cases produced 64,044-byte WAV files. |
-| Run arbitrary NG scripts | Partial | Approved same-origin text helpers, encoding utilities and request descriptors are supported. Scripts depending on unrelated origins, arbitrary Java objects or local files are outside this sandbox. |
+| Run arbitrary NG scripts | Partial | Approved same-origin text helpers, a bounded Jsoup connection, encoding utilities and request descriptors are supported. Scripts depending on unrelated origins, arbitrary Java objects or local files are outside this sandbox. |
 | Prioritize speakers and split long paragraphs | Verified | Targeted tests check alias priority, stage history, complete candidate turns and source offsets. A single turn exceeding the configured context still requires a larger window. |
+| Play progressive FLAC | Verified | On MuMu Android 12 the original six-second FLAC fixture initially stalled before EOF. With the FLAC-only refill adapter, the unchanged fixture advanced past 250 ms with the final fifth withheld. Completing the stream published the expected 6.0–6.1 s duration and releasing it removed its file. |
 | Play compressed audio before EOF | Verified | On MuMu Android 12 the foreground bridge advanced past 250 ms on each of MP3, ADTS AAC and Ogg Opus with the last fifth withheld. The service HTTP producer played a partial MP3 and the complete cache matched the server bytes. |
 | Group voice metadata and preserve casting across chapters | Verified | Tests exercise byte and token budgets, private metadata filtering, the 12-chapter pending window and isolation of a same-name guest from future or expired voices. Older saved roles remain stable. |
 | Change pagination after engine destruction | Verified | The running service persisted a two-page layout, paused midway through a twelve-second WAV, kept play intent and resumed within the same chapter on MuMu Android 12. This checks the estimated midpoint, not word alignment. |
 | Service music and ambience | Verified | On MuMu Android 12 the built-in music and rain decoders survived Flutter teardown, paused and resumed with speech and at the page boundary, and released on stop. The check reads actual player state. |
 | Local music and online queue handoff | Partial | JVM and Flutter tests cover queue policy, cold cursor validation and switching back to ordinary playback. A real external SAF provider and online account playback still need device checks. |
-| Player, roles and storyboards | Partial | Flutter rendering covers the two playback tabs, mode changes, gestures, light and dark themes, narrow layouts and e-ink mode. Flutter refraction and device refresh still need hardware comparison. |
+| Player, roles and storyboards | Partial | Flutter rendering covers both tabs, separate control transitions, scene folding, paragraph details, portrait zoom controls, light and dark themes, narrow layouts and e-ink mode. Flutter refraction and device refresh still need hardware comparison. |
 
 ## Verification
 

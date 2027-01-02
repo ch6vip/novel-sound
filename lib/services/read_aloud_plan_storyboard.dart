@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'ai_reading/ai_client.dart' show AiNetworkException;
 import 'ai_reading/ai_settings.dart';
+import 'ai_reading/ai_credentials.dart';
 import 'narration_roles.dart';
+import 'read_aloud_board_recovery.dart';
+import 'app_log.dart';
 import 'read_aloud_storyboard.dart';
 import 'reader_ai_features.dart';
 
@@ -16,8 +20,16 @@ typedef ConfirmStoryboardWindows =
 /// Holds only the current export's approval. Neither this object nor its
 /// provider configuration is serialized into the Android playback plan.
 class ReadAloudPlanStoryboard {
-  ReadAloudPlanStoryboard(this.bookId, this.destination, this.confirmWindows) {
+  ReadAloudPlanStoryboard(
+    this.bookId,
+    this.destination,
+    this.confirmWindows, {
+    this.recoverable = false,
+  }) {
     _route = _routeSnapshot;
+    _credential = _credentialSnapshot;
+    _credentialRevision = _credentials.revision(_credential);
+    _credentials.addListener(_checkConsent);
     _settings.addListener(_checkConsent);
     _service.addListener(_checkConsent);
     _checkConsent();
@@ -26,6 +38,76 @@ class ReadAloudPlanStoryboard {
   final String bookId;
   final PortraitDestination destination;
   final ConfirmStoryboardWindows? confirmWindows;
+  final bool recoverable;
+  final _recovery = ReadAloudBoardRecovery();
+  String? _owner;
+  final _credentials = AiCredentialStore.instance;
+  late final int _credentialRevision;
+  late final String? _credential;
+  String? get _credentialSnapshot =>
+      _settings.provider(destination.providerId)?.credentialRef;
+  late final String _scope = ReadAloudBoardRecovery.fingerprint([
+    bookId,
+    destination.providerId,
+    destination.baseUrl,
+    destination.modelId,
+    _route,
+    _credential,
+  ]);
+  static String _id(String chapter) =>
+      ReadAloudBoardRecovery.fingerprint(chapter);
+
+  Future<void> enableRecovery(String owner) async {
+    if (!recoverable || cancelled || _approved.isEmpty) return;
+    _owner = owner;
+    await _recovery.enable(
+      owner,
+      _scope,
+      {
+        for (final e in _approved.entries)
+          e.key: [e.value.signature, e.value.count],
+      },
+      bookId: bookId,
+      providerId: destination.providerId,
+      credentialRef: _credential,
+    );
+    if (cancelled) await _recovery.forget(owner);
+  }
+
+  static Future<ReadAloudPlanStoryboard?> recover(
+    String bookId,
+    String owner,
+  ) async {
+    final destination = await available(bookId);
+    if (destination == null) {
+      await ReadAloudBoardRecovery().forget(owner);
+      return null;
+    }
+    final approval = ReadAloudPlanStoryboard(
+      bookId,
+      destination,
+      null,
+      recoverable: true,
+    );
+    try {
+      final record = await approval._recovery.read(owner, approval._scope);
+      if (record == null || approval.cancelled) return null;
+      final chapters = record['chapters'] as Map;
+      for (final e in chapters.entries) {
+        final row = e.value as List;
+        approval._approved[e.key as String] = (
+          signature: row[0] as String,
+          count: row[1] as int,
+        );
+      }
+      if (approval._approved.isEmpty) return null;
+      approval._owner = owner;
+      return approval;
+    } finally {
+      if (approval._owner == null) approval.dispose();
+    }
+  }
+
   final _settings = AiSettingsStore.instance;
   final _service = ReaderAiFeaturesStore.instance;
   var _token = ReaderAiRequestCancellation();
@@ -43,7 +125,7 @@ class ReadAloudPlanStoryboard {
     required ConfirmStoryboardWindows? confirm,
     required bool Function() current,
   }) async {
-    if (confirm == null) return;
+    if (confirm == null && !recoverable) return;
     void verify() {
       _checkConsent();
       if (cancelled || !current() || roles.bookId != bookId) {
@@ -63,7 +145,16 @@ class ReadAloudPlanStoryboard {
       // An indivisible turn cannot fit. Keep this chapter's playable fallback.
       return;
     }
-    if (count <= 1) return;
+    if (count <= 1) {
+      if (recoverable) {
+        _approved[_id(roles.chapterId)] = (
+          signature: source.signature,
+          count: 1,
+        );
+      }
+      return;
+    }
+    if (confirm == null) return;
     final accepted = await confirm(title, count, 2 * count);
     verify();
     if (!accepted) {
@@ -72,7 +163,10 @@ class ReadAloudPlanStoryboard {
         '未确认长章节分段请求，已中止准备',
       );
     }
-    _approved[roles.chapterId] = (signature: source.signature, count: count);
+    _approved[_id(roles.chapterId)] = (
+      signature: source.signature,
+      count: count,
+    );
   }
 
   static PortraitDestination? _allowed(String bookId) {
@@ -96,10 +190,26 @@ class ReadAloudPlanStoryboard {
       jsonEncode(_service.route(ReaderAiFeature.characters).toJson());
 
   void _checkConsent() {
-    if (_allowed(bookId) != destination || _routeSnapshot != _route) cancel();
+    if (_allowed(bookId) != destination ||
+        _routeSnapshot != _route ||
+        _credentialSnapshot != _credential ||
+        _credentials.revision(_credential) != _credentialRevision) {
+      cancel();
+    }
   }
 
-  void cancel() => _token.cancel();
+  void cancel() {
+    _token.cancel();
+    final owner = _owner;
+    _owner = null;
+    if (owner != null) {
+      unawaited(
+        _recovery.forget(owner).catchError((Object e) {
+          AppLog.w('read-aloud', '清除分镜恢复授权失败（${e.runtimeType}）');
+        }),
+      );
+    }
+  }
 
   bool get cancelled => _token.isCancelled;
 
@@ -112,6 +222,7 @@ class ReadAloudPlanStoryboard {
   }
 
   void dispose() {
+    _credentials.removeListener(_checkConsent);
     _settings.removeListener(_checkConsent);
     _service.removeListener(_checkConsent);
     cancel();
@@ -138,6 +249,7 @@ class ReadAloudPlanStoryboard {
         current() &&
         roles.bookId == bookId &&
         _allowed(bookId) == destination &&
+        _credentialSnapshot == _credential &&
         _routeSnapshot == _route;
     void verify() {
       if (!valid()) {
@@ -150,6 +262,12 @@ class ReadAloudPlanStoryboard {
     verify();
     final source = roles.generationSource;
     if (source.units.isEmpty) return false;
+    final id = _id(roles.chapterId);
+    if (deferred &&
+        recoverable &&
+        (_owner == null || _approved[id]?.signature != source.signature)) {
+      throw const AiNetworkException('STALE_POSITION', '章节已变化，请重新确认分镜');
+    }
     onRequest();
     final confirm = confirmWindows;
     var limit = 2;
@@ -167,15 +285,18 @@ class ReadAloudPlanStoryboard {
       canSend: valid,
       cancellation: token,
       beforeStoryboardRequest: deferred
-          ? () {
+          ? () async {
               verify();
               final sent = _spent[roles.chapterId] ?? 0;
-              if (sent >= limit) {
+              if (sent >= limit ||
+                  (_owner != null &&
+                      !await _recovery.reserve(_owner!, _scope, id, limit))) {
                 throw const AiNetworkException(
                   'STORYBOARD_REQUEST_LIMIT',
                   '本章已达到确认的分镜请求上限',
                 );
               }
+              verify();
               _spent[roles.chapterId] = sent + 1;
               onSend?.call();
             }
@@ -183,7 +304,7 @@ class ReadAloudPlanStoryboard {
       confirmWindowedRequests: (requests, maximum) async {
         verify();
         if (deferred) {
-          final grant = _approved[roles.chapterId];
+          final grant = _approved[id];
           if (grant == null ||
               grant.signature != source.signature ||
               grant.count != requests ||

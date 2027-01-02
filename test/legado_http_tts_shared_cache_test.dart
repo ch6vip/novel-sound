@@ -95,6 +95,58 @@ void main() {
   );
 
   test(
+    'release queues retired audio cleanup before another instance queries usage',
+    () async {
+      final resolveDirectory = Completer<Directory>();
+      var holdDirectory = false;
+      var directoryCalls = 0;
+      cache = LegadoHttpTtsCache(
+        directory: () {
+          directoryCalls++;
+          return holdDirectory
+              ? resolveDirectory.future
+              : Future.value(directory);
+        },
+        maxBytes: 100,
+        sharedCache: coordinator,
+      );
+      final observer = LegadoHttpTtsCache(
+        directory: () async => directory,
+        maxBytes: 100,
+        sharedCache: coordinator,
+      );
+      final clip = await cache.obtain(
+        bookId: 'retired-release',
+        key: 'clip',
+        cancellation: BackendRequest(),
+        synthesize: () async => audio(),
+      );
+      final paused = clip.retain();
+      try {
+        expect((await cache.clearBook('retired-release')).deferredFiles, 1);
+        holdDirectory = true;
+        final callsBeforeRelease = directoryCalls;
+        clip.release();
+        expect((await observer.usage()).pinnedBytes, 30);
+        expect(await paused.file.exists(), isTrue);
+        paused.release();
+        final settled = await observer.usage();
+        expect(settled.totalBytes, 0);
+        expect(settled.pinnedBytes, 0);
+        expect(await paused.file.exists(), isFalse);
+        expect(directoryCalls, callsBeforeRelease);
+        expect(coordinator.pins, isEmpty);
+        expect(coordinator.operations, isEmpty);
+      } finally {
+        holdDirectory = false;
+        resolveDirectory.complete(directory);
+        clip.release();
+        paused.release();
+      }
+    },
+  );
+
+  test(
     'failed end releases a new lease and retries with corrected pins',
     () async {
       _CacheSnapshot? failed;
