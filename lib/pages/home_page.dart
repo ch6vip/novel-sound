@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../widgets/home/personalized_recommend_strip.dart';
 import '../widgets/app_refresh_indicator.dart';
 import '../widgets/eink_scroll_area.dart';
+import '../widgets/volume_paging_region.dart';
 import '../services/shell_layout.dart';
 import '../widgets/home/home_discovery.dart';
 import '../models/home_cell.dart';
@@ -691,10 +692,17 @@ class _HomePageState extends ConsumerState<HomePage> {
                         if (activeLegado != null) {
                           return EinkScrollArea(
                             bottomInset: homeBottomClearance(context),
-                            child: LegadoSourceHomeBody(
-                              source: activeLegado,
-                              hasHomeToolbar: true,
-                              exploreLoader: widget.legadoExploreLoader,
+                            child: VolumePagingRegion(
+                              controller: _scrollFor(-1),
+                              obscuredExtent: MediaQuery.paddingOf(
+                                context,
+                              ).bottom,
+                              child: LegadoSourceHomeBody(
+                                source: activeLegado,
+                                scrollController: _scrollFor(-1),
+                                hasHomeToolbar: true,
+                                exploreLoader: widget.legadoExploreLoader,
+                              ),
                             ),
                           );
                         }
@@ -708,6 +716,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                             bottomInset: homeBottomClearance(context),
                             child: PluginSourceHomeBody(
                               plugin: effectivePlugin,
+                              scrollController: _scrollFor(-2),
                               hasHomeToolbar: hasToolbar,
                             ),
                           );
@@ -847,11 +856,16 @@ class _HomePageState extends ConsumerState<HomePage> {
         valueListenable: shellVisibleTab,
         builder: (context, shellTab, _) => EinkScrollArea(
           bottomInset: homeBottomClearance(context),
-          child: UgcStoryFeed(
-            scrollController: _scrollFor(target),
-            active:
-                (shellTab == null || shellTab == widget.shellIndex) &&
-                ref.read(homeProvider).tabIndex == target,
+          child: VolumePagingRegion(
+            controller: _scrollFor(target),
+            obscuredExtent: MediaQuery.paddingOf(context).bottom,
+            enabled: ref.read(homeProvider).tabIndex == target,
+            child: UgcStoryFeed(
+              scrollController: _scrollFor(target),
+              active:
+                  (shellTab == null || shellTab == widget.shellIndex) &&
+                  ref.read(homeProvider).tabIndex == target,
+            ),
           ),
         ),
       );
@@ -879,36 +893,41 @@ class _HomePageState extends ConsumerState<HomePage> {
         onRefresh: () => _refresh(target: target),
         child: EinkScrollArea(
           bottomInset: homeBottomClearance(context),
-          child: CustomScrollView(
-            key: const Key('home_feed'),
+          child: VolumePagingRegion(
             controller: _scrollFor(target),
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              if (target == 0 && kind == 'book' && saved != null)
-                SliverToBoxAdapter(
-                  child: ValueListenableBuilder(
-                    valueListenable: ShellLayoutStore.instance,
-                    builder: (context, layout, _) => layout.personalized
-                        ? ValueListenableBuilder<int?>(
-                            valueListenable: shellVisibleTab,
-                            child: PersonalizedRecommendStrip(
-                              key: ValueKey(layout.legadoRecommendations),
-                              allowLegado: layout.legadoRecommendations,
-                            ),
-                            builder: (context, tab, strip) => TickerMode(
-                              enabled:
-                                  (tab == null || tab == widget.shellIndex) &&
-                                  ref.read(homeProvider).tabIndex == target,
-                              child: strip!,
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+            obscuredExtent: MediaQuery.paddingOf(context).bottom,
+            enabled: ref.read(homeProvider).tabIndex == target,
+            child: CustomScrollView(
+              key: const Key('home_feed'),
+              controller: _scrollFor(target),
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: [
+                if (target == 0 && kind == 'book' && saved != null)
+                  SliverToBoxAdapter(
+                    child: ValueListenableBuilder(
+                      valueListenable: ShellLayoutStore.instance,
+                      builder: (context, layout, _) => layout.personalized
+                          ? ValueListenableBuilder<int?>(
+                              valueListenable: shellVisibleTab,
+                              child: PersonalizedRecommendStrip(
+                                key: ValueKey(layout.legadoRecommendations),
+                                allowLegado: layout.legadoRecommendations,
+                              ),
+                              builder: (context, tab, strip) => TickerMode(
+                                enabled:
+                                    (tab == null || tab == widget.shellIndex) &&
+                                    ref.read(homeProvider).tabIndex == target,
+                                child: strip!,
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   ),
-                ),
-              ...body,
-            ],
+                ...body,
+              ],
+            ),
           ),
         ),
       ),

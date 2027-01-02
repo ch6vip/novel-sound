@@ -26,7 +26,14 @@ class LegadoOfflineDetailPage extends StatefulWidget {
 }
 
 class _LegadoOfflineDetailPageState extends State<LegadoOfflineDetailPage> {
+  final _introScroll = ScrollController();
   bool _expanded = true;
+
+  @override
+  void dispose() {
+    _introScroll.dispose();
+    super.dispose();
+  }
 
   Widget _intro(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -42,104 +49,109 @@ class _LegadoOfflineDetailPageState extends State<LegadoOfflineDetailPage> {
     final intro = item.intro.trim().isNotEmpty
         ? item.intro.trim()
         : book?.intro.trim() ?? '';
-    return ListView(
-      key: PageStorageKey('legado-offline-${item.id}'),
-      padding: const EdgeInsets.only(top: 8, bottom: 32),
-      children: [
-        _LegadoDetailHeader(
-          item: display,
-          book: book,
-          sourceName: book?.sourceName ?? item.badge,
-          cover: ShelfCoverImage(
+    return VolumePagingRegion(
+      controller: _introScroll,
+      enabled: DefaultTabController.of(context).index == 0,
+      child: ListView(
+        key: PageStorageKey('legado-offline-${item.id}'),
+        controller: _introScroll,
+        padding: const EdgeInsets.only(top: 8, bottom: 32),
+        children: [
+          _LegadoDetailHeader(
             item: display,
-            cacheOnly: true,
-            width: 92,
-            height: 128,
-            radius: 10,
-          ),
-          extra: [
-            if (chapters.isNotEmpty)
-              Text(
-                cached == null
-                    ? '缓存状态暂不可用'
-                    : '已缓存 ${cached.length} / ${chapters.length} 章',
-                style: TextStyle(
-                  color: palette.accentText,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: homeGutter,
-            vertical: 16,
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.cloud_off_outlined, color: palette.muted, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${widget.reason}。仅显示本机保存的信息，暂时无法查看书评。',
+            book: book,
+            sourceName: book?.sourceName ?? item.badge,
+            cover: ShelfCoverImage(
+              item: display,
+              cacheOnly: true,
+              width: 92,
+              height: 128,
+              radius: 10,
+            ),
+            extra: [
+              if (chapters.isNotEmpty)
+                Text(
+                  cached == null
+                      ? '缓存状态暂不可用'
+                      : '已缓存 ${cached.length} / ${chapters.length} 章',
                   style: TextStyle(
-                    color: palette.muted,
+                    color: palette.accentText,
                     fontSize: 13,
-                    height: 1.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
             ],
           ),
-        ),
-        if (chapters.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 16),
-            child: _LegadoDirectoryCard(
-              title: '目录 · 共 ${chapters.length} 章',
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(current == null ? '首章 · ' : '读到 · '),
-                      Expanded(
-                        child: Text(
-                          chapters[current ?? 0].title,
-                          style: current == null
-                              ? null
-                              : TextStyle(color: palette.accentText),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if ((current ?? 0) < chapters.length - 1)
-                    Text(
-                      '末章 · ${chapters.last.title}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                ],
-              ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: homeGutter,
+              vertical: 16,
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 16),
-            child: Text('暂无离线目录', style: TextStyle(color: palette.muted)),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.cloud_off_outlined, color: palette.muted, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${widget.reason}。仅显示本机保存的信息，暂时无法查看书评。',
+                    style: TextStyle(
+                      color: palette.muted,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        DetailDescription(
-          text: intro,
-          showHeader: false,
-          expanded: _expanded,
-          onExpandedChanged: (value) => setState(() => _expanded = value),
-        ),
-      ],
+          if (chapters.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 16),
+              child: _LegadoDirectoryCard(
+                title: '目录 · 共 ${chapters.length} 章',
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(current == null ? '首章 · ' : '读到 · '),
+                        Expanded(
+                          child: Text(
+                            chapters[current ?? 0].title,
+                            style: current == null
+                                ? null
+                                : TextStyle(color: palette.accentText),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if ((current ?? 0) < chapters.length - 1)
+                      Text(
+                        '末章 · ${chapters.last.title}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 16),
+              child: Text('暂无离线目录', style: TextStyle(color: palette.muted)),
+            ),
+          DetailDescription(
+            text: intro,
+            showHeader: false,
+            expanded: _expanded,
+            onExpandedChanged: (value) => setState(() => _expanded = value),
+          ),
+        ],
+      ),
     );
   }
 
@@ -174,16 +186,24 @@ class _LegadoOfflineDetailPageState extends State<LegadoOfflineDetailPage> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 840),
                   child: hasDirectory
-                      ? TabBarView(
-                          children: [
-                            Builder(builder: _intro),
-                            LegadoBookDirectory.offline(
-                              bookId: widget.item.id,
-                              chapters: widget.chapters,
-                              currentIndex: widget.currentIndex,
-                              cachedIds: widget.cached,
+                      ? Builder(
+                          builder: (context) => AnimatedBuilder(
+                            animation: DefaultTabController.of(context),
+                            builder: (context, _) => TabBarView(
+                              children: [
+                                Builder(builder: _intro),
+                                LegadoBookDirectory.offline(
+                                  bookId: widget.item.id,
+                                  chapters: widget.chapters,
+                                  currentIndex: widget.currentIndex,
+                                  cachedIds: widget.cached,
+                                  volumePagingEnabled:
+                                      DefaultTabController.of(context).index ==
+                                      1,
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         )
                       : Builder(builder: _intro),
                 ),

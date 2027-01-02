@@ -11,6 +11,7 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/wenku/archive_shelf.dart';
+import 'package:fqapp/widgets/volume_paging_region.dart';
 
 import 'support/fakes.dart';
 
@@ -65,6 +66,12 @@ void main() {
         findsOneWidget,
         reason: '$mode 容器',
       );
+      final paging = tester.widget<VolumePagingRegion>(
+        find.byType(VolumePagingRegion),
+      );
+      expect(paging.enabled, isTrue);
+      expect(paging.controller.hasClients, isTrue);
+      expect(paging.controller.positions, hasLength(1));
       final hasShelf = mode == 'shelf' || mode == 'shelfGrid';
       expect(
         find.byKey(const ValueKey('archive-shelf-carousel')),

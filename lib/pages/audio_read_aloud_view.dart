@@ -343,12 +343,7 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
     if (_volumeKeys == enabled) return;
     _volumeKeys = enabled;
     final service = VolumeKeyService.instance;
-    if (enabled) {
-      service.setOnVolumeKey(_volume);
-      unawaited(service.setEnabled(true));
-    } else if (service.releaseHandler(_volume)) {
-      unawaited(service.setEnabled(false));
-    }
+    unawaited(service.setEnabled(enabled, owner: this, onPage: _volume));
   }
 
   void _volume(int direction) {

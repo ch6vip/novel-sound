@@ -37,6 +37,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../widgets/app_refresh_indicator.dart';
 import '../widgets/eink_scroll_area.dart';
+import '../widgets/volume_paging_region.dart';
 import '../models/media_item.dart';
 import '../models/shelf_categories.dart';
 import '../models/shelf_identity.dart';
@@ -448,6 +449,11 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// video 短剧 / manju 漫剧 / audio 听书。书架 tab 收全部条目,
   /// 「收藏」tab 仍是视频源的独立视图。
   String? _shelfKindFilter;
+  final _contentScrolls = <String, ScrollController>{};
+
+  ScrollController _contentScrollFor(String key) =>
+      _contentScrolls.putIfAbsent(key, ScrollController.new);
+
   bool _shelfSearchOpen = false;
   bool _classicFilterExpanded = false;
   String _shelfSearchQuery = '';
@@ -1376,6 +1382,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   @override
   void dispose() {
+    for (final controller in _contentScrolls.values) {
+      controller.dispose();
+    }
     _legadoReport.dispose();
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     WidgetsBinding.instance.removeObserver(this);

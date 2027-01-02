@@ -104,6 +104,7 @@ class LegadoSourceHomeBody extends StatefulWidget {
   const LegadoSourceHomeBody({
     super.key,
     required this.source,
+    this.scrollController,
     this.exploreLoader,
     this.exploreService,
     this.detailService,
@@ -114,6 +115,7 @@ class LegadoSourceHomeBody extends StatefulWidget {
   final LegadoExploreLoader? exploreLoader;
 
   final LegadoBookSource source;
+  final ScrollController? scrollController;
   final LegadoBookService? exploreService;
   final LegadoBookService? detailService;
   final LegadoDiscoveryView view;
@@ -431,6 +433,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   Widget build(BuildContext context) {
     final src = widget.source;
     final page = CustomScrollView(
+      controller: widget.scrollController,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverToBoxAdapter(child: _header(context, src)),

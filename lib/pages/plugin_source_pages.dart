@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/app_refresh_indicator.dart';
+import '../widgets/volume_paging_region.dart';
 import '../services/app_style_tokens.dart';
 import '../models/search_scope.dart';
 import '../services/search_scope_store.dart';
@@ -200,6 +201,7 @@ class PluginSourceHomeBody extends StatefulWidget {
   const PluginSourceHomeBody({
     super.key,
     required this.plugin,
+    this.scrollController,
     this.loader,
     this.rankingsLoader,
     this.initialChannelId,
@@ -209,6 +211,7 @@ class PluginSourceHomeBody extends StatefulWidget {
   });
 
   final InstalledPlugin plugin;
+  final ScrollController? scrollController;
 
   /// Optional initial channel (e.g. `'drama'` when hosted in the bottom Drama tab).
   final String? initialChannelId;
@@ -605,6 +608,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       );
     } else if (_loading && _items.isEmpty) {
       content = SingleChildScrollView(
+        controller: widget.scrollController,
         padding: EdgeInsets.only(bottom: homeBottomClearance(context)),
         child: const HomeSkeleton(),
       );
@@ -643,6 +647,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
             key: ValueKey(_cacheKey(widget.plugin, _channel.id)),
             onRefresh: _refresh,
             child: CustomScrollView(
+              controller: widget.scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 if (rankRail != null)
@@ -720,6 +725,16 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
           );
         },
       );
+      // The channel can replace the list without rebuilding HomePage.
+      // Dispose the key binding together with the results.
+      final controller = widget.scrollController;
+      if (controller != null) {
+        content = VolumePagingRegion(
+          controller: controller,
+          obscuredExtent: MediaQuery.paddingOf(context).bottom,
+          child: content,
+        );
+      }
     }
 
     return Column(

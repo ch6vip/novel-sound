@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/app_refresh_indicator.dart';
+import '../widgets/volume_paging_region.dart';
 import '../models/media_item.dart';
 import '../services/audio_history.dart';
 import '../services/book_export_service.dart';
@@ -57,6 +58,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     with WidgetsBindingObserver {
   late DownloadManager _downloads =
       widget.downloadManager ?? DownloadManager.fromLibrary(widget.library);
+  final _scroll = ScrollController();
   CachedLibrarySnapshot? _snapshot;
   String? _kind;
   bool _failed = false;
@@ -150,6 +152,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
 
   @override
   void dispose() {
+    _scroll.dispose();
     _backCoordinator?.removeBlocker(_selectionHandlesBack);
     widget.library.changes.removeListener(_changed);
     _downloads.changes.removeListener(_downloadsChanged);
@@ -622,6 +625,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       loading: _refreshing,
       onRefresh: _reload,
       child: CustomScrollView(
+        controller: _scroll,
         key: const PageStorageKey('library-cached-scroll'),
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
@@ -860,7 +864,14 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         children: [
           if (_selecting)
             _selectionBar(entries.where(_exportable).toList(), palette),
-          Expanded(child: content),
+          Expanded(
+            child: VolumePagingRegion(
+              controller: _scroll,
+              obscuredExtent: MediaQuery.paddingOf(context).bottom,
+              enabled: widget.active && !_selecting,
+              child: content,
+            ),
+          ),
         ],
       ),
     );

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,10 +9,12 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/volume_paging_preferences.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 import 'package:fqapp/widgets/tab_swipe_area.dart';
+import 'package:fqapp/widgets/volume_paging_region.dart';
 
 /// Headers stay outside the feed viewport and horizontal transform (#261).
 /// Switching categories resets only the feed, without a full-page skeleton.
@@ -114,6 +117,49 @@ void main() {
     await gesture.up();
     await tester.pump(const Duration(milliseconds: 300));
   }
+
+  testWidgets('音量翻屏只绑定当前分类的真实滚动控制器', (tester) async {
+    final preferences = VolumePagingPreferences.current;
+    final initial = preferences.value;
+    addTearDown(() => preferences.value = initial);
+    preferences.value = const VolumePagingPreferences(enabled: true);
+    final external = await pumpHome(tester);
+    VolumePagingRegion activeRegion() {
+      final regions = tester.widgetList<VolumePagingRegion>(
+        find.byType(VolumePagingRegion, skipOffstage: false),
+      );
+      final active = regions.where((region) => region.enabled).toList();
+      expect(active, hasLength(1));
+      expect(active.single.controller.hasClients, isTrue);
+      expect(active.single.controller.position, same(positionOf(external)));
+      return active.single;
+    }
+
+    final region = activeRegion();
+    final first = region.controller;
+    final distance =
+        (first.position.viewportDimension - region.obscuredExtent) * .85;
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'fqapp/volume-key',
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('volumeKey', 1),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(positionOf(external).pixels, closeTo(distance, .01));
+    await swipeTab(tester, -260);
+    expect(activeRegion().controller, isNot(same(first)));
+    expect(first.offset, closeTo(distance, .01));
+    final firstRegions = tester
+        .widgetList<VolumePagingRegion>(
+          find.byType(VolumePagingRegion, skipOffstage: false),
+        )
+        .where((region) => identical(region.controller, first));
+    expect(firstRegions, hasLength(1));
+    expect(firstRegions.every((region) => !region.enabled), isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('横滑时顶栏和分类条不跟着走，只有内容在滑', (tester) async {
     await pumpHome(tester);

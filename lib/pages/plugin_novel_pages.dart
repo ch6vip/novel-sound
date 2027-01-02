@@ -35,6 +35,7 @@ import '../widgets/search/expressive_search.dart';
 import '../widgets/search/search_result_collection.dart';
 import '../widgets/search/search_result_options.dart';
 import '../widgets/theme_backdrop.dart';
+import '../widgets/volume_paging_region.dart';
 import 'ai_reading/settings/ai_book_settings_page.dart';
 import 'plugin_source_pages.dart';
 import 'reader_page.dart';
@@ -286,6 +287,14 @@ class PluginNovelDetailPage extends StatefulWidget {
 }
 
 class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   static const int _previewChapterCount = 3;
 
   PluginBookDetail? _detail;
@@ -874,149 +883,153 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                       style: const TextStyle(letterSpacing: 0),
                       child: AppRefreshIndicator(
                         onRefresh: () => _load(refresh: true),
-                        child: CustomScrollView(
-                          key: const Key('detail_scroll'),
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          slivers: [
-                            SliverToBoxAdapter(
-                              child: DetailHero(
-                                item: media,
-                                detail: bookDetail,
-                                lastChapterTitle: latestChapter,
-                                tagsBelowCover:
-                                    MediaQuery.sizeOf(context).width < 600,
-                              ),
+                        child: VolumePagingRegion(
+                          controller: _scroll,
+                          child: CustomScrollView(
+                            controller: _scroll,
+                            key: const Key('detail_scroll'),
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
                             ),
-                            if (_error != null)
+                            slivers: [
                               SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    homeGutter,
-                                    12,
-                                    homeGutter,
-                                    0,
-                                  ),
-                                  child: BookSourceError(
-                                    title: '未能加载完整详情和目录',
-                                    error: _error!,
-                                    onRetry: _load,
-                                  ),
+                                child: DetailHero(
+                                  item: media,
+                                  detail: bookDetail,
+                                  lastChapterTitle: latestChapter,
+                                  tagsBelowCover:
+                                      MediaQuery.sizeOf(context).width < 600,
                                 ),
                               ),
-                            SliverToBoxAdapter(
-                              child: DetailDescription(
-                                text: intro,
-                                expanded: _expandIntro,
-                                onExpandedChanged: (v) =>
-                                    setState(() => _expandIntro = v),
-                              ),
-                            ),
-                            if (_error == null)
-                              SliverToBoxAdapter(
-                                child: ClassicDetailDirectorySection(
-                                  statusLabel: directoryStatus,
-                                  catalogueComplete: true,
-                                  preview: preview,
-                                  currentIndex: _previewCurrentIndex(
-                                    preview,
-                                    chapters,
+                              if (_error != null)
+                                SliverToBoxAdapter(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      homeGutter,
+                                      12,
+                                      homeGutter,
+                                      0,
+                                    ),
+                                    child: BookSourceError(
+                                      title: '未能加载完整详情和目录',
+                                      error: _error!,
+                                      onRetry: _load,
+                                    ),
                                   ),
-                                  resumeIndex: _resumeIndex,
-                                  chapterCount: chapters.length,
-                                  kind: _kind,
-                                  progressPercent:
-                                      _resumeIndex != null &&
-                                          chapters.isNotEmpty
-                                      ? computeReadingProgress(
-                                          kind: _kind,
-                                          history: _resumeHistory,
-                                          episodeOverride: _resumeIndex,
-                                          totalUnits: chapters.length,
-                                        ).percent
-                                      : null,
-                                  emptyMessage: widget.plugin.supportsChapters
-                                      ? '暂无章节目录'
-                                      : '当前书源不提供章节目录',
-                                  onOpenAll: () => unawaited(_openDirectory()),
-                                  onRetry: () => unawaited(_load()),
-                                  onOpenChapter: _openSelectedChapter,
+                                ),
+                              SliverToBoxAdapter(
+                                child: DetailDescription(
+                                  text: intro,
+                                  expanded: _expandIntro,
+                                  onExpandedChanged: (v) =>
+                                      setState(() => _expandIntro = v),
                                 ),
                               ),
-                            SliverToBoxAdapter(
-                              child: commentPage.comments.isNotEmpty
-                                  ? DetailReviews(
-                                      page: commentPage,
-                                      detail: bookDetail,
-                                      bookId: widget.bookId,
-                                      onOpenAll: _openCommentsSheet,
-                                    )
-                                  : Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        homeGutter,
-                                        homeSectionGap,
-                                        homeGutter,
-                                        0,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              '书评',
-                                              style: TextStyle(
-                                                fontSize: 15,
-                                                height: 1.5,
-                                                fontWeight: FontWeight.w700,
-                                                color: palette.ink,
-                                              ),
-                                            ),
-                                          ),
-                                          HomePressable(
-                                            key: const Key(
-                                              'detail_reviews_more',
-                                            ),
-                                            semanticLabel: '查看书评',
-                                            onTap: _openCommentsSheet,
-                                            borderRadius: BorderRadius.circular(
-                                              8,
-                                            ),
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 6,
-                                                  ),
+                              if (_error == null)
+                                SliverToBoxAdapter(
+                                  child: ClassicDetailDirectorySection(
+                                    statusLabel: directoryStatus,
+                                    catalogueComplete: true,
+                                    preview: preview,
+                                    currentIndex: _previewCurrentIndex(
+                                      preview,
+                                      chapters,
+                                    ),
+                                    resumeIndex: _resumeIndex,
+                                    chapterCount: chapters.length,
+                                    kind: _kind,
+                                    progressPercent:
+                                        _resumeIndex != null &&
+                                            chapters.isNotEmpty
+                                        ? computeReadingProgress(
+                                            kind: _kind,
+                                            history: _resumeHistory,
+                                            episodeOverride: _resumeIndex,
+                                            totalUnits: chapters.length,
+                                          ).percent
+                                        : null,
+                                    emptyMessage: widget.plugin.supportsChapters
+                                        ? '暂无章节目录'
+                                        : '当前书源不提供章节目录',
+                                    onOpenAll: () =>
+                                        unawaited(_openDirectory()),
+                                    onRetry: () => unawaited(_load()),
+                                    onOpenChapter: _openSelectedChapter,
+                                  ),
+                                ),
+                              SliverToBoxAdapter(
+                                child: commentPage.comments.isNotEmpty
+                                    ? DetailReviews(
+                                        page: commentPage,
+                                        detail: bookDetail,
+                                        bookId: widget.bookId,
+                                        onOpenAll: _openCommentsSheet,
+                                      )
+                                    : Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          homeGutter,
+                                          homeSectionGap,
+                                          homeGutter,
+                                          0,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
                                               child: Text(
-                                                widget
-                                                        .plugin
-                                                        .supportsBookReviews
-                                                    ? '查看评论 ›'
-                                                    : '书源评论说明 ›',
+                                                '书评',
                                                 style: TextStyle(
-                                                  color: palette.muted,
-                                                  fontSize: 12,
+                                                  fontSize: 15,
                                                   height: 1.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: palette.ink,
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                            HomePressable(
+                                              key: const Key(
+                                                'detail_reviews_more',
+                                              ),
+                                              semanticLabel: '查看书评',
+                                              onTap: _openCommentsSheet,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 6,
+                                                    ),
+                                                child: Text(
+                                                  widget
+                                                          .plugin
+                                                          .supportsBookReviews
+                                                      ? '查看评论 ›'
+                                                      : '书源评论说明 ›',
+                                                  style: TextStyle(
+                                                    color: palette.muted,
+                                                    fontSize: 12,
+                                                    height: 1.5,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                            ),
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: homeGutter,
-                                ),
-                                child: DetailIdRow(id: widget.bookId),
                               ),
-                            ),
-                            const SliverToBoxAdapter(
-                              child: SizedBox(height: 24),
-                            ),
-                          ],
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: homeGutter,
+                                  ),
+                                  child: DetailIdRow(id: widget.bookId),
+                                ),
+                              ),
+                              const SliverToBoxAdapter(
+                                child: SizedBox(height: 24),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),

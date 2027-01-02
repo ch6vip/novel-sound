@@ -1,8 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/pages/plugin_source_pages.dart';
 import 'package:fqapp/services/plugin_manager.dart';
+import 'package:fqapp/services/volume_paging_preferences.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test(
@@ -63,12 +66,36 @@ void main() {
         publisher: 'official:org.fqapp',
       );
 
+      SharedPreferences.setMockInitialValues({});
+      final controller = ScrollController();
+      final prefs = VolumePagingPreferences.current;
+      final original = prefs.value;
+      prefs.value = const VolumePagingPreferences(enabled: true);
+      const channel = MethodChannel('fqapp/volume-key');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final enabled = <bool>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        enabled.add(call.arguments['enabled'] as bool);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        prefs.value = original;
+        controller.dispose();
+      });
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: PluginSourceHomeBody(
               plugin: dramaOnly,
-              loader: (_, _) async => const [],
+              scrollController: controller,
+              loader: (_, _) async => List.generate(
+                48,
+                (i) => PluginDiscoverItem.fromJson({
+                  'bookId': 'id$i',
+                  'title': '剧$i',
+                }),
+              ),
             ),
           ),
         ),
@@ -82,14 +109,23 @@ void main() {
         left = position;
       }
 
+      await tester.tap(find.text('短剧'));
+      await tester.pumpAndSettle();
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(enabled.last, isTrue);
       await tester.tap(
         find.byKey(const ValueKey('plugin_media_channel_comic')),
       );
       await tester.pump();
       expect(find.text('当前书源不支持「漫画频道」'), findsOneWidget);
+      expect(controller.hasClients, isFalse);
+      expect(enabled.last, isFalse);
       await tester.tap(find.text('短篇'));
       await tester.pumpAndSettle();
       expect(find.text('当前书源不支持「短篇频道」'), findsOneWidget);
+      await tester.tap(find.text('短剧'));
+      await tester.pumpAndSettle();
+      expect(enabled.last, isTrue);
     },
   );
 }

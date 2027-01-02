@@ -1,65 +1,70 @@
-import 'platform_channel.dart';
 import 'package:flutter/services.dart';
 
-/// 音量键翻页桥。封装原生通道 `fqapp/volume-key`：
-///
-/// - [setEnabled]：阅读页且开启“音量键翻页”时通知原生拦截音量键；
-///   关闭（离开阅读页 / 显示控制栏 / 未开启）时放行系统音量。
-/// - 原生拦截到音量键后，通过 `volumeKey` 回调把方向（+1 下一页 / -1 上一页）
-///   传回 Dart，由阅读页执行翻页。
-///
-/// 与 Flutter 的 [HardwareKeyboard] 不同，拦截发生在原生 `Activity.dispatchKeyEvent`
-/// 层，不受 Flutter 生命周期过渡事件漏发的影响，后台/前台来回切换后依然可靠。
+import 'platform_channel.dart';
+
+/// Only the topmost active reader or list owns Android's key dispatch.
+/// An outgoing route may be disposed after the next one has registered.
 class VolumeKeyService {
-  static final VolumeKeyService instance = VolumeKeyService();
-
+  static final instance = VolumeKeyService._();
   static const _channel = AppMethodChannel('fqapp/volume-key');
+  final _bindings =
+      <Object, ({void Function(int) page, Map<String, Object> config})>{};
 
-  /// 原生拦截到音量键时回调，参数为翻页方向。由阅读页注册。
-  void Function(int direction)? _onVolumeKey;
-
-  VolumeKeyService() {
-    _channel.setMethodCallHandler((call) {
-      if (call.method == 'volumeKey') {
-        final direction = call.arguments as int? ?? 0;
-        if (direction != 0) _onVolumeKey?.call(direction);
+  VolumeKeyService._() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'volumeKey' && _bindings.isNotEmpty) {
+        final direction = call.arguments as int?;
+        if (direction == 1 || direction == -1) {
+          _bindings.values.last.page(direction!);
+        }
       }
-      return Future<void>.value();
     });
   }
 
-  /// 注册/注销音量键回调。传 null 即注销。
-  void setOnVolumeKey(void Function(int direction)? callback) {
-    _onVolumeKey = callback;
+  Future<void> release(Object owner) async {
+    if (_bindings.isEmpty) return;
+    final active = _bindings.keys.last == owner;
+    _bindings.remove(owner);
+    if (active) await _sync();
   }
 
-  /// Avoid disabling a reader that already took over the hardware keys.
-  bool releaseHandler(void Function(int) callback) {
-    if (_onVolumeKey != callback) return false;
-    _onVolumeKey = null;
-    return true;
-  }
-
-  /// 通知原生是否拦截音量键。
   Future<void> setEnabled(
     bool enabled, {
+    required Object owner,
+    required void Function(int) onPage,
     bool volumeKeys = true,
     bool longPress = false,
+    bool preferMedia = false,
     List<int> previousKeys = const [],
     List<int> nextKeys = const [],
-  }) async {
-    try {
-      await _channel.invokeMethod<void>('setEnabled', {
-        'enabled': enabled,
+  }) {
+    if (!enabled) return release(owner);
+    _bindings[owner] = (
+      page: onPage,
+      config: {
+        'enabled': true,
         'volumeKeys': volumeKeys,
         'longPress': longPress,
+        'preferMedia': preferMedia,
         'previousKeys': previousKeys,
         'nextKeys': nextKeys,
-      });
+      },
+    );
+    return _sync();
+  }
+
+  Future<void> _sync() async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setEnabled',
+        _bindings.isEmpty
+            ? const {'enabled': false}
+            : _bindings.values.last.config,
+      );
     } on MissingPluginException {
-      // 插件未注册（如桌面调试）时忽略。
+      // No native handler on desktop.
     } on PlatformException {
-      // 忽略通道异常，不影响阅读。
+      // A channel error must not interrupt reading.
     }
   }
 }

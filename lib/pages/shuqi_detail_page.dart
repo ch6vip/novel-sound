@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
+import '../widgets/volume_paging_region.dart';
 
 import '../widgets/app_refresh_indicator.dart';
 import '../widgets/app_popup_menu.dart';
@@ -498,82 +499,88 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
             loading: _tocLoading,
             onRefresh: _pullRefresh,
             edgeOffset: safe.top + FrostedHeader.toolbarHeight,
-            child: CustomScrollView(
-              key: const Key('shuqi-detail-scroll'),
+            child: VolumePagingRegion(
               controller: _scroll,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    horizontal,
-                    safe.top + FrostedHeader.toolbarHeight + 24,
-                    edge + safe.right,
-                    0,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        KeyedSubtree(
-                          key: contentAnchorKey('header'),
-                          child: _identity(context, book),
-                        ),
-                        if (book.intro.isNotEmpty) ...[
-                          const SizedBox(height: 28),
-                          DetailArchiveSynopsis(
-                            text: book.intro,
-                            expanded: _expanded,
-                            onExpandedChanged: _changeExpanded,
-                          ),
-                        ],
-                        DetailIdRow(id: widget.bookId),
-                        KeyedSubtree(
-                          key: contentAnchorKey('directory'),
-                          child: _contentsHeading(context, toc, chapters),
-                        ),
-                        if (_chapters.isNotEmpty) _directoryTools(),
-                        if (_tocError != null)
-                          DetailInlineError(
-                            message: _tocError!,
-                            onRetry: _retryToc,
-                          )
-                        else if (_tocLoading)
-                          const SizedBox(
-                            height: 40,
-                            child: LoadingSkeleton(
-                              layout: SkeletonLayout.inline,
-                              label: '正在加载目录',
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+              obscuredExtent:
+                  safe.top + FrostedHeader.toolbarHeight + geometry.extent,
+              child: CustomScrollView(
+                key: const Key('shuqi-detail-scroll'),
+                controller: _scroll,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
                 ),
-                if (showingChapters)
+                slivers: [
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       horizontal,
-                      0,
+                      safe.top + FrostedHeader.toolbarHeight + 24,
                       edge + safe.right,
                       0,
                     ),
-                    sliver: SliverFixedExtentList.builder(
-                      itemExtent:
-                          34 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
-                      itemCount: chapters.length,
-                      itemBuilder: (context, index) => _chapterRow(
-                        context,
-                        chapters[_sourceIndex(index)],
-                        _sourceIndex(index),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          KeyedSubtree(
+                            key: contentAnchorKey('header'),
+                            child: _identity(context, book),
+                          ),
+                          if (book.intro.isNotEmpty) ...[
+                            const SizedBox(height: 28),
+                            DetailArchiveSynopsis(
+                              text: book.intro,
+                              expanded: _expanded,
+                              onExpandedChanged: _changeExpanded,
+                            ),
+                          ],
+                          DetailIdRow(id: widget.bookId),
+                          KeyedSubtree(
+                            key: contentAnchorKey('directory'),
+                            child: _contentsHeading(context, toc, chapters),
+                          ),
+                          if (_chapters.isNotEmpty) _directoryTools(),
+                          if (_tocError != null)
+                            DetailInlineError(
+                              message: _tocError!,
+                              onRetry: _retryToc,
+                            )
+                          else if (_tocLoading)
+                            const SizedBox(
+                              height: 40,
+                              child: LoadingSkeleton(
+                                layout: SkeletonLayout.inline,
+                                label: '正在加载目录',
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                SliverToBoxAdapter(
-                  child: SizedBox(height: geometry.extent + 20),
-                ),
-              ],
+                  if (showingChapters)
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        0,
+                        edge + safe.right,
+                        0,
+                      ),
+                      sliver: SliverFixedExtentList.builder(
+                        itemExtent:
+                            34 +
+                            MediaQuery.textScalerOf(context).scale(14) * 1.5,
+                        itemCount: chapters.length,
+                        itemBuilder: (context, index) => _chapterRow(
+                          context,
+                          chapters[_sourceIndex(index)],
+                          _sourceIndex(index),
+                        ),
+                      ),
+                    ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: geometry.extent + 20),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

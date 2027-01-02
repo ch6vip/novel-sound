@@ -567,7 +567,6 @@ class _ReaderPageState extends State<ReaderPage>
       duration: WenkuMotion.enter,
       reverseDuration: WenkuMotion.exit,
     );
-    VolumeKeyService.instance.setOnVolumeKey(_onVolumeKey);
     _syncVolumeKeyEnabled();
     // 官方默认跟随：起播时（d.java:143-151）页面会自动同步到朗读处。阅读页
     // 可能是在起播之后才打开的，补上这一次。
@@ -818,8 +817,7 @@ class _ReaderPageState extends State<ReaderPage>
     _readerTonesRequest?.cancel();
     _followPoll.dispose();
     _chapterRequestHandles.cancelAll();
-    VolumeKeyService.instance.setOnVolumeKey(null);
-    unawaited(VolumeKeyService.instance.setEnabled(false));
+    unawaited(VolumeKeyService.instance.release(this));
     ListeningSession.instance.removeListener(_onListeningTick);
     // 只清自己注册的：换章重建时新实例已经接管。
     if (ListeningSession.instance.jumpToPlaybackHandler ==

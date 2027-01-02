@@ -83,6 +83,8 @@ import 'appearance_page.dart';
 import 'shell_layout_page.dart';
 import 'book_cover_settings_page.dart';
 import 'reader_preferences_page.dart';
+import 'volume_paging_settings_page.dart';
+import '../widgets/volume_paging_region.dart';
 import 'ai_reading/settings/ai_settings_page.dart';
 
 /// Application settings share one category inventory across both layouts.
@@ -543,6 +545,30 @@ class _SettingsPageState extends State<SettingsPage> {
               _startupDefaultPageItem(),
               _autoOpenLastReadItem(),
               if (HapticPreferences.supported) _hapticsItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.volumePaging,
+                  icon: Icons.keyboard_outlined,
+                  title: '实体按键翻页',
+                  subtitle: '首页、书架列表翻屏与阅读器设置',
+                  keywords: const [
+                    '音量键',
+                    '音量键翻屏',
+                    '墨水屏',
+                    '翻页键',
+                    'PageUp',
+                    'PageDown',
+                    'Android 键码',
+                    '长按',
+                    '反转',
+                  ],
+                  onTap: (context, _) => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const VolumePagingSettingsPage(),
+                    ),
+                  ),
+                ),
             ],
           ),
           SettingsCategorySection(
@@ -909,7 +935,7 @@ class _SettingsPageState extends State<SettingsPage> {
           title: title,
           showBack: Navigator.of(context).canPop(),
           bodyHasAppBar: header != null,
-          body: index,
+          body: VolumePagingRegion(controller: _indexScroll, child: index),
         ),
       );
     }

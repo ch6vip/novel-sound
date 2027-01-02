@@ -61,6 +61,7 @@ import '../widgets/search/novel_search_progress_sheet.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/theme_backdrop.dart';
+import '../widgets/volume_paging_region.dart';
 import 'legado_source_manager_page.dart';
 
 import 'search_page.dart';
@@ -131,6 +132,7 @@ class LegadoSearchPage extends StatefulWidget {
 }
 
 class _LegadoSearchPageState extends State<LegadoSearchPage> {
+  final _resultScroll = ScrollController();
   late final _ctrl = TextEditingController(text: widget.initialQuery);
   List<AggregatedNovelSearchEntry> _results = const [];
   List<AggregatedNovelSearchFailure> _failures = const [];
@@ -301,6 +303,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     _stopCurrentSearch();
     _ctrl.dispose();
     _sourceStatusRevision.dispose();
+    _resultScroll.dispose();
     super.dispose();
   }
 
@@ -873,13 +876,17 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                   child: _embeddedResult(context, groups[i]),
                 ),
               )
-            : ListView.separated(
-                padding: const EdgeInsets.all(12),
-                itemCount: groups.length,
-                findItemIndexCallback: (key) =>
-                    key is ValueKey<String> ? indices[key.value] : null,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: itemBuilder,
+            : VolumePagingRegion(
+                controller: _resultScroll,
+                child: ListView.separated(
+                  controller: _resultScroll,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: groups.length,
+                  findItemIndexCallback: (key) =>
+                      key is ValueKey<String> ? indices[key.value] : null,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: itemBuilder,
+                ),
               ),
       ),
     );
@@ -1747,6 +1754,7 @@ class LegadoBookDetailPage extends StatefulWidget {
 }
 
 class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
+  final _introScroll = ScrollController();
   late LegadoBookItem _book;
   late LegadoBookSource _source;
   bool _requireInstalled = false;
@@ -1818,6 +1826,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
   @override
   void dispose() {
     LegadoSwitch.changed.removeListener(_followSourceChange);
+    _introScroll.dispose();
     ShelfStore.instance.listenable.removeListener(_discardSavedDraft);
     super.dispose();
   }
@@ -2540,39 +2549,44 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
 
   Widget _intro(BuildContext context) {
     final actions = _sourceActions();
-    return ListView(
-      key: PageStorageKey('legado-intro-${_book.scopedBookId}'),
-      padding: const EdgeInsets.only(top: 8, bottom: 32),
-      children: [
-        _metadata(context),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (actions.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Wrap(spacing: 8, runSpacing: 6, children: actions),
-                ),
-              if (_canCache)
-                _DetailCacheStatus(
-                  bookId: _book.scopedBookId,
-                  onPressed: _openCache,
-                ),
-              const SizedBox(height: 16),
-              _directoryCard(context),
-            ],
+    return VolumePagingRegion(
+      controller: _introScroll,
+      enabled: DefaultTabController.of(context).index == 0,
+      child: ListView(
+        key: PageStorageKey('legado-intro-${_book.scopedBookId}'),
+        controller: _introScroll,
+        padding: const EdgeInsets.only(top: 8, bottom: 32),
+        children: [
+          _metadata(context),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (actions.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Wrap(spacing: 8, runSpacing: 6, children: actions),
+                  ),
+                if (_canCache)
+                  _DetailCacheStatus(
+                    bookId: _book.scopedBookId,
+                    onPressed: _openCache,
+                  ),
+                const SizedBox(height: 16),
+                _directoryCard(context),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
-        DetailDescription(
-          text: _book.intro.trim(),
-          showHeader: false,
-          expanded: _expandIntro,
-          onExpandedChanged: (value) => setState(() => _expandIntro = value),
-        ),
-      ],
+          const SizedBox(height: 16),
+          DetailDescription(
+            text: _book.intro.trim(),
+            showHeader: false,
+            expanded: _expandIntro,
+            onExpandedChanged: (value) => setState(() => _expandIntro = value),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2696,20 +2710,30 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
                           ),
                         ),
                       Expanded(
-                        child: TabBarView(
-                          children: [
-                            Builder(builder: _intro),
-                            if (!readable)
-                              _emptyDirectory()
-                            else
-                              LegadoBookDirectory(
-                                key: ValueKey(_book.scopedBookId),
-                                bookId: _book.scopedBookId,
-                                chapters: _chapters,
-                                currentIndex: _resumeIndex,
-                                onSelected: _openChapter,
-                              ),
-                          ],
+                        child: Builder(
+                          builder: (context) => AnimatedBuilder(
+                            animation: DefaultTabController.of(context),
+                            builder: (context, _) => TabBarView(
+                              children: [
+                                Builder(builder: _intro),
+                                if (!readable)
+                                  _emptyDirectory()
+                                else
+                                  LegadoBookDirectory(
+                                    key: ValueKey(_book.scopedBookId),
+                                    bookId: _book.scopedBookId,
+                                    chapters: _chapters,
+                                    currentIndex: _resumeIndex,
+                                    volumePagingEnabled:
+                                        DefaultTabController.of(
+                                          context,
+                                        ).index ==
+                                        1,
+                                    onSelected: _openChapter,
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ],

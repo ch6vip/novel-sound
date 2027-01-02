@@ -20,6 +20,7 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
+import 'package:fqapp/widgets/volume_paging_region.dart';
 
 import 'support/controlled_player.dart';
 import 'support/fakes.dart';
@@ -58,6 +59,15 @@ void main() {
       ),
     );
     await pumpReaderAndSettle(tester);
+    final region = tester.widget<VolumePagingRegion>(
+      find.byType(VolumePagingRegion),
+    );
+    expect(
+      tester
+          .widget<CustomScrollView>(find.byKey(const Key('detail_scroll')))
+          .controller,
+      same(region.controller),
+    );
     final indicator = tester.state<RefreshIndicatorState>(
       find.byType(RefreshIndicator),
     );

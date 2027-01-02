@@ -6,13 +6,14 @@ import '../home/home_media_card.dart';
 import '../home/home_shelf.dart';
 import '../home/poster_grid.dart';
 import '../wenku/book_collection_layout.dart';
+import '../volume_paging_region.dart';
 import 'classic_search_result_row.dart';
 import 'search_media_tile.dart';
 import 'expressive_search.dart';
 
 /// Results hosted below a provider's controls. Both the grid delegate and
 /// card image decoder use the same content width as the built-in search.
-class SearchResultCollection extends StatelessWidget {
+class SearchResultCollection extends StatefulWidget {
   const SearchResultCollection({
     super.key,
     required this.layout,
@@ -27,53 +28,77 @@ class SearchResultCollection extends StatelessWidget {
   final int? Function(Key)? findChildIndexCallback;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      if (AppUiScope.isArchive(context) &&
-          layout != SearchResultLayout.detailed) {
-        return BookCollectionView.builder(
-          itemCount: itemCount,
-          grid: layout == SearchResultLayout.grid,
-          padding: EdgeInsets.fromLTRB(
-            22,
-            12,
-            22,
-            MediaQuery.paddingOf(context).bottom + 24,
-          ),
-          itemBuilder: itemBuilder,
-        );
-      }
-      final width = constraints.maxWidth - 2 * homeGutter;
-      final children = SliverChildBuilderDelegate(
-        itemBuilder,
-        childCount: itemCount,
-        findChildIndexCallback: findChildIndexCallback,
-      );
-      return CustomScrollView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        slivers: [
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(
-              homeGutter,
-              layout == SearchResultLayout.detailed ? 4 : 12,
-              homeGutter,
-              MediaQuery.paddingOf(context).bottom + homeGutter,
-            ),
-            sliver: layout == SearchResultLayout.grid
-                ? SliverGrid(
-                    gridDelegate: homeShelfDelegate(
-                      context,
-                      width,
-                      titleSize: 15,
-                    ),
-                    delegate: children,
-                  )
-                : SliverList(delegate: children),
-          ),
-        ],
-      );
-    },
-  );
+  State<SearchResultCollection> createState() => _SearchResultCollectionState();
+}
+
+class _SearchResultCollectionState extends State<SearchResultCollection> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final layout = widget.layout;
+    final itemCount = widget.itemCount;
+    final itemBuilder = widget.itemBuilder;
+    final findChildIndexCallback = widget.findChildIndexCallback;
+    return VolumePagingRegion(
+      controller: _controller,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (AppUiScope.isArchive(context) &&
+              layout != SearchResultLayout.detailed) {
+            return BookCollectionView.builder(
+              controller: _controller,
+              itemCount: itemCount,
+              grid: layout == SearchResultLayout.grid,
+              padding: EdgeInsets.fromLTRB(
+                22,
+                12,
+                22,
+                MediaQuery.paddingOf(context).bottom + 24,
+              ),
+              itemBuilder: itemBuilder,
+            );
+          }
+          final width = constraints.maxWidth - 2 * homeGutter;
+          final children = SliverChildBuilderDelegate(
+            itemBuilder,
+            childCount: itemCount,
+            findChildIndexCallback: findChildIndexCallback,
+          );
+          return CustomScrollView(
+            controller: _controller,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  homeGutter,
+                  layout == SearchResultLayout.detailed ? 4 : 12,
+                  homeGutter,
+                  MediaQuery.paddingOf(context).bottom + homeGutter,
+                ),
+                sliver: layout == SearchResultLayout.grid
+                    ? SliverGrid(
+                        gridDelegate: homeShelfDelegate(
+                          context,
+                          width,
+                          titleSize: 15,
+                        ),
+                        delegate: children,
+                      )
+                    : SliverList(delegate: children),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// Adapts a search provider's item to the active built-in result style.
