@@ -228,8 +228,9 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
   Future<void> _recommendedTimeout() async {
     if (!tts.supportsReadAloudAndroidPolicy) return;
     try {
-      final ms = await const MethodChannel('fqapp/read_aloud_background')
-          .invokeMethod<int>('recommendedTimeout');
+      final ms = await const MethodChannel(
+        'fqapp/read_aloud_background',
+      ).invokeMethod<int>('recommendedTimeout');
       if (!mounted) return;
       final delay = Duration(milliseconds: math.max(ms ?? 5000, 5000));
       if (delay == _hideDelay) return;
@@ -1677,8 +1678,9 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
       child: LayoutBuilder(
         builder: (context, bounds) {
           double chapterHeight(bool plain) {
-            var style = DefaultTextStyle.of(context).style
-                .merge(chapterStyle(plain));
+            var style = DefaultTextStyle.of(
+              context,
+            ).style.merge(chapterStyle(plain));
             if (MediaQuery.boldTextOf(context)) {
               style = style.copyWith(fontWeight: FontWeight.bold);
             }
@@ -1714,8 +1716,9 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
           final captionSpace = subtitle
               ? math.max(cardHeight, simpleHeight)
               : 0.0;
-          var resolvedTitle = DefaultTextStyle.of(context).style
-              .merge(titleStyle);
+          var resolvedTitle = DefaultTextStyle.of(
+            context,
+          ).style.merge(titleStyle);
           if (MediaQuery.boldTextOf(context)) {
             resolvedTitle = resolvedTitle.copyWith(fontWeight: FontWeight.bold);
           }
@@ -2022,8 +2025,9 @@ class _AudioReadAloudViewState extends State<AudioReadAloudView>
                         ),
                         title: Text(
                           roles.text.substring(cue.start, cue.end).trim(),
-                          style: DefaultTextStyle.of(sheet).style
-                              .copyWith(color: theme.ink),
+                          style: DefaultTextStyle.of(
+                            sheet,
+                          ).style.copyWith(color: theme.ink),
                         ),
                         subtitle: Text(
                           '第 ${roles.text.substring(0, cue.start).split('\n').length} 段',
@@ -3066,8 +3070,9 @@ class _ReadAloudTranscriptState extends State<_ReadAloudTranscript> {
                               ? const Color(0xff8ddbff).withValues(
                                   alpha: (opacity * 2.5).clamp(.18, .85),
                                 )
-                              : const Color(0xffdaefff)
-                                    .withValues(alpha: opacity * .48),
+                              : const Color(
+                                  0xffdaefff,
+                                ).withValues(alpha: opacity * .48),
                         ),
                       ),
                 child: Align(
