@@ -16,6 +16,7 @@ import 'dart:io';
 import '../services/connectivity_status.dart' show watchWifiOnly;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 import '../widgets/expressive/expressive_feedback.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -26,6 +27,12 @@ import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
+import '../models/text_replacement_rule.dart';
+import '../services/book_replacement_context.dart';
+import '../services/text_replacement_engine.dart';
+import '../services/text_replacement_store.dart';
+import '../services/reader_style_store.dart';
+import '../services/ai_reading/ai_controller.dart';
 import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_theme.dart';
@@ -81,6 +88,9 @@ import '../widgets/audio/audio_sleep_timer.dart';
 import '../widgets/audio/audio_speed_controls.dart';
 import '../widgets/audio/tts_live_control_sheet.dart';
 import 'tts_player_page.dart';
+import 'audio_read_aloud_view.dart';
+import 'audio_read_aloud_background.dart' show ReadAloudCoverScope;
+import 'read_aloud_voice_selection.dart';
 import '../widgets/audio/audio_real_expanded.dart';
 import '../widgets/audio/audio_real_sections.dart';
 import '../widgets/audio/audio_skip_points_rows.dart';
@@ -102,6 +112,8 @@ import 'reader_page.dart';
 import 'system_tts_settings_page.dart';
 
 part 'audio_listening_layout.dart';
+part 'audio_read_aloud_switch.dart';
+part '../services/audio_read_aloud_book.dart';
 part '../widgets/audio/audio_bookmarks.dart';
 part '../widgets/audio/listening_tools.dart';
 part '../widgets/audio/listening_review_sheet.dart';
@@ -368,6 +380,12 @@ Future<AudioExtras> _defaultAudioExtras(
 
 class _AudioPageState extends State<AudioPage> {
   _AudioPlaybackController? _session;
+  SystemTtsPlayback? _readAloud;
+  ListenEngine? _preferredReadAloudEngine;
+  AudioReadAloudMapping? _mapping;
+  Duration _audioCheckpoint = Duration.zero;
+  Completer<void>? _preparingText;
+  bool _changingMode = false;
   _AudioPlaybackScopeState? _owner;
   bool _attaching = false;
   bool _attachFailed = false;
@@ -453,17 +471,25 @@ class _AudioPageState extends State<AudioPage> {
       if (owner == null) await session.close();
       return;
     }
+    _bindSession(session);
+    if (owner == null) session.start();
+    owner?.registerView(this);
+    _syncCoverTheme();
+    unawaited(_loadReaderPreferences());
+    setState(() {});
+  }
+
+  void _bindSession(_AudioPlaybackController session) {
     _session = session;
     _themeSource = '';
     _coverDominant = null;
     session.addListener(_changed);
     session._onSkip = _displaySkip;
     session._readAlong.addListener(_onReadAlongChanged);
-    if (owner == null) session.start();
-    owner?.registerView(this);
-    _syncCoverTheme();
-    unawaited(_loadReaderPreferences());
-    setState(() {});
+  }
+
+  void _readAloudChanged() {
+    if (_readAloud?.closed == true && !_changingMode) _changed();
   }
 
   void _changed() {
@@ -567,14 +593,21 @@ class _AudioPageState extends State<AudioPage> {
     }
   }
 
-  @override
-  void dispose() {
+  void _unbindSession() {
     final session = _session;
     session?.removeListener(_changed);
     if (session != null && session._onSkip == _displaySkip) {
       session._onSkip = null;
     }
     session?._readAlong.removeListener(_onReadAlongChanged);
+  }
+
+  @override
+  void dispose() {
+    final session = _session;
+    _unbindSession();
+    _readAloud?.removeListener(_readAloudChanged);
+    _cancelTextPreparation();
     if (session != null && !session._closed) {
       unawaited(session._persistProgress());
     }
@@ -765,6 +798,12 @@ class _AudioPageState extends State<AudioPage> {
         ),
       );
     }
+    if (_readAloud case final tts? when !tts.closed) {
+      return _readAloudScaffold(tts);
+    }
+    if (_changingMode && c._closed) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     if (c._closed) {
       return Scaffold(
         appBar: AppBar(title: const Text('听书')),
@@ -809,14 +848,22 @@ class _AudioPageState extends State<AudioPage> {
       theme: theme,
       oled: palette.oled && pageDark,
       eink: palette.eink,
-      child: _listeningScaffold(
-        theme: theme,
-        pageDark: pageDark,
-        chapter: chapter,
-        realAudio: realAudio,
-        detail: detail,
-        introSummary: introSummary,
-        related: related,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        key: const ValueKey('audio-listening-system-bars'),
+        value:
+            ThemeData.estimateBrightnessForColor(theme.canvas) ==
+                Brightness.dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
+        child: _listeningScaffold(
+          theme: theme,
+          pageDark: pageDark,
+          chapter: chapter,
+          realAudio: realAudio,
+          detail: detail,
+          introSummary: introSummary,
+          related: related,
+        ),
       ),
     );
   }
@@ -859,9 +906,18 @@ class _AudioPageState extends State<AudioPage> {
         children: [
           AudioTopBar(
             onCollapse: () => Navigator.maybePop(context),
+            center: _owner != null && c.request.pluginMedia == null
+                ? _modeTabs(
+                    palette.eink
+                        ? AudioPageTheme.eink
+                        : _coverTheme(palette.dark, palette),
+                    readAloud: false,
+                  )
+                : null,
             onMore: _showMore,
             trailing: _bookmarkButton(palette.ink),
           ),
+          if (_changingMode) const LinearProgressIndicator(minHeight: 2),
           Expanded(
             child: Row(
               children: [

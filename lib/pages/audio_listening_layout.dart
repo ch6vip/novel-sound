@@ -19,6 +19,9 @@ extension _AudioListeningLayout on _AudioPageState {
           children: [
             AudioTopBar(
               onCollapse: () => Navigator.maybePop(context),
+              center: _owner != null && c.request.pluginMedia == null
+                  ? _modeTabs(theme, readAloud: false)
+                  : null,
               onMore: _showMore,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -29,41 +32,45 @@ extension _AudioListeningLayout on _AudioPageState {
               ),
               theme: theme,
             ),
+            if (_changingMode) const LinearProgressIndicator(minHeight: 2),
             Expanded(
-              child: AnimatedSwitcher(
-                duration:
-                    MediaQuery.disableAnimationsOf(context) ||
-                        einkModeNotifier.value
-                    ? Duration.zero
-                    : AudioRealExpandedTranscript.transitionDuration,
-                switchInCurve: AudioRealExpandedTranscript.transitionCurve,
-                switchOutCurve: AudioRealExpandedTranscript.transitionCurve,
-                layoutBuilder: (current, previous) => Stack(
-                  fit: StackFit.expand,
-                  alignment: Alignment.topCenter,
-                  children: [...previous, ?current],
-                ),
-                child: KeyedSubtree(
-                  key: ValueKey(
-                    realAudio && _transcriptExpanded
-                        ? 'audio_real_expanded_body'
-                        : 'audio_listening_body',
+              child: AbsorbPointer(
+                absorbing: _changingMode,
+                child: AnimatedSwitcher(
+                  duration:
+                      MediaQuery.disableAnimationsOf(context) ||
+                          einkModeNotifier.value
+                      ? Duration.zero
+                      : AudioRealExpandedTranscript.transitionDuration,
+                  switchInCurve: AudioRealExpandedTranscript.transitionCurve,
+                  switchOutCurve: AudioRealExpandedTranscript.transitionCurve,
+                  layoutBuilder: (current, previous) => Stack(
+                    fit: StackFit.expand,
+                    alignment: Alignment.topCenter,
+                    children: [...previous, ?current],
                   ),
-                  child: realAudio && _transcriptExpanded
-                      ? _expandedListeningBody(
-                          theme: theme,
-                          pageDark: pageDark,
-                          chapter: chapter,
-                          detail: detail,
-                        )
-                      : _collapsedListeningBody(
-                          theme: theme,
-                          chapter: chapter,
-                          realAudio: realAudio,
-                          detail: detail,
-                          introSummary: introSummary,
-                          related: related,
-                        ),
+                  child: KeyedSubtree(
+                    key: ValueKey(
+                      realAudio && _transcriptExpanded
+                          ? 'audio_real_expanded_body'
+                          : 'audio_listening_body',
+                    ),
+                    child: realAudio && _transcriptExpanded
+                        ? _expandedListeningBody(
+                            theme: theme,
+                            pageDark: pageDark,
+                            chapter: chapter,
+                            detail: detail,
+                          )
+                        : _collapsedListeningBody(
+                            theme: theme,
+                            chapter: chapter,
+                            realAudio: realAudio,
+                            detail: detail,
+                            introSummary: introSummary,
+                            related: related,
+                          ),
+                  ),
                 ),
               ),
             ),

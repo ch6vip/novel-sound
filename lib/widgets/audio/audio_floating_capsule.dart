@@ -127,7 +127,6 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     }
     if (identical(_openingAudio, session)) return;
     _openingAudio = session;
-    final request = session.request;
     Route<void> route(WidgetBuilder builder) {
       // Platform transitions own the Cupertino edge swipe and Android predictive back.
       final platform = Theme.of(navigator.context).platform;
@@ -156,33 +155,9 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     }
 
     unawaited(
-      navigator
-          .push<void>(
-            route(
-              (_) => AudioPage(
-                bookId: session._bookId,
-                title: session._title,
-                cover: session._cover,
-                chapters: session._sourceChapters,
-                startIndex: session._canonicalIndex,
-                historyStore: request.historyStore,
-                playerFactory: request.playerFactory,
-                sourceLoader: request.sourceLoader,
-                sourceLoaderToneId: request.sourceLoaderToneId,
-                sourcePreferences: request.sourcePreferences,
-                voicesLoader: request.voicesLoader,
-                extrasLoader: request.extrasLoader,
-                subtitleLoader: request.subtitleLoader,
-                timePointLoader: request.timePointLoader,
-                excerptLoader: request.excerptLoader,
-                directoryLoader: request.directoryLoader,
-                downloadStore: request.downloadStore,
-              ),
-            ),
-          )
-          .whenComplete(() {
-            if (identical(_openingAudio, session)) _openingAudio = null;
-          }),
+      navigator.push<void>(route((_) => session.reopenPage())).whenComplete(() {
+        if (identical(_openingAudio, session)) _openingAudio = null;
+      }),
     );
   }
 
@@ -359,8 +334,13 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   Future<void> _showListenEngineSheet(
     BuildContext context, {
     SystemTtsPlayback? pausedTts,
+    Future<void> Function(ListenEngine)? onReadAloudEngine,
   }) async {
-    final current = AudioPreferences.instance.listenEngine.value;
+    final current = onReadAloudEngine == null
+        ? AudioPreferences.instance.listenEngine.value
+        : _tts?.isHttpTts == true
+        ? ListenEngine.http
+        : ListenEngine.system;
     var expand = false;
     Future<Object?>? sheetClosed;
     final previous = _tts;
@@ -374,7 +354,9 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             Navigator.pop(context);
           }),
         for (final engine in ListenEngine.values.where(
-          (engine) => engine != ListenEngine.system || supportsSystemTts,
+          (engine) =>
+              (engine != ListenEngine.system || supportsSystemTts) &&
+              (engine != ListenEngine.smart || onReadAloudEngine == null),
         ))
           Builder(
             builder: (tileContext) {
@@ -432,6 +414,10 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     // overlay first so its accessibility tree cannot outlive that route.
     if (previous != null) await sheetClosed;
     if (!mounted || !context.mounted || previous != _tts) return;
+    if (onReadAloudEngine != null) {
+      await onReadAloudEngine(picked);
+      return;
+    }
     await AudioPreferences.instance.setListenEngine(picked);
     if (!mounted || !context.mounted) return;
     // 暂停态换引擎要立刻接上：以前只记偏好，当前会话还挂着旧引擎，用户
@@ -455,8 +441,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   }
 
   void _openTtsSettings(BuildContext context) {
-    if (_tts?.isHttpTts == true ||
-        AudioPreferences.instance.listenEngine.value == ListenEngine.http) {
+    if (_tts?.isHttpTts ??
+        (AudioPreferences.instance.listenEngine.value == ListenEngine.http)) {
       Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => const LegadoHttpTtsPage()),
       );
@@ -533,6 +519,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
         } else if (tts != null && !tts.closed) {
           player = AudioFloatingPlayer(
             key: ObjectKey(tts),
+            readAloud: true,
+            outputStarted: tts.outputStarted,
             inReaderMenu: inReaderMenu,
             monochrome: monochrome,
             keyPrefix: inReaderMenu ? 'reader-menu' : 'audio-floating',

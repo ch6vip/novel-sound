@@ -399,6 +399,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
 
   Future<_AudioPlaybackController?> acquire(
     AudioPage request, {
+    SystemTtsPlayback? replacing,
     int? expectedRevision,
   }) {
     if (expectedRevision == null) _revision++;
@@ -407,6 +408,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     final next = _queue.then((_) async {
       if (!mounted) return null;
       if (expectedRevision != null && !_available(expectedRevision)) {
+        return null;
+      }
+      if (replacing != null && (replacing.closed || replacing != _tts)) {
         return null;
       }
       await _closeTts();
@@ -500,6 +504,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     SystemTtsPlayback? replacing,
     Map<String, dynamic>? restoreCheckpoint,
     bool paused = false,
+    bool autoplay = true,
+    bool Function()? canSwitch,
+    bool selectConfirmedSource = false,
     int? expectedRevision,
   }) async {
     if (expectedRevision == null) _revision++;
@@ -508,17 +515,28 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         httpRule == null ||
         identical(httpRule, LegadoHttpTtsStore.instance.selectedRule);
     final next = _queue.then((_) async {
-      if (!mounted || book.chapters.isEmpty || !authorized()) return false;
+      final selecting =
+          selectConfirmedSource &&
+          replacing != null &&
+          httpRule != null &&
+          !authorized();
+      if (!mounted ||
+          book.chapters.isEmpty ||
+          (!selecting && !authorized()) ||
+          canSwitch?.call() == false) {
+        return false;
+      }
       if (expectedRevision != null) {
         if (!_available(expectedRevision)) return false;
         if (paused &&
-            !NarrationCheckpointStore.matchesLiveSession(
-              restoreCheckpoint!,
-              await NativeNarration.snapshot(),
-            )) {
+            (restoreCheckpoint == null ||
+                !NarrationCheckpointStore.matchesLiveSession(
+                  restoreCheckpoint,
+                  await NativeNarration.snapshot(),
+                ))) {
           return false;
         }
-        if (!_available(expectedRevision)) return false;
+        if (!_available(expectedRevision) || !authorized()) return false;
       }
       // Rule loading and media ownership are asynchronous. Never replace a
       // newer session or use a position captured before the queue drained.
@@ -526,6 +544,16 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         return false;
       }
       final resumeAt = replacing?.enginePosition;
+      if (selecting) {
+        // Changing the selected service invalidates the old HTTP session.
+        // Preserve its position before notifying listeners, and never adopt
+        // a rule replaced under the same id while the picker was open.
+        await LegadoHttpTtsStore.instance.select(
+          httpRule.id,
+          expected: httpRule,
+        );
+        if (!mounted || !authorized() || _tts != replacing) return false;
+      }
       await _closeCurrent();
       await _closeTts();
       if (!mounted || !authorized()) return false;
@@ -548,7 +576,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       _revision++;
       session.addListener(_changed);
       session.start(
-        paused: paused,
+        paused: paused || !autoplay,
         resumeAt: resumeAt == null
             ? null
             : (index: resumeAt.index, offset: resumeAt.offset),

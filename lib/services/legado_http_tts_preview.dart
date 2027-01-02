@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
+import 'desktop_platform.dart' show isAndroidPlatform;
 import 'legado_http_tts_synthesizer.dart';
 import 'native_player.dart';
 
@@ -24,6 +25,8 @@ class LegadoHttpTtsPreview {
     required BackendRequest cancellation,
     required void Function() onPlaying,
     double rate = 1,
+    double pitch = 1,
+    double gain = 1,
   }) async {
     final extension = audio.extension;
     if (extension == null || audio.bytes.isEmpty) {
@@ -62,6 +65,25 @@ class LegadoHttpTtsPreview {
       );
 
       Future<Object?> start() async {
+        if (isAndroidPlatform) {
+          final id = 'preview-${identityHashCode(decoder)}';
+          void stop() => unawaited(NativePlayer.cancelReadAloudLoudness(id));
+          cancellation.register(stop);
+          try {
+            decoder
+              ..readAloudProcessing = true
+              ..readAloudVolumeGain = gain
+              ..readAloudPitch = pitch
+              ..readAloudSourceLufs =
+                  await NativePlayer.analyzeReadAloudLoudness(
+                    file.path,
+                    requestId: id,
+                  );
+          } finally {
+            cancellation.unregister(stop);
+          }
+          if (finished.isCompleted) return finished.future;
+        }
         await decoder.create(file.uri.toString(), '');
         if (finished.isCompleted) return finished.future;
         if (decoder.lastError case final error?) return error;

@@ -204,12 +204,49 @@ class TtsFileSynthesizerTest {
         assertTrue(published.exists())
     }
 
+    @Test fun audioCallbacksArriveBeforeTheFileResultAndLateCancelledAudioIsFenced() {
+        val events = mutableListOf<String>()
+        worker.synthesize(spec(), object : TtsFileSynthesizer.Audio {
+            override fun begin(sampleRate: Int, encoding: Int, channels: Int) { events.add("$sampleRate/$encoding/$channels") }
+            override fun available(bytes: ByteArray) { events.add(bytes.joinToString(",")) }
+            override fun range(start: Int, end: Int, frame: Int) { events.add("$start-$end@$frame") }
+        }) { file, error -> replies.add(file to error) }
+        ready()
+        val old = engines.single().audio!!
+        old.begin(16_000, 2, 1)
+        old.available(byteArrayOf(1, 2))
+        old.range(0, 1, 1600)
+        assertEquals(listOf("16000/2/1", "1,2", "0-1@1600"), events)
+        assertTrue(replies.isEmpty())
+        worker.cancel("a")
+        old.begin(8000, 2, 1)
+        old.available(byteArrayOf(3, 4))
+        old.range(1, 2, 3200)
+        assertEquals(3, events.size)
+        assertEquals("cancelled", replies.single().second?.kind)
+    }
+
+    @Test fun anEngineWithoutAudioCallbacksStillReturnsTheFullFile() {
+        var chunks = 0
+        worker.synthesize(spec(), object : TtsFileSynthesizer.Audio {
+            override fun begin(sampleRate: Int, encoding: Int, channels: Int) {}
+            override fun available(bytes: ByteArray) { chunks++ }
+        }) { file, error -> replies.add(file to error) }
+        ready()
+        engines.last().finish(100)
+        drain()
+        assertEquals(0, chunks)
+        assertNull(replies.single().second)
+        assertEquals(100L, replies.single().first!!.length())
+    }
+
     private class FakeEngine(val initialized: (Boolean) -> Unit) : TtsFileSynthesizer.Engine {
         var started = 0
         var closed = false
         var accepted = true
         var file: File? = null
         var spec: TtsFileSynthesizer.Spec? = null
+        var audio: TtsFileSynthesizer.Audio? = null
         var complete: ((TtsFileSynthesizer.Failure?) -> Unit)? = null
         override fun synthesize(spec: TtsFileSynthesizer.Spec, file: File, complete: (TtsFileSynthesizer.Failure?) -> Unit): TtsFileSynthesizer.Failure? {
             started++
@@ -217,6 +254,10 @@ class TtsFileSynthesizerTest {
             this.file = file
             this.complete = complete
             return if (accepted) null else TtsFileSynthesizer.Failure("rejected", "拒绝")
+        }
+        override fun synthesizeStreaming(spec: TtsFileSynthesizer.Spec, file: File, audio: TtsFileSynthesizer.Audio?, complete: (TtsFileSynthesizer.Failure?) -> Unit): TtsFileSynthesizer.Failure? {
+            this.audio = audio
+            return synthesize(spec, file, complete)
         }
         fun finish(size: Int, success: Boolean = true) {
             file!!.writeBytes(ByteArray(size))

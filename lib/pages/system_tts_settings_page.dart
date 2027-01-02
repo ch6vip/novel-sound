@@ -407,7 +407,7 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
                     if (isAndroidPlatform && _error == null) ...[
                       const SizedBox(height: 12),
                       SettingsHint(
-                        '$_modeHint模式更改在下次开始朗读时生效，不影响 HTTP 语音。单独启用独立后台朗读时，系统音色仅支持文件合成。',
+                        '$_modeHint模式更改在下次开始朗读时生效，不影响 HTTP 语音。独立后台朗读支持边合成边播放，系统引擎未提供兼容的音频回调时会等待文件合成完成。',
                       ),
                       const SizedBox(height: 8),
                       voiceHint,
@@ -565,8 +565,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
               key: const ValueKey('tts-rate-slider'),
               value: rate,
               min: 0.5,
-              max: 3,
-              divisions: 25,
+              max: 5,
+              divisions: 45,
               label: '${rate.toStringAsFixed(1)}×',
               onChanged: _saving
                   ? null
@@ -606,8 +606,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
           key: const ValueKey('tts-rate-slider'),
           value: rate,
           min: .5,
-          max: 3,
-          divisions: 25,
+          max: 5,
+          divisions: 45,
           onChanged: _saving
               ? null
               : (value) => setState(() {
