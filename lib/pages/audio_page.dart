@@ -1,4 +1,5 @@
 import '../services/narration_checkpoint.dart';
+import '../services/native_narration.dart';
 import '../services/narration_restore.dart';
 import 'background_playback_diagnostics_page.dart';
 import '../services/background_playback_diagnostics.dart';
@@ -11,7 +12,6 @@ import '../services/linux_platform.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 
 import 'dart:async';
-import 'dart:io';
 import '../services/connectivity_status.dart' show watchWifiOnly;
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -220,6 +220,10 @@ class AudioPage extends StatefulWidget {
   /// request can opt out to seek deliberately instead.
   final bool resumeSession;
 
+  /// Prefer the exact local history target over a saved alternate work.
+  /// Later chapters still have the usual online fallback.
+  final bool preferDownloadedStart;
+
   /// A tap on a listening shortcut can resume a paused player. Merely opening
   /// its view (e.g. from the floating cover) must preserve the pause.
   final bool resumePausedSession;
@@ -278,6 +282,7 @@ class AudioPage extends StatefulWidget {
     this.initialRate,
     this.autoplay = true,
     this.resumeSession = true,
+    this.preferDownloadedStart = false,
     this.resumePausedSession = false,
     this.cover = '',
     this.historyStore,

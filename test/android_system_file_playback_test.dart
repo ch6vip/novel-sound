@@ -34,6 +34,7 @@ import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/system_tts_file_synthesizer.dart';
 import 'package:fqapp/services/system_tts_voice_binding.dart';
 import 'package:fqapp/services/read_aloud_playback_settings.dart';
+import 'package:fqapp/services/read_aloud_cache_settings.dart';
 import 'package:fqapp/services/read_aloud_page_layout.dart';
 import 'package:fqapp/services/read_aloud_voice_parameters.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
@@ -76,6 +77,7 @@ void main() {
   Map<String, dynamic> nativeCacheUsage = {};
   Map<String, dynamic> nativeCacheClear = {};
   Completer<bool>? nativeStartGate;
+  Completer<void>? snapshotGate;
   var nativeTime = 0;
   int? nativeSleepDeadline;
 
@@ -116,6 +118,7 @@ void main() {
     nativeOptions = null;
     nativeCacheUsage = {};
     nativeCacheClear = {};
+    snapshotGate = null;
     nativeStartGate = null;
     nativeTime = 0;
     nativeSleepDeadline = null;
@@ -230,6 +233,7 @@ void main() {
           ).create()).path;
         }
         if (call.method == 'nativeNarrationSnapshot') {
+          if (snapshotGate != null) await snapshotGate!.future;
           if (nativeState != null) {
             final remaining = nativeSleepDeadline == null
                 ? 0
@@ -350,6 +354,8 @@ void main() {
     PlaybackClock? clock,
     NarrationCheckpointStore? checkpointStore,
     Map<String, dynamic>? restoreCheckpoint,
+    ReadAloudCacheSettings? cacheSettings,
+    void Function()? onStop,
     bool paused = false,
   }) async {
     final script = NarrationRoles(
@@ -387,7 +393,8 @@ void main() {
       clock: clock,
       checkpointStore: checkpointStore,
       restoreCheckpoint: restoreCheckpoint,
-      onStop: () {},
+      cacheSettings: cacheSettings,
+      onStop: onStop ?? () {},
       httpRule: httpDefault ? LegadoHttpTtsStore.instance.selectedRule : null,
       httpSynthesizer: transport ?? http,
       httpCache: cache,
@@ -1889,6 +1896,165 @@ function synthesize(text,voice,params,opts,ctx) {
     },
   );
 
+  test(
+    'manual resume starts a dormant plan exactly once at its saved milliseconds',
+    () async {
+      final first = await launch(paused: true, nextBody: '第二章。');
+      await until(() => first.spokenText.isNotEmpty && !first.loading);
+      await first.prepareNativeBackground();
+      final plan = nativeState!['plan'] as String;
+      await first.close();
+      await File(
+        '$plan/position.json',
+      ).writeAsString(jsonEncode({'chapter': 1, 'clip': 0, 'positionMs': 765}));
+      nativeCalls.clear();
+      final restored = await launch(restoreCheckpoint: {'nativePlan': plan});
+      await until(
+        () =>
+            restored.nativeBackground &&
+            restored.wantPlay &&
+            nativeState != null &&
+            restored.spokenText == '第二章。',
+      );
+      final start =
+          nativeCalls
+                  .where((c) => c.method == 'nativeNarrationStart')
+                  .single
+                  .arguments
+              as Map;
+      expect(start['chapter'], 1);
+      expect(start['positionMs'], 765);
+      expect(nativeState!['wantPlay'], true);
+    },
+  );
+
+  for (final playing in [false, true]) {
+    test(
+      'live reconnect preserves playing=$playing and releases stale controls on replacement',
+      () async {
+        final first = await launch(paused: true);
+        await until(() => first.spokenText.isNotEmpty && !first.loading);
+        await first.prepareNativeBackground();
+        final live = Map<String, dynamic>.of(nativeState!)
+          ..['wantPlay'] = playing;
+        await first.close();
+        nativeState = live;
+        nativeCalls.clear();
+        var stops = 0;
+        final restored = await launch(
+          paused: true,
+          onStop: () => stops++,
+          restoreCheckpoint: {
+            'nativePlan': live['plan'],
+            'nativeActive': true,
+            'nativeOwner': live['owner'],
+            'bookId': live['bookId'],
+          },
+        );
+        await until(
+          () =>
+              restored.nativeBackground &&
+              restored.spokenText.isNotEmpty &&
+              restored.wantPlay == playing,
+        );
+        expect(
+          nativeCalls.where(
+            (c) =>
+                c.method == 'nativeNarrationStart' ||
+                c.method == 'nativeNarrationCommand',
+          ),
+          isEmpty,
+        );
+        nativeState = {...live, 'owner': 'new'};
+        await until(() => stops == 1);
+        await restored.close();
+        expect(nativeState?['owner'], 'new');
+        expect(restored.nativeBackground, isFalse);
+      },
+    );
+  }
+
+  test(
+    'a failed automatic manifest read leaves live Android playback alone',
+    () async {
+      final path = '${directory.path}/missing-plan';
+      nativeState = {
+        'owner': 'live',
+        'bookId': 'file-book',
+        'plan': path,
+        'wantPlay': true,
+      };
+      var retired = false;
+      final playback = await launch(
+        paused: true,
+        onStop: () => retired = true,
+        restoreCheckpoint: {
+          'nativePlan': path,
+          'nativeActive': true,
+          'nativeOwner': 'live',
+          'bookId': 'file-book',
+        },
+      );
+      await until(() => retired);
+      await playback.close();
+      expect(nativeState?['wantPlay'], true);
+      expect(
+        nativeCalls.where(
+          (c) =>
+              c.method == 'nativeNarrationCommand' ||
+              c.method == 'nativeNarrationStart',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  for (final replaced in [true, false]) {
+    test(
+      'closing during attachment stops only the requested owner (replaced=$replaced)',
+      () async {
+        nativeState = {
+          'owner': 'old',
+          'bookId': 'file-book',
+          'plan': 'old-plan',
+        };
+        snapshotGate = Completer<void>();
+        final playback = await launch(
+          paused: true,
+          restoreCheckpoint: {
+            'nativePlan': 'old-plan',
+            'nativeActive': true,
+            'nativeOwner': 'old',
+            'bookId': 'file-book',
+          },
+        );
+        await until(
+          () => nativeCalls.any((c) => c.method == 'nativeNarrationSnapshot'),
+        );
+        if (replaced) nativeState!['owner'] = 'new';
+        await playback.close();
+        snapshotGate!.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(nativeState?['owner'], replaced ? 'new' : null);
+        expect(
+          nativeCalls
+              .where(
+                (c) =>
+                    c.method == 'nativeNarrationCommand' &&
+                    (c.arguments as Map)['action'] == 'stop',
+              )
+              .single
+              .arguments,
+          containsPair('owner', 'old'),
+        );
+        expect(
+          nativeCalls.where((c) => c.method == 'nativeNarrationStart'),
+          isEmpty,
+        );
+      },
+    );
+  }
+
   test('cancelled chapter export never starts native playback', () async {
     final gate = Completer<String>();
     final tts = await launch(paused: true, nextBody: 'next');
@@ -3075,7 +3241,12 @@ function synthesize(text,voice,params,opts,ctx) {
       final playback = await launch();
       await until(() => synths.length >= 3 && players.first.playing);
       expect(playback.usesSystemAudioFiles, isTrue);
-      expect(synths.map((a) => a['text']), ['甲。', '乙。', '丙。']);
+      expect(synths.first['text'], '甲。');
+      // Independent cache lookups can reach the synthesizer in either order.
+      expect(
+        synths.skip(1).map((a) => a['text']),
+        unorderedEquals(['乙。', '丙。']),
+      );
       expect(synths.first, containsPair('engine', 'native.a'));
       expect(synths.first, containsPair('voice', 'voice-a'));
       expect(synths.first, containsPair('rate', 1.5));
@@ -3120,9 +3291,14 @@ function synthesize(text,voice,params,opts,ctx) {
     'pause cancels active prefetch and does not synthesize queued work',
     () async {
       blockText = '乙。';
-      final playback = await launch();
+      // Keep the third sentence queued while the second owns the only slot.
+      final settings = ReadAloudCacheSettings();
+      await settings.setConcurrency(1);
+      final playback = await launch(cacheSettings: settings);
       await until(() => pending != null && players.first.playing);
+      expect(settings.scheduler.pending, 1);
       await playback.pause();
+      expect(settings.scheduler.pending, 0);
       await until(() => pending!.isCompleted);
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(synths.map((a) => a['text']), ['甲。', '乙。']);
