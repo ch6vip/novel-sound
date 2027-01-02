@@ -387,6 +387,20 @@ extension _AudioSourceSelection on _AudioPlaybackController {
   Future<void> _startResolved() async {
     try {
       await ReaderChapterOrder.instance.load();
+      if (request.preferDownloadedStart &&
+          _chapters.isNotEmpty &&
+          _resolvedInitialTone != null) {
+        _resolvedStartSource = await _localSource(
+          _chapters[_index].itemId,
+          _resolvedInitialTone!,
+          bookId: _bookId,
+        );
+        if (_closed) return;
+        if (_resolvedStartSource != null) {
+          await _startOrdered();
+          return;
+        }
+      }
       // A fixed local loader must not switch to an online work or voice.
       final choice = request.sourceLoaderToneId == null
           ? await _sourcePreferences.load(request.bookId)

@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/tts_player_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -776,6 +777,44 @@ void main() {
       expect(commands, isNot(contains('nativeNarrationCommand')));
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'settings toggles the home capsule and resumes through the real player route',
+    (tester) async {
+      final app = await _mount(
+        tester,
+        theme: AppTheme.createTheme(Brightness.light),
+        home: const SettingsPage(),
+        recent: (app) => RecentListen(request: () async => app.page()),
+      );
+      await tester.pumpAndSettle();
+      final entry = find.byKey(const ValueKey('settings-entry-听书与短剧'));
+      await tester.scrollUntilVisible(
+        entry,
+        240,
+        scrollable: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      for (final label in ['首页听书悬浮条', '继续上次听书']) {
+        final row = find.text(label);
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await _flush(tester);
+      }
+      expect(AudioPreferences.instance.showHomeCapsule.value, isFalse);
+      expect(find.byType(AudioPage), findsOneWidget);
+      expect(app.players.single.isPlaying, isTrue);
+      app.navigator.currentState!.popUntil((route) => route.isFirst);
+      await _flush(tester);
+      expect(find.byKey(toggle), findsNothing);
+      expect(app.players.single.isPlaying, isTrue);
+    },
   );
 
   testWidgets('the play/pause glyph is the official 16dp size', (tester) async {

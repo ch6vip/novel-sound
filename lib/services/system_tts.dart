@@ -650,6 +650,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(_fail(failure));
   }
 
+  // Claimed before asynchronous startup so every close path (including a
+  // switch to another book) can stop this owner while the manifest loads.
+  String? _attachingOwner;
   String? _nativeOwner;
   Directory? _nativePlan;
   Map<String, int> _nativeSourceIndices = const {};
@@ -1372,6 +1375,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final active = await NativeNarration.snapshot();
       if (closed ||
+          _closeFuture != null ||
           (liveOnly &&
               !NarrationCheckpointStore.matchesLiveSession(
                 restoreCheckpoint!,
@@ -1393,7 +1397,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final directory = Directory(path);
       final manifest =
           jsonDecode(await File('$path/manifest.json').readAsString()) as Map;
-      if (manifest['bookId'] != book.bookId || closed) return false;
+      if (manifest['bookId'] != book.bookId || closed || _closeFuture != null) {
+        return false;
+      }
       if (liveOnly && manifest['owner'] != attachedOwner) return false;
       _validateNativeSources(manifest);
       final settings = manifest['preferences'] as Map?;
@@ -1419,6 +1425,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       };
       _lastPath = '独立后台朗读';
       _nativeOwner = manifest['owner'] as String;
+      _attachingOwner = null;
       _chapters = [
         for (final c in manifest['chapters'] as List)
           Chapter(
@@ -1430,6 +1437,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _logical = null;
       _spokenBase = 0;
       if (active?['owner'] == _nativeOwner) {
+        _preparedPlayback();
         await _pollNative();
         if (closed || _nativeOwner == null) return true;
       } else {
@@ -1461,8 +1469,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         }
         if (closed || _nativeOwner != manifest['owner']) return false;
         await _loadDormantChapter();
+        if (closed || _nativeOwner == null) return true;
       }
       await _syncReadAloudNativePolicy();
+      if (closed || _closeFuture != null || _nativeOwner == null) return true;
       _nativePoll?.cancel();
       _nativePoll = Timer.periodic(
         const Duration(milliseconds: 500),
@@ -1485,12 +1495,20 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _loadDormantChapter() async {
     final state = _nativeDormantState!;
-    index = state['chapter'] as int;
+    final chapterIndex = state['chapter'] as int;
     final data =
         jsonDecode(
-              await File('${_nativePlan!.path}/$index.json').readAsString(),
+              await File(
+                '${_nativePlan!.path}/$chapterIndex.json',
+              ).readAsString(),
             )
             as Map;
+    if (closed ||
+        _closeFuture != null ||
+        !identical(state, _nativeDormantState)) {
+      return;
+    }
+    index = chapterIndex;
     _text = data['text'] as String;
     _spokenTitleLength = _nativeTitleLength(data, _text);
     _readAloudPages = _nativePages(data, _text);
@@ -1787,6 +1805,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   ) async {
     bool current() =>
         !closed &&
+        _closeFuture == null &&
         _nativeOwner == owner &&
         identical(_nativeDormantState, dormant) &&
         attempt == _nativeResumeRevision;
@@ -1805,7 +1824,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       clip: completed ? 0 : dormant['clip'] as int,
       positionMs: completed ? 0 : dormant['positionMs'] as int,
     );
-    if (closed || _nativeOwner != owner) {
+    if (closed || _closeFuture != null || _nativeOwner != owner) {
       await NativeNarration.command(owner, 'stop');
       return;
     }
@@ -1815,6 +1834,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (!identical(_nativeDormantState, dormant)) return;
     }
     _nativeDormantState = null;
+    _preparedPlayback();
     await _pollNative();
   }
 
@@ -4044,6 +4064,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _lastPlayback = WeakReference(this);
       _lastReport = null;
     }
+    if (restoreCheckpoint?['nativeActive'] == true) {
+      _attachingOwner = restoreCheckpoint?['nativeOwner'] as String?;
+    }
     final startPaused = paused || !autoplay;
     _coldPaused = startPaused;
     final savedPreferences = restoreCheckpoint?['preferences'];
@@ -4228,6 +4251,14 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final liveOnly = paused && restoreCheckpoint?['nativeActive'] == true;
       if (isAndroidPlatform &&
           await _attachExistingNative(liveOnly: liveOnly)) {
+        // Only an explicit resume may start a saved plan. Attaching a live
+        // service preserves its actual play/pause state.
+        if (!paused &&
+            !closed &&
+            token == _generation &&
+            _nativeDormantState != null) {
+          await resume();
+        }
         return;
       }
       if (liveOnly || closed || token != _generation) {
@@ -6789,6 +6820,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _close() async {
     cancelNativePreparation();
+    final attaching = _attachingOwner;
+    _attachingOwner = null;
+    if (attaching != null && !nativeBackground) {
+      try {
+        // Android rejects the command if a different session now owns playback.
+        await NativeNarration.command(attaching, 'stop');
+      } catch (_) {
+        // A disconnected engine must not prevent local teardown.
+      }
+    }
     if (nativeBackground) await _leaveNative();
     _nativePoll?.cancel();
     _preparedPlayback();

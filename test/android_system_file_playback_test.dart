@@ -76,6 +76,7 @@ void main() {
   Map<String, dynamic> nativeCacheUsage = {};
   Map<String, dynamic> nativeCacheClear = {};
   Completer<bool>? nativeStartGate;
+  Completer<void>? snapshotGate;
   var nativeTime = 0;
   int? nativeSleepDeadline;
 
@@ -116,6 +117,7 @@ void main() {
     nativeOptions = null;
     nativeCacheUsage = {};
     nativeCacheClear = {};
+    snapshotGate = null;
     nativeStartGate = null;
     nativeTime = 0;
     nativeSleepDeadline = null;
@@ -230,6 +232,7 @@ void main() {
           ).create()).path;
         }
         if (call.method == 'nativeNarrationSnapshot') {
+          if (snapshotGate != null) await snapshotGate!.future;
           if (nativeState != null) {
             final remaining = nativeSleepDeadline == null
                 ? 0
@@ -350,6 +353,7 @@ void main() {
     PlaybackClock? clock,
     NarrationCheckpointStore? checkpointStore,
     Map<String, dynamic>? restoreCheckpoint,
+    void Function()? onStop,
     bool paused = false,
   }) async {
     final script = NarrationRoles(
@@ -387,7 +391,7 @@ void main() {
       clock: clock,
       checkpointStore: checkpointStore,
       restoreCheckpoint: restoreCheckpoint,
-      onStop: () {},
+      onStop: onStop ?? () {},
       httpRule: httpDefault ? LegadoHttpTtsStore.instance.selectedRule : null,
       httpSynthesizer: transport ?? http,
       httpCache: cache,
@@ -1888,6 +1892,130 @@ function synthesize(text,voice,params,opts,ctx) {
       expect(started['positionMs'], 765);
     },
   );
+
+  test(
+    'manual resume starts a dormant plan exactly once at its saved milliseconds',
+    () async {
+      final first = await launch(paused: true, nextBody: '第二章。');
+      await until(() => first.spokenText.isNotEmpty && !first.loading);
+      await first.prepareNativeBackground();
+      final plan = nativeState!['plan'] as String;
+      await first.close();
+      await File(
+        '$plan/position.json',
+      ).writeAsString(jsonEncode({'chapter': 1, 'clip': 0, 'positionMs': 765}));
+      nativeCalls.clear();
+      final restored = await launch(restoreCheckpoint: {'nativePlan': plan});
+      await until(
+        () =>
+            restored.nativeBackground &&
+            restored.wantPlay &&
+            nativeState != null &&
+            restored.spokenText == '第二章。',
+      );
+      final start =
+          nativeCalls
+                  .where((c) => c.method == 'nativeNarrationStart')
+                  .single
+                  .arguments
+              as Map;
+      expect(start['chapter'], 1);
+      expect(start['positionMs'], 765);
+      expect(nativeState!['wantPlay'], true);
+    },
+  );
+
+  for (final playing in [false, true]) {
+    test(
+      'live reconnect preserves playing=$playing and releases stale controls on replacement',
+      () async {
+        final first = await launch(paused: true);
+        await until(() => first.spokenText.isNotEmpty && !first.loading);
+        await first.prepareNativeBackground();
+        final live = Map<String, dynamic>.of(nativeState!)
+          ..['wantPlay'] = playing;
+        await first.close();
+        nativeState = live;
+        nativeCalls.clear();
+        var stops = 0;
+        final restored = await launch(
+          paused: true,
+          onStop: () => stops++,
+          restoreCheckpoint: {
+            'nativePlan': live['plan'],
+            'nativeActive': true,
+            'nativeOwner': live['owner'],
+            'bookId': live['bookId'],
+          },
+        );
+        await until(
+          () =>
+              restored.nativeBackground &&
+              restored.spokenText.isNotEmpty &&
+              restored.wantPlay == playing,
+        );
+        expect(
+          nativeCalls.where(
+            (c) =>
+                c.method == 'nativeNarrationStart' ||
+                c.method == 'nativeNarrationCommand',
+          ),
+          isEmpty,
+        );
+        nativeState = {...live, 'owner': 'new'};
+        await until(() => stops == 1);
+        await restored.close();
+        expect(nativeState?['owner'], 'new');
+        expect(restored.nativeBackground, isFalse);
+      },
+    );
+  }
+
+  for (final replaced in [true, false]) {
+    test(
+      'closing during attachment stops only the requested owner (replaced=$replaced)',
+      () async {
+        nativeState = {
+          'owner': 'old',
+          'bookId': 'file-book',
+          'plan': 'old-plan',
+        };
+        snapshotGate = Completer<void>();
+        final playback = await launch(
+          paused: true,
+          restoreCheckpoint: {
+            'nativePlan': 'old-plan',
+            'nativeActive': true,
+            'nativeOwner': 'old',
+            'bookId': 'file-book',
+          },
+        );
+        await until(
+          () => nativeCalls.any((c) => c.method == 'nativeNarrationSnapshot'),
+        );
+        if (replaced) nativeState!['owner'] = 'new';
+        await playback.close();
+        snapshotGate!.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(nativeState?['owner'], replaced ? 'new' : null);
+        expect(
+          nativeCalls
+              .where(
+                (c) =>
+                    c.method == 'nativeNarrationCommand' &&
+                    (c.arguments as Map)['action'] == 'stop',
+              )
+              .single
+              .arguments,
+          containsPair('owner', 'old'),
+        );
+        expect(
+          nativeCalls.where((c) => c.method == 'nativeNarrationStart'),
+          isEmpty,
+        );
+      },
+    );
+  }
 
   test('cancelled chapter export never starts native playback', () async {
     final gate = Completer<String>();

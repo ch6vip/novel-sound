@@ -21,14 +21,44 @@ Future<RecentListen?> loadRecentListen() async {
   if (saved != null && NarrationCheckpointStore.shouldOffer(saved, history)) {
     return RecentListen(narration: saved);
   }
-  if (audio == null) return null;
-  final entry = audio;
+  return audio == null
+      ? null
+      : audioHistoryRequest(audio, HiveAudioDownloadStore.instance);
+}
+
+RecentListen? audioHistoryRequest(
+  Map<String, dynamic> entry,
+  HiveAudioDownloadStore store,
+) {
   final bookId = historyContentId(entry);
   if (bookId.isEmpty) return null;
   final title = entry['title']?.toString() ?? '';
   final cover = entry['cover']?.toString() ?? '';
   return RecentListen(
     request: () async {
+      final tone = entry['toneId'];
+      final chapter = entry['chapterId'] ?? entry['episodeId'];
+      if (tone is String &&
+          tone.isNotEmpty &&
+          chapter is String &&
+          chapter.isNotEmpty) {
+        if (!store.isReady) await store.warmUp();
+        final book = await store
+            .resumeBook(bookId, tone, chapter)
+            .catchError((Object _) => null);
+        if (book != null) {
+          return AudioPage(
+            bookId: bookId,
+            title: title,
+            cover: cover,
+            chapters: book.chapters,
+            startIndex: book.chapters.indexWhere((c) => c.itemId == chapter),
+            initialToneId: tone,
+            preferDownloadedStart: true,
+            downloadStore: store,
+          );
+        }
+      }
       final volumes = await ApiClient.instance.directoryChapters(
         bookId,
         tab: '听书',

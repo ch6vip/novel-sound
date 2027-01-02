@@ -591,21 +591,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
 
   Future<void> stopTts(SystemTtsPlayback session) {
     final next = _queue.then((_) async {
-      if (!identical(_tts, session)) return;
-      // The close button can win the race with reading the native manifest.
-      // Android validates the owner before dispatching this command.
-      final saved = session.restoreCheckpoint;
-      if (!session.nativeBackground && saved?['nativeActive'] == true) {
-        try {
-          await NativeNarration.command(
-            saved!['nativeOwner'] as String,
-            'stop',
-          );
-        } catch (_) {
-          // The service may already have exited.
-        }
-      }
-      await _closeTts();
+      if (identical(_tts, session)) await _closeTts();
     });
     _queue = next.catchError((Object _) {});
     return next;

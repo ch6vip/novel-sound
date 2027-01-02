@@ -136,6 +136,7 @@ void main() {
     required FakeNativePlayer player,
     required List<String> loads,
     SubtitleLoader? subtitleLoader,
+    Completer<List<AudioVoice>>? slowVoices,
   }) => MaterialApp(
     home: AudioPage(
       bookId: 'book',
@@ -145,10 +146,12 @@ void main() {
         Chapter(itemId: '2', title: '第2章', volumeName: ''),
       ],
       initialToneId: 'toneA',
+      preferDownloadedStart: slowVoices != null,
       historyStore: MemoryReaderStore(),
       downloadStore: store,
       subtitleLoader: subtitleLoader,
-      voicesLoader: () async => const [],
+      voicesLoader: () =>
+          slowVoices?.future ?? Future.value(const <AudioVoice>[]),
       extrasLoader: (bookId) async => const AudioExtras(),
       sourceLoader: (itemId, {toneId}) async {
         loads.add('$itemId:$toneId');
@@ -761,6 +764,23 @@ void main() {
     expect(lookups, 1);
     expect(players, hasLength(1));
     expect(requests, isEmpty);
+  });
+
+  testWidgets('manual offline resume does not wait for voice discovery', (
+    tester,
+  ) async {
+    store.chapters['1|toneA'] = downloaded();
+    final slowVoices = Completer<List<AudioVoice>>();
+    final player = FakeNativePlayer();
+    final loads = <String>[];
+    await tester.pumpWidget(
+      app(player: player, loads: loads, slowVoices: slowVoices),
+    );
+    await waitForPlayback(tester, player);
+    expect(player.calls, contains(startsWith('create:file://')));
+    expect(loads, isEmpty);
+    slowVoices.complete([]);
+    await tester.pump();
   });
 
   testWidgets('a downloaded chapter plays the local file, not the network', (
