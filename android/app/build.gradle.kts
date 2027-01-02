@@ -202,6 +202,7 @@ dependencies {
     // up in the system media controls (Quick Settings card, lock screen, headset keys).
     implementation("androidx.core:core:1.17.0")
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.startup:startup-runtime:1.2.0")
 
     // Flutter integration_test brings an older runner into debugRuntimeClasspath.
     // AGP resolves the test APK consistently with its target app, so align both.
