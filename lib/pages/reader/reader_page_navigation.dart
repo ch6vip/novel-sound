@@ -1057,7 +1057,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       return;
     }
     _captureScrollProgress(updateTextOffset: true);
-    if (_epubOutline != null) {
+    if (_epubDocument != null) {
       _setState(() => _pinEpubTarget(layout.sourceOffsetForDisplay(start)));
     }
     await _persistProgress();

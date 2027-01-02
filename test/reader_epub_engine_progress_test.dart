@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,10 +8,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/book_epub_export.dart';
 import 'package:fqapp/services/imported_book_store.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
+import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_epub_surface.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
@@ -77,7 +82,20 @@ void main() {
               ),
             ],
           );
-          return store.importBytes(fileName: 'position.epub', bytes: bytes);
+          final result = await store.importBytes(
+            fileName: 'position.epub',
+            bytes: bytes,
+          );
+          if (paged) {
+            // A valid publication may have no logical table of contents.
+            final marker = File(
+              '${result.directory}/epub-document-v2/publication.json',
+            );
+            final data = jsonDecode(await marker.readAsString()) as Map;
+            data.remove('outline');
+            await marker.writeAsString(jsonEncode(data));
+          }
+          return result;
         }))!;
         final chapterIndex = paged ? 1 : 0;
         final id = book.chapters[chapterIndex].itemId;
@@ -165,7 +183,9 @@ void main() {
           expect(history.entry!['sourceTextLength'], greaterThan(target));
         }
 
-        Future<void> settings() async {
+        Future<void> openTool([
+          ReaderBottomTool tool = ReaderBottomTool.content,
+        ]) async {
           final rect = tester.getRect(find.byType(ReaderEpubSurface));
           await event('tap', {'x': rect.width / 2, 'y': rect.height / 2});
           await pumpReaderAndSettle(tester);
@@ -175,7 +195,7 @@ void main() {
               : tester
                     .widget<ReaderControls>(find.byType(ReaderControls))
                     .onToolSelected;
-          select!(ReaderBottomTool.content);
+          select!(tool);
           await pumpReaderAndSettle(tester);
         }
 
@@ -218,7 +238,7 @@ void main() {
         await checkHistory(487);
         if (!paged) {
           final fraction = history.entry!['progress'];
-          await settings();
+          await openTool();
           await choose(ReaderEpubEngine.text, 487);
           expect(history.entry!['progress'], fraction);
           final scroller = joined
@@ -244,7 +264,7 @@ void main() {
           return;
         }
         await page(3, 600, 800);
-        await settings();
+        await openTool();
         final oldSurface = surface();
         await choose(ReaderEpubEngine.web, 600);
         await page(5, 560, 680);
@@ -279,17 +299,40 @@ void main() {
         expect(prepared.last['offset'], 710);
         await page(3, 600, 800);
         await checkHistory(710);
-        await settings();
-        await choose(ReaderEpubEngine.flux, 710);
+        // The bookmark is on the restored page. Its exact character must
+        // replace the old pin even when the renderer reports no page turn.
+        await openTool(ReaderBottomTool.catalog);
+        await waitFor(
+          () => find.byType(ReaderDirectorySheet).evaluate().isNotEmpty,
+        );
+        final directory = tester.widget<ReaderDirectorySheet>(
+          find.byType(ReaderDirectorySheet),
+        );
+        expect(directory.epubOutline, isNull);
+        directory.onBookmarkSelected!(
+          ReaderBookmark(
+            bookId: book.id,
+            chapterId: id,
+            title: '第一章',
+            text: '窗前有书',
+            sourceOffset: 655,
+            createdAt: 1,
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        await page(3, 655, 800);
+        await checkHistory(655);
+        await openTool();
+        await choose(ReaderEpubEngine.flux, 655);
         prepared.clear();
         await event('error', {'message': '主引擎失败'});
         await waitFor(() => prepared.isNotEmpty);
         expect(surface().fluxPath, isNull);
-        expect(prepared.last['offset'], 710);
+        expect(prepared.last['offset'], 655);
         await page(2, 580, 815);
         await event('error', {'message': '备用引擎失败'});
         await waitFor(() => find.byType(ReaderPagedView).evaluate().isNotEmpty);
-        await checkHistory(710);
+        await checkHistory(655);
         await tester.pumpWidget(const SizedBox.shrink());
       },
       variant: TargetPlatformVariant.only(TargetPlatform.android),
