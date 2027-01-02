@@ -17,6 +17,9 @@ class _ReaderEpubPreparedChapter {
   // compatibility renderer. Evaluate at most once per prepared chapter.
   late final bool requiresWebInteractions =
       projection.media.isNotEmpty ||
+      chapter.layout.projectionSourceBlocks.any(
+        (b) => b.sourceText != b.displayText,
+      ) ||
       RegExp(
         r'<a\s[^>]*href\s*=',
         caseSensitive: false,
@@ -645,10 +648,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                 ReaderEpubEngine.from(_epubFeatures) != ReaderEpubEngine.web &&
                 !visualSpec.isVertical &&
                 marks.isEmpty &&
-                !prepared.requiresWebInteractions &&
-                surfaceLayout.projectionSourceBlocks.every(
-                  (b) => b.sourceText == b.displayText,
-                );
+                !prepared.requiresWebInteractions;
             return Stack(
               key: _selectionOverlayKey,
               fit: StackFit.expand,

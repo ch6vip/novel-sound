@@ -271,7 +271,12 @@ void main() {
           expect(lastSurface.fluxPath, endsWith('source.epub'));
           expect(last['fluxText'], contains('扉页'));
           commands.clear();
-          lastSurface.onError!('模拟 EpubFlux 失败');
+          await event({
+            'type': 'error',
+            'docKey': lastSurface.docKey,
+            'contentRevision': lastSurface.contentRevision,
+            'message': '模拟 EpubFlux 失败',
+          });
           await tester.pump();
           final backup = await waitForPreparation();
           expect(backup['docKey'], key(0));
@@ -283,7 +288,15 @@ void main() {
           lastSurface.onError!('迟到的失败');
           await tester.pump();
           expect(find.byType(ReaderEpubSurface), findsOneWidget);
-          web.onError!('模拟 WebView 失败');
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump(const Duration(seconds: 25));
+          expect(find.byType(ReaderEpubSurface), findsOneWidget);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump(const Duration(seconds: 21));
           await pumpReaderAndSettle(tester);
           expect(find.byType(ReaderEpubSurface), findsNothing);
           expect(history.entry?['chapterId'], ids[0]);

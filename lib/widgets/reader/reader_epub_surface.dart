@@ -249,10 +249,12 @@ class ReaderEpubSurface extends StatefulWidget {
   State<ReaderEpubSurface> createState() => _ReaderEpubSurfaceState();
 }
 
-class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
+class _ReaderEpubSurfaceState extends State<ReaderEpubSurface>
+    with WidgetsBindingObserver {
   MethodChannel? _channel;
   Timer? _deadline;
   bool _failed = false;
+  bool _awaitingPage = false;
   void _fail(String message) {
     if (!mounted || _failed) return;
     _failed = true;
@@ -262,12 +264,25 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
 
   void _armDeadline() {
     _deadline?.cancel();
-    _deadline = Timer(const Duration(seconds: 20), () => _fail('EPUB 首屏超时'));
+    _awaitingPage = true;
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) {
+      _deadline = Timer(const Duration(seconds: 20), () => _fail('EPUB 首屏超时'));
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // WebView may suspend JS while hidden. Give it a fresh foreground budget.
+    if (!_awaitingPage || _failed) return;
+    _deadline?.cancel();
+    if (state == AppLifecycleState.resumed) _armDeadline();
   }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _armDeadline();
   }
 
@@ -408,9 +423,11 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
             .where((b) => !b.block.isTitle || b.sourceText.isNotEmpty)
             .map((b) => b.sourceText)
             .join('\n'),
-      'html': widget.preparedHtml,
-      'projection': widget.projection,
-      'privateAssets': widget.privateAssets,
+      if (widget.fluxPath == null) ...{
+        'html': widget.preparedHtml,
+        'projection': widget.projection,
+        'privateAssets': widget.privateAssets,
+      },
       'sourceLength': widget.projection['sourceLength'],
       'offset': widget.initialTextOffset,
       if (joined) ...{
@@ -510,6 +527,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       widget.onEvent?.call(Map<String, dynamic>.from(data));
       switch (data['type']) {
         case 'position':
+          _awaitingPage = false;
           _deadline?.cancel();
           widget.onPosition(ReaderEpubPosition.fromJson(data));
           widget.controller?._ready(
@@ -616,6 +634,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _deadline?.cancel();
     if (identical(widget.controller?._channel, _channel)) {
       widget.controller?._channel = null;
