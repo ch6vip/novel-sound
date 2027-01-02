@@ -199,6 +199,8 @@ class MainActivity : FlutterActivity() {
         // target SDK 36 的 edge-to-edge 下已不生效（issue #176）。
         flutterEngine.installOnce { PlayerSystemUiPlugin() }
         flutterEngine.installOnce { SystemTtsPlugin() }
+        flutterEngine.installOnce { com.fqapp.fqapp.readaloud.ReadAloudBackgroundPlugin() }
+        flutterEngine.installOnce { com.fqapp.fqapp.readaloud.ReadAloudEffectPlugin() }
         flutterEngine.installOnce { OfflineTranscriptPlugin() }
         PlaybackRuntimeHost.installSleepShake(flutterEngine, applicationContext)
         flutterEngine.installOnce { SecureKeyPlugin() }
@@ -209,6 +211,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.installOnce { CloudLoginPlugin() }
         flutterEngine.installOnce { CloudStoragePlugin() }
         flutterEngine.installOnce { FanqieAccountPlugin() }
+        flutterEngine.installOnce { MusicSecurityVerificationPlugin() }
         flutterEngine.installOnce { LegadoWebViewPlugin() }
         // 官方系统分享是 Intent.ACTION_SEND；没有可分享的应用时回 false。
         flutterEngine.installOnce { SharePlugin() }

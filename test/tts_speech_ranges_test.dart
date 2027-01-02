@@ -120,6 +120,28 @@ void main() {
     ));
   });
 
+  test('从无声单引号对白内恢复时仍从下一个旁白字开始', () {
+    for (final silence in ["'…'", '‘……’', '「……」', '“🙂”']) {
+      final text = '“走！”$silence𠀀继续。';
+      final roles = NarrationRoles('book', 'c', text, null)..enabled = true;
+      roles.voices[NarrationRoles.narrator] = 'n';
+      for (final offset in [text.indexOf(silence), text.indexOf(silence) + 1]) {
+        final cue = nextNarrationCue(
+          text,
+          offset,
+          maxLength: 300,
+          roles: roles,
+        );
+        expect(cue, (
+          start: text.indexOf('𠀀'),
+          end: text.length,
+          line: null,
+          voice: 'n',
+        ));
+      }
+    }
+  });
+
   test('旧整章手动和推断角色按旧行号继承到 EPUB 子章节', () async {
     const prefix = '序言𠀀。\n';
     const body = '“停！！！”\n“……”\n“继续。”\n“走吧。”';

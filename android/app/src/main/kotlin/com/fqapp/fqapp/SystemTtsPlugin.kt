@@ -1,6 +1,7 @@
 package com.fqapp.fqapp
 
 import android.content.Context
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
@@ -18,7 +19,11 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
+import com.fqapp.fqapp.readaloud.ReadAloudPlaybackPolicy
+import com.fqapp.fqapp.readaloud.ReadAloudPhoneState
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -36,22 +41,132 @@ private const val PULSE_RELEASE_DELAY_MS = 350L
 private const val TTS_STALL_TIMEOUT_MS = 60_000L
 private const val TTS_STALL_POLL_MS = 15_000L
 
-class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+class SystemTtsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private lateinit var context: Context
     private lateinit var methods: MethodChannel
+    private var pcmMessenger: io.flutter.plugin.common.BinaryMessenger? = null
     private lateinit var events: EventChannel
     private val main = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private var tts: TextToSpeech? = null
     private var fileSynthesizer: TtsFileSynthesizer? = null
+    private var phoneState: ReadAloudPhoneState? = null
+    private var musicLibraryBridge: ReadAloudMusicLibraryBridge? = null
     private var currentEngine: String? = null
     private var speechRate = 1f
     private var speechPitch = 1f
     private var shaping = false
     private lateinit var resolveAsset: (String) -> String
     private var mixRequest: String? = null
-    private val music = NarrationLoop(setOf("dawn", "night", "mist"), ::onMixFailure)
+    private val music = NarrationLoop(setOf("dawn", "night", "mist"), ::onMixFailure, ::onMusicCompleted)
     private val ambience = NarrationLoop(setOf("rain", "surf", "grove"), ::onMixFailure)
+    private val musicPreview = NarrationLoop(emptySet(), ::onMusicPreviewFailure, { stopMusicPreview() })
+    private var musicOwner: String? = null
+    private var musicPage: String? = null
+    private var musicPageVisible = false
+    private var musicSessionActive = false
+    private var musicHostAudible = false
+    private var musicManualStart = false
+    private var musicLocalEnabled = false
+    private var musicPreviewActive = false
+    private var musicPreviewError: String? = null
+    private var musicTemporaryFocus: AudioFocusRequest? = null
+    private var musicTemporaryListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var musicFocusEpoch = 0
+
+    private fun bindMusicOwner(owner: String) {
+        if (musicOwner == owner) return
+        stopMusicPreview(false)
+        releaseMusicTemporaryFocus()
+        music.reset()
+        musicOwner = owner
+        musicPage = null
+        musicPageVisible = false
+        musicSessionActive = false
+        musicHostAudible = false
+        musicManualStart = false
+        musicLocalEnabled = false
+    }
+
+    private fun acceptsMusicOwner(owner: String?): Boolean = owner != null && owner == musicOwner
+
+    private fun musicHeaders(call: MethodCall): Map<String, String> {
+        val raw = call.argument<Map<*, *>>("headers") ?: return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for ((key, value) in raw) {
+            val name = key?.toString()?.takeIf { it.isNotBlank() && it.length <= 64 } ?: continue
+            val text = value?.toString()?.takeIf { it.length <= 1024 } ?: continue
+            result[name] = text
+        }
+        return result
+    }
+
+    private fun visibleMusicPage(page: String?): Boolean {
+        if (!musicPageVisible || page == null || page != musicPage) return false
+        val process = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(process)
+        return process.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestMusicTemporaryFocus(): Boolean {
+        if (focusGranted || ReadAloudPlaybackPolicy.ignoreAudioFocus) return true
+        if (musicTemporaryListener != null) return true
+        val epoch = ++musicFocusEpoch
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            if (change != AudioManager.AUDIOFOCUS_GAIN) main.post {
+                if (epoch != musicFocusEpoch) return@post
+                musicManualStart = false
+                stopMusicPreview(false)
+                music.hold()
+                releaseMusicTemporaryFocus()
+            }
+        }
+        val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val status = if (Build.VERSION.SDK_INT >= 26) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(listener, main).build()
+            musicTemporaryFocus = request
+            audio.requestAudioFocus(request)
+        } else audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (status != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            releaseMusicTemporaryFocus()
+            return false
+        }
+        musicTemporaryListener = listener
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseMusicTemporaryFocus() {
+        musicFocusEpoch++
+        val request = musicTemporaryFocus
+        val listener = musicTemporaryListener
+        musicTemporaryFocus = null
+        musicTemporaryListener = null
+        if (Build.VERSION.SDK_INT >= 26) request?.let { audio.abandonAudioFocusRequest(it) }
+        else listener?.let { audio.abandonAudioFocus(it) }
+    }
+
+    private fun stopMusicPreview(resume: Boolean = true) {
+        musicPreviewActive = false
+        musicPreview.reset()
+        if (resume) music.authorize(musicHostAudible || musicManualStart && musicPageVisible)
+        if (!musicManualStart) releaseMusicTemporaryFocus()
+    }
+
+    private fun onMusicPreviewFailure() {
+        musicPreviewError = "试听失败，请检查音频文件"
+        stopMusicPreview()
+        sink?.success(mapOf("type" to "mixMusicPreviewError", "owner" to musicOwner))
+    }
+
+    private fun onMusicCompleted(trackId: String) {
+        sink?.success(mapOf("type" to if (musicManualStart) "mixMusicManualCompleted" else "mixMusicCompleted",
+            "request" to mixRequest, "owner" to musicOwner, "trackId" to trackId))
+    }
 
     private fun onMixFailure() {
         silenceMix()
@@ -59,6 +174,10 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     private fun silenceMix() {
+        musicManualStart = false
+        musicHostAudible = false
+        stopMusicPreview(false)
+        releaseMusicTemporaryFocus()
         music.release()
         ambience.release()
     }
@@ -134,9 +253,12 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        phoneState = ReadAloudPhoneState(context) { type -> sink?.success(mapOf("type" to type)) }
+        musicLibraryBridge = ReadAloudMusicLibraryBridge(context, main)
         val assets = binding.flutterAssets
         resolveAsset = { assets.getAssetFilePathByName(it) }
         methods = MethodChannel(binding.binaryMessenger, "fqapp/system_tts")
+        pcmMessenger = binding.binaryMessenger
         events = EventChannel(binding.binaryMessenger, "fqapp/system_tts_events")
         methods.setMethodCallHandler(this)
         events.setStreamHandler(this)
@@ -154,8 +276,24 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         .distinctBy { it["package"] }.sortedBy { it["label"] }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (musicLibraryBridge?.handle(call, result) == true) return
         try {
             when (call.method) {
+                "readAloudPhonePermission" -> phoneState?.requestPermission(result) ?: result.success(false)
+                "readAloudPlaybackPolicy" -> {
+                    val owner = call.argument<String>("owner").orEmpty()
+                    require(owner.isNotBlank())
+                    if (call.argument<Boolean>("clear") == true) {
+                        ReadAloudPlaybackPolicy.clear(owner)
+                        phoneState?.clear(owner)
+                    } else {
+                        val ignore = call.argument<Boolean>("ignoreAudioFocus") == true
+                        if (ReadAloudPlaybackPolicy.ignoreAudioFocus != ignore) releaseFocus()
+                        ReadAloudPlaybackPolicy.update(owner, ignore, call.argument<Boolean>("wakeLock") == true)
+                        phoneState?.configure(owner, ignore && call.argument<Boolean>("pauseOnCall") == true)
+                    }
+                    result.success(null)
+                }
                 "fileSynthesisSupported" -> result.success(true)
                 "cancelFileSynthesis" -> {
                     fileSynthesizer?.cancel(call.argument<String>("id").orEmpty())
@@ -163,6 +301,14 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 }
                 "synthesizeFile" -> {
                     val worker = fileSynthesizer ?: TtsFileSynthesizer.android(context, main).also { fileSynthesizer = it }
+                    val path = call.argument<String>("pcmPath")
+                    val messenger = pcmMessenger
+                    val audio = if (path == null || messenger == null) null else
+                        ReadAloudPcmStreams.systemAudio(messenger, path) {
+                            if (pcmMessenger === messenger) {
+                                MethodChannel(messenger, "fqapp/read_aloud_file_pcm").invokeMethod("ready", path)
+                            }
+                        }
                     worker.synthesize(TtsFileSynthesizer.Spec(
                         call.argument<String>("id").orEmpty(),
                         call.argument<String>("text").orEmpty(),
@@ -170,7 +316,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                         call.argument<String>("voice"),
                         call.argument<Number>("rate")?.toFloat() ?: 1f,
                         call.argument<Number>("pitch")?.toFloat() ?: 1f,
-                    )) { file, error ->
+                    ), audio) { file, error ->
                         if (error != null) {
                             result.error(
                                 "file_synthesis_failed", error.message,
@@ -186,11 +332,141 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 "voices" -> queryVoices(call, result)
                 "preview" -> previewSpeech(call, result)
                 "initialize" -> initialize(call, result)
+                "narrationMusicVisible" -> {
+                    val owner = call.argument<String>("owner").orEmpty()
+                    val page = call.argument<String>("page").orEmpty()
+                    val visible = call.argument<Boolean>("visible") == true
+                    require(owner.isNotBlank() && page.isNotBlank())
+                    if (visible && musicOwner == null || visible && ReadAloudPlaybackPolicy.owner == owner) bindMusicOwner(owner)
+                    if (acceptsMusicOwner(owner) && (visible || page == musicPage)) {
+                        musicPage = page
+                        musicPageVisible = visible
+                        if (!visible) {
+                            stopMusicPreview()
+                            if (musicManualStart) {
+                                musicManualStart = false
+                                music.hold()
+                                releaseMusicTemporaryFocus()
+                            }
+                        }
+                    }
+                    result.success(null)
+                }
+                "narrationMusicState" -> {
+                    val owner = call.argument<String>("owner")
+                    result.success(if (owner != null && !acceptsMusicOwner(owner)) emptyMap<String, Any?>()
+                        else music.snapshot() + mapOf("owner" to musicOwner, "temporary" to musicManualStart,
+                            "preview" to musicPreview.snapshot(), "previewError" to musicPreviewError))
+                }
+                "prepareNarrationMusic", "playNarrationMusic" -> {
+                    require(acceptsMusicOwner(call.argument("owner")) && visibleMusicPage(call.argument("page"))) { "音乐页面已不可见或会话已变化" }
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    if (enabled && !musicLocalEnabled) music.setPaused(false, false)
+                    musicLocalEnabled = enabled
+                    if (!enabled && musicManualStart) {
+                        musicManualStart = false
+                        if (!musicPreviewActive) releaseMusicTemporaryFocus()
+                    }
+                    musicSessionActive = call.argument<Boolean>("sessionActive") == true
+                    if (call.method == "playNarrationMusic") {
+                        require(enabled) { "请先启用配乐" }
+                        stopMusicPreview(false)
+                        if (!musicSessionActive) {
+                            require(requestMusicTemporaryFocus()) { "其他应用正在使用音频" }
+                            musicManualStart = true
+                        }
+                        music.setPaused(false, false)
+                    }
+                    val path = call.argument<String>("path").orEmpty()
+                    val trackId = call.argument<String>("trackId").orEmpty()
+                    val volume = call.argument<Number>("volume")?.toFloat() ?: .22f
+                    val loop = call.argument<Boolean>("loop") == true
+                    val allowedToPlay = enabled && !musicPreviewActive && (musicHostAudible || musicManualStart)
+                    if (call.argument<Boolean>("online") == true) {
+                        music.updateRemote(context, path, trackId, musicHeaders(call), volume, loop, allowedToPlay)
+                    } else {
+                        music.updateLocal(context, path, trackId, volume, loop, allowedToPlay)
+                    }
+                    result.success(null)
+                }
+                "pauseNarrationMusic" -> {
+                    if (acceptsMusicOwner(call.argument("owner"))) {
+                        music.setPaused(true)
+                        musicManualStart = false
+                        if (!musicPreviewActive) releaseMusicTemporaryFocus()
+                    }
+                    result.success(null)
+                }
+                "previewNarrationMusic", "previewNarrationMusicCandidate" -> {
+                    require(acceptsMusicOwner(call.argument("owner")) && visibleMusicPage(call.argument("page"))) { "音乐页面已不可见或会话已变化" }
+                    val id = call.argument<String>("trackId").orEmpty()
+                    val state = musicPreview.snapshot()
+                    if (state["trackId"] == id && state["loading"] == true) stopMusicPreview()
+                    else if (state["trackId"] == id && state["playing"] == true) musicPreview.setPaused(true)
+                    else {
+                        if (state["trackId"] != id) stopMusicPreview(false)
+                        require(requestMusicTemporaryFocus()) { "其他应用正在使用音频" }
+                        musicPreviewError = null
+                        musicPreviewActive = true
+                        music.hold()
+                        musicPreview.setPaused(false, false)
+                        val previewVolume = call.argument<Number>("volume")?.toFloat() ?: .22f
+                        if (call.method == "previewNarrationMusic" && call.argument<Boolean>("online") == true) {
+                            musicPreview.updateRemote(context, call.argument<String>("path").orEmpty(), id,
+                                musicHeaders(call), previewVolume, false)
+                        } else {
+                            musicPreview.updateLocal(context, call.argument<String>("path").orEmpty(), id,
+                                previewVolume, false,
+                                referenceRoot = if (call.method == "previewNarrationMusicCandidate") call.argument<String>("rootUri") else null)
+                        }
+                    }
+                    result.success(null)
+                }
+                "stopNarrationMusicPreview" -> {
+                    if (acceptsMusicOwner(call.argument("owner"))) stopMusicPreview()
+                    result.success(null)
+                }
+                "seekNarrationMusic" -> {
+                    if (call.argument<String>("owner") == null || acceptsMusicOwner(call.argument("owner"))) {
+                        music.seek(call.argument<String>("trackId").orEmpty(), call.argument<Number>("position")?.toInt() ?: 0,
+                            call.argument<Number>("revision")?.toLong())
+                    }
+                    result.success(null)
+                }
                 "narrationMix" -> {
                     val gain = call.argument<Number>("musicVolume")?.toFloat() ?: 0f
                     val effect = call.argument<Number>("effectVolume")?.toFloat() ?: 0f
                     mixRequest = call.argument<String>("request")
-                    if (call.argument<Boolean>("http") != true && !focusGranted) {
+                    call.argument<String>("musicOwner")?.let(::bindMusicOwner)
+                    musicSessionActive = call.argument<Boolean>("musicSessionActive") == true
+                    if (musicSessionActive && musicManualStart) {
+                        musicManualStart = false
+                        releaseMusicTemporaryFocus()
+                    }
+                    val local = call.argument<String>("musicPath")
+                    val enabled = local != null
+                    if (enabled && !musicLocalEnabled) music.setPaused(false, false)
+                    musicLocalEnabled = enabled
+                    musicHostAudible = musicSessionActive &&
+                        (call.argument<Boolean>("musicHostPlaying") ?: (gain > 0f || effect > 0f)) && call.argument<Boolean>("hold") != true &&
+                        (call.argument<Boolean>("http") == true || focusGranted)
+                    if (!enabled && musicManualStart) {
+                        musicManualStart = false
+                        if (!musicPreviewActive) releaseMusicTemporaryFocus()
+                    }
+                    if (local != null) {
+                        val trackId = call.argument<String>("musicTrackId").orEmpty()
+                        val volume = if (musicHostAudible) gain else call.argument<Number>("musicVolumeSetting")?.toFloat() ?: gain
+                        val loop = call.argument<Boolean>("musicLoop") == true
+                        val allowedToPlay = !musicPreviewActive && (musicHostAudible || musicManualStart && musicPageVisible)
+                        if (call.argument<Boolean>("musicOnline") == true) {
+                            music.updateRemote(context, local, trackId, musicHeaders(call), volume, loop, allowedToPlay)
+                        } else {
+                            music.updateLocal(context, local, trackId, volume, loop, allowedToPlay)
+                        }
+                        if (call.argument<Boolean>("hold") == true || !musicHostAudible) ambience.hold()
+                        else ambience.update(context, call.argument("effect"), effect, resolveAsset)
+                    } else if (call.argument<Boolean>("http") != true && !focusGranted) {
                         silenceMix()
                     } else if (call.argument<Boolean>("hold") == true) {
                         music.hold()
@@ -260,7 +536,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 }
                 "stop" -> { stop(); result.success(null) }
                 "setRate" -> {
-                    val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+                    val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 5f)
                     val accepted = tts?.setSpeechRate(rate) == TextToSpeech.SUCCESS
                     if (accepted) speechRate = rate
                     if (accepted) result.success(null)
@@ -298,6 +574,12 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 else -> result.notImplemented()
             }
         } catch (_: Exception) {
+            if (call.method == "previewNarrationMusic" || call.method == "previewNarrationMusicCandidate") stopMusicPreview()
+            if (call.method == "playNarrationMusic") {
+                musicManualStart = false
+                music.hold()
+                releaseMusicTemporaryFocus()
+            }
             if (call.method == "initialize") shutdown()
             if (call.method == "narrationMix") silenceMix()
             if (call.method == "speak") stop()
@@ -313,7 +595,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
             result.error("no_engine", "未找到朗读引擎，请安装或重新选择系统 TTS 引擎", null)
             return
         }
-        val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+        val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 5f)
         val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
         val voiceName = call.argument<String>("voice")?.takeIf { it.isNotBlank() }
         pending = result
@@ -475,7 +757,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
             ?: "这是一段系统朗读试听，当前语速与音调已生效。"
         val requestedEngine = call.argument<String>("engine")?.takeIf { it.isNotBlank() }
         val voiceName = call.argument<String>("voice")?.takeIf { it.isNotBlank() }
-        val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+        val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 5f)
         val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
 
         releasePreviewTts()
@@ -650,6 +932,10 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     @Suppress("DEPRECATION")
     private fun requestFocus(): Boolean {
+        if (ReadAloudPlaybackPolicy.ignoreAudioFocus) {
+            focusGranted = true
+            return true
+        }
         if (focusGranted) return true
         // 临时丢失焦点时旧 request 仍在；用户主动恢复必须先弃掉旧 request，
         // 再按当前系统状态重新申请，不能沿用已经失效的监听器。
@@ -747,6 +1033,12 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        pcmMessenger = null
+        musicLibraryBridge?.close()
+        musicLibraryBridge = null
+        phoneState?.close()
+        phoneState = null
+        ReadAloudPlaybackPolicy.owner?.let { ReadAloudPlaybackPolicy.clear(it) }
         fileSynthesizer?.close()
         fileSynthesizer = null
         shutdown()
@@ -755,4 +1047,9 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)
     }
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) { phoneState?.attach(binding); musicLibraryBridge?.attach(binding) }
+    override fun onDetachedFromActivityForConfigChanges() { phoneState?.detach(); musicLibraryBridge?.detach(false) }
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) { phoneState?.attach(binding); musicLibraryBridge?.attach(binding) }
+    override fun onDetachedFromActivity() { phoneState?.detach(); musicLibraryBridge?.detach(true) }
 }

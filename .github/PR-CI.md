@@ -22,6 +22,8 @@
 
 PR 产物在 **PR validation** 运行页下载。Dart 分片由 Android 工作流承载，因此只有 Dart 测试时也能看到 Android 任务组，APK 和运行时会跳过。iOS 任务组可以只编译模拟器。
 
+Android 运行时任务执行主机 FFI 测试、JVM 单元测试并编译仪器测试。默认分支成功构建后可更新 Gradle 依赖缓存，PR 只读。自动检查不会安装或启动 Android 模拟器。朗读设备测试改为在默认分支手动运行 [Android narration device test](workflows/android-narration-device.yml)，需要[已连接的专用测试环境](../android/NATIVE_NARRATION.md)。
+
 六个 Dart 分片按文件大小、组件测试数量和每个文件的启动开销估算用时，优先分配耗时较长的文件。分片 0 还负责静态分析和集成入口编译。每次运行都会核对全部文件恰好被分配一次。清理已有用例时可参考[真实回归用例与失败记录](test-audit-2026-12.md)。
 
 **CI Gate** 汇总格式和五个平台工作流。要求 Dart 时，分片 0 到 5 必须分别报告测试成功。计划不完整，或计划内工作流及其 Dart、APK、Android 运行时、iOS 模拟器和真机任务失败、取消或意外跳过均不通过。PR 历史、EPUB、原生、插件和更新等专项工作流仍独立触发，合并前也要查看其结果。仓库的分支保护未自动修改。

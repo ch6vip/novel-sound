@@ -388,7 +388,7 @@ void main() {
         ),
       );
       await _flush(tester);
-      await tester.tap(find.byKey(open));
+      await _tapReadAloudControl(tester, open);
       await _flush(tester);
       SystemTtsPlayback active() =>
           tester.widget<TtsPlayerPage>(find.byType(TtsPlayerPage)).tts;
@@ -408,7 +408,7 @@ void main() {
       await pumpUntil(() => actions.isNotEmpty);
       expect(actions, ['play']);
       expect(ListeningSession.instance.playing, isTrue);
-      await tester.tap(find.byKey(open));
+      await _tapReadAloudControl(tester, open);
       await _flush(tester);
       expect(active().chapter.itemId, 'c2');
       expect(active().spokenOffset, offset);
@@ -430,7 +430,7 @@ void main() {
         ListenEngine.system,
       );
       await _flush(tester);
-      await tester.tap(find.byKey(open));
+      await _tapReadAloudControl(tester, open);
       await _flush(tester);
       expect(active().isHttpTts, isFalse);
       expect(active().chapter.itemId, 'c2');
@@ -482,17 +482,32 @@ void main() {
       ),
     );
     await _flush(tester);
-    await tester.tap(find.byKey(open));
+    const edge = ValueKey('audio-floating-edge-handle');
+    expect(find.byKey(edge), findsNothing);
+    final utterance =
+        calls.firstWhere((call) => call.method == 'speak').arguments as Map;
+    await messenger.handlePlatformMessage(
+      events.name,
+      const StandardMethodCodec().encodeSuccessEnvelope({
+        'type': 'start',
+        'id': utterance['id'],
+      }),
+      (_) {},
+    );
+    await _flush(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(edge), findsOneWidget);
+    await _tapReadAloudControl(tester, open);
     await _flush(tester);
     expect(find.byTooltip('收起朗读'), findsOneWidget);
     await tester.tap(find.byTooltip('收起朗读'));
     await _flush(tester);
-    // Officially TTS is an ordinary session: no separate bottom bar.
+    // The NG text session shares its controls with the expanded edge player.
     expect(find.byKey(toggle), findsOneWidget);
     expect(find.text('Local book'), findsNothing);
 
     calls.clear();
-    await tester.tap(find.byKey(toggle));
+    await _tapReadAloudControl(tester, toggle);
     await _flush(tester);
     expect(calls.any((call) => call.method == 'stop'), isTrue);
     expect(ListeningSession.instance.playing, isFalse);
@@ -703,6 +718,20 @@ Future<void> _flush(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 100));
   }
   await tester.pump();
+}
+
+Future<void> _tapReadAloudControl(WidgetTester tester, Key target) async {
+  const handle = ValueKey('audio-floating-edge-handle');
+  if (find.byKey(target).hitTestable().evaluate().isEmpty) {
+    // A dock transition completes before the handle receives input.
+    await tester.pump(const Duration(milliseconds: 721));
+    if (find.byKey(handle).hitTestable().evaluate().isNotEmpty) {
+      await tester.tap(find.byKey(handle));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 221));
+    }
+  }
+  await tester.tap(find.byKey(target));
 }
 
 class _Harness {
