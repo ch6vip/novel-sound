@@ -255,6 +255,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface>
   Timer? _deadline;
   bool _failed = false;
   bool _awaitingPage = false;
+  ({String key, int revision, int offset})? _restore;
   void _fail(String message) {
     if (!mounted || _failed) return;
     _failed = true;
@@ -466,6 +467,11 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface>
           if (apply) await channel.invokeMethod<void>('apply', options);
           if (prepare) {
             _lastLayoutRevision = -1;
+            _restore = (
+              key: key,
+              revision: revision,
+              offset: preparation['offset'] as int,
+            );
             await channel.invokeMethod<void>('command', preparation);
           }
           if (decorate) {
@@ -524,7 +530,17 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface>
       final layoutRevision = (data['layoutRevision'] as num?)?.toInt() ?? 0;
       if (layoutRevision < _lastLayoutRevision) return;
       _lastLayoutRevision = layoutRevision;
-      widget.onEvent?.call(Map<String, dynamic>.from(data));
+      final event = Map<String, dynamic>.from(data)..remove('restoredSource');
+      final restore = _restore;
+      if (restore != null && data['type'] == 'position') {
+        _restore = null;
+        if (restore.key == data['docKey'] &&
+            restore.revision == data['contentRevision'] &&
+            restore.offset >= 0) {
+          event['restoredSource'] = restore.offset;
+        }
+      }
+      widget.onEvent?.call(event);
       switch (data['type']) {
         case 'position':
           _awaitingPage = false;

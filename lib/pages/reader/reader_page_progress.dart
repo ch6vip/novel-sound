@@ -215,7 +215,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         if (!_scrollController.hasClients) return;
         final source = layout!.sourceOffsetForDisplay(_textOffset);
         _jumpScroll(restored.scroll);
-        if (_epubOutline != null) {
+        if (_epubDocument != null) {
           _captureScrollProgress();
           _pinEpubTarget(source);
         }
@@ -832,8 +832,7 @@ extension _ReaderPageProgress on _ReaderPageState {
       'maxScroll': max,
       'positionVersion': 2,
       'textOffset': sourceOffset,
-      if (layout != null && !_nativeEpub)
-        'sourceTextLength': layout.sourceTextLength,
+      if (layout != null) 'sourceTextLength': layout.sourceTextLength,
       'readingStartMs': ?startMs,
       'progress': progress,
       if (completed) 'completed': true,
@@ -887,7 +886,7 @@ extension _ReaderPageProgress on _ReaderPageState {
       );
     }
     if (_chapters.isEmpty) return 0;
-    if (_nativeEpub) {
+    if (_epubDocument != null && (index == null || index == _index)) {
       final layout = _chapterLayout;
       final fraction = layout != null && layout.sourceTextLength > 0
           ? layout.sourceOffsetForDisplay(_textOffset) / layout.sourceTextLength

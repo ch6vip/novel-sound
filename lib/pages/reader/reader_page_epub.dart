@@ -58,7 +58,7 @@ extension _ReaderPageEpub on _ReaderPageState {
 
   void _pinEpubTarget(int source) {
     final layout = _chapterLayout;
-    if (_epubOutline == null || layout == null) return;
+    if (_epubDocument == null || layout == null) return;
     _textOffset = layout.displayOffsetForSource(source);
     _epubTarget = (
       id: _chapter.itemId,
@@ -195,28 +195,53 @@ extension _ReaderPageEpub on _ReaderPageState {
     ++_epubWindowGeneration;
   }
 
-  void _fallbackEpub() {
-    final source = _chapterLayout?.sourceOffsetForDisplay(_textOffset) ?? 0;
+  // Carry one chapter-relative source position across all three renderers.
+  // Page numbers and pixel offsets are valid only in the outgoing viewport.
+  void _switchEpubRenderer({
+    required bool text,
+    required bool fluxFailed,
+    ReaderConfigValues? features,
+  }) {
+    final layout = _chapterLayout;
+    if (_progressReady && !_loading) {
+      _captureScrollProgress(updateTextOffset: true);
+      // Flush before detaching the old surface, even if the user closes the
+      // reader while the next renderer is still preparing its first page.
+      unawaited(_persistProgress(lifecycleFlush: true));
+    }
+    final source = layout == null || _loading || _needsRestore
+        ? null
+        : _pinnedSource(_chapter.itemId, _lastPosition, _pageIndex) ??
+              layout.sourceOffsetForDisplay(_textOffset);
+    _saveTimer?.cancel();
     _setState(() {
-      _savedPosition = {
-        'chapterId': _chapter.itemId,
-        'positionVersion': 2,
-        'textOffset': source,
-      };
-      _needsRestore = true;
-      _requestedStartAtEnd = _keepChapterEndAnchor;
-      // Falling back changes the renderer, not the book's reading order.
-      _useSavedEpubText = true;
-      _epubDocument?.stopVerification();
-      _epubWindowFuture = null;
+      if (features != null) _epubFeatures = features;
+      _fluxFailed = fluxFailed;
+      _useSavedEpubText = text;
       ++_engineGeneration;
+      ++_epubSeekRevision;
+      _epubPosition = null;
+      _epubPositionChapterId = null;
+      _epubTarget = null;
+      _progressReady = false;
+      if (source != null) {
+        _textOffset = layout!.displayOffsetForSource(source);
+        _savedPosition = {
+          'chapterId': _chapter.itemId,
+          'positionVersion': 2,
+          'textOffset': source,
+        };
+        _requestedStartAtEnd = _keepChapterEndAnchor;
+      }
+      if (!text) return;
+      if (source != null) _needsRestore = true;
+      _epubWindowFuture = null;
       _epubPreparedWindow = null;
       _epubProjectionLayout = null;
       _epubWindowShape = '';
       _epubPreparedChapters.clear();
       ++_epubWindowGeneration;
       _chapterLayout = null;
-      _progressReady = false;
     });
   }
 
@@ -224,13 +249,10 @@ extension _ReaderPageEpub on _ReaderPageState {
     if (!mounted || !_nativeEpub || generation != _engineGeneration) return;
     debugPrint('EPUB 引擎切换：$message');
     if (flux) {
-      _setState(() {
-        ++_engineGeneration;
-        _fluxFailed = true;
-      });
+      _switchEpubRenderer(text: false, fluxFailed: true);
       _showMessage('EpubFlux 加载失败，已切换到 WebView');
     } else {
-      _fallbackEpub();
+      _switchEpubRenderer(text: true, fluxFailed: true);
       _showEpubFallback();
     }
   }
@@ -738,7 +760,11 @@ extension _ReaderPageEpub on _ReaderPageState {
                       decorations: marks,
                       imageClick: _menuSettings.text('clickImgWay', '0') != '3',
                       onPosition: (_) {},
-                      onEvent: _onEpubEvent,
+                      onEvent: (event) {
+                        if (generation == _engineGeneration) {
+                          _onEpubEvent(event);
+                        }
+                      },
                       onError: (message) {
                         if (identical(_epubWindowFuture, future)) {
                           _engineFailed(generation, flux, message);
@@ -756,7 +782,7 @@ extension _ReaderPageEpub on _ReaderPageState {
     );
   }
 
-  void _onEpubPosition(ReaderEpubPosition position) {
+  void _onEpubPosition(ReaderEpubPosition position, int? restoredSource) {
     final layout = _chapterLayout;
     if (!mounted || layout == null || _loading) return;
     final previous = _epubPosition;
@@ -766,23 +792,20 @@ extension _ReaderPageEpub on _ReaderPageState {
       _epubPositionChapterId = _chapter.itemId;
       _pageIndex = position.pageIndex;
       _lastPosition = position.scroll;
-      final saved = first && _savedPosition?['chapterId'] == _chapter.itemId
-          ? (_savedPosition?['textOffset'] as int?)
-          : null;
-      final pinned = _pinnedSource(
-        _chapter.itemId,
-        position.scroll,
-        position.pageIndex,
-      );
-      if (saved != null &&
-          _epubOutline != null &&
-          saved >= position.textOffset &&
-          saved < position.endOffset) {
-        _pinEpubTarget(saved);
+      final anchor =
+          restoredSource ??
+          _pinnedSource(_chapter.itemId, position.scroll, position.pageIndex);
+      // A different layout often puts the requested character in the
+      // middle of a page. Retain it until the reader actually moves.
+      if (anchor != null &&
+          anchor >= position.textOffset &&
+          (anchor < position.endOffset ||
+              (anchor == layout.sourceTextLength &&
+                  anchor == position.endOffset))) {
+        _pinEpubTarget(anchor);
       } else {
-        _textOffset = layout.displayOffsetForSource(
-          pinned ?? position.textOffset,
-        );
+        _epubTarget = null;
+        _textOffset = layout.displayOffsetForSource(position.textOffset);
       }
       _lastMaxScroll = position.maxScroll;
       _progressReady = true;
@@ -862,14 +885,14 @@ extension _ReaderPageEpub on _ReaderPageState {
     switch (event['type']) {
       case 'requireWeb':
         if (!_fluxFailed) {
-          _setState(() {
-            ++_engineGeneration;
-            _fluxFailed = true;
-          });
+          _switchEpubRenderer(text: false, fluxFailed: true);
           _showMessage('已切换至 WebView，请再次长按选词');
         }
       case 'position':
-        _onEpubPosition(ReaderEpubPosition.fromJson(event));
+        _onEpubPosition(
+          ReaderEpubPosition.fromJson(event),
+          event['restoredSource'] as int?,
+        );
       case 'windowBoundary':
         if (_epubProjectionLayout != null) {
           _setState(() => _epubProjectionLayout = null);

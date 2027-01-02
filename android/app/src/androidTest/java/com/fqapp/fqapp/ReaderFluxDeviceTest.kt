@@ -68,9 +68,9 @@ class ReaderFluxDeviceTest {
                     "backgroundArgb" to -1, "textArgb" to -16777216),
             ))
         }
-        fun command(name: String): Map<*, *> {
+        fun command(name: String, offset: Int = 0): Map<*, *> {
             main {
-                val args = doc + mapOf("name" to name, "fluxText" to lines.joinToString("\n"))
+                val args = doc + mapOf("name" to name, "offset" to offset, "fluxText" to lines.joinToString("\n"))
                 val buffer = codec.encodeMethodCall(MethodCall("command", args))
                 buffer.flip()
                 checkNotNull(handler).onMessage(buffer) {}
@@ -91,6 +91,10 @@ class ReaderFluxDeviceTest {
             val next = command("next")
             check(next["pageIndex"] == 1 && next["offset"] == first["endOffset"])
             check(command("previous")["offset"] == 0)
+            val target = ((next["offset"] as Int) + (next["endOffset"] as Int)) / 2
+            val restored = command("prepare", target)
+            check(restored["pageIndex"] == 1)
+            check(target in (restored["offset"] as Int) until (restored["endOffset"] as Int))
         } finally {
             main { reader.dispose() }
             folder.deleteRecursively()

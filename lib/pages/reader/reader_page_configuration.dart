@@ -941,16 +941,18 @@ extension _ReaderPageConfiguration on _ReaderPageState {
   );
 
   Future<void> _reloadEpubLayoutSettings() async {
+    final document = _epubDocument;
     final features = await ReaderEpubLayoutPreferences.load(widget.bookId);
-    if (!mounted || _epubDocument == null) return;
+    if (!mounted || document == null || !identical(document, _epubDocument)) {
+      return;
+    }
     final text = ReaderEpubEngine.from(features) == ReaderEpubEngine.text;
-    _setState(() {
-      _epubFeatures = features;
-      _fluxFailed = false;
-      ++_engineGeneration;
-      if (!text) _useSavedEpubText = false;
-    });
-    if (text && _nativeEpub) _fallbackEpub();
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        (text && _useSavedEpubText)) {
+      _setState(() => _epubFeatures = features);
+      return;
+    }
+    _switchEpubRenderer(text: text, fluxFailed: false, features: features);
   }
 
   Future<void> _reloadReaderContentSettings() async {
