@@ -20,6 +20,7 @@ import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_tap_zones.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
+import 'package:fqapp/widgets/reader/reader_configurable_tips.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 import 'package:fqapp/widgets/system_insets_scope.dart';
@@ -401,20 +402,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('自定义页眉占用状态栏时说明原因并保留配置', (tester) async {
+  testWidgets('自定义页眉下可独立切换四种系统栏模式', (tester) async {
     await const ReaderPreferences(
-      style: ReaderConfigValues({'tipsConfigured': true, 'headerMode': 1}),
+      style: ReaderConfigValues(readerChapterTipsPreset),
     ).save();
     await openQuickSettings(tester);
-    expect(find.text('仅状态栏'), findsNothing);
-    expect(find.text('全部显示'), findsNothing);
-    await tester.tap(find.text('仅导航栏'));
-    await pumpReaderAndSettle(tester);
-    final request = calls.lastWhere((call) => call.method == 'setImmersive');
-    expect(request.arguments['showStatusBar'], isFalse);
-    expect(request.arguments['showNavigationBar'], isTrue);
-    expect(find.text('关闭自定义页眉信息后可显示状态栏'), findsOneWidget);
-    expect((await ReaderPreferences.load()).showSystemStatusBar, isTrue);
+    expect(find.text('关闭自定义页眉信息后可显示状态栏'), findsNothing);
+    expect(
+      calls
+          .lastWhere((c) => c.method == 'setImmersive')
+          .arguments['showStatusBar'],
+      isTrue,
+    );
+    for (final (label, status, navigation) in [
+      ('仅导航栏', false, true),
+      ('仅状态栏', true, false),
+      ('沉浸阅读', false, false),
+      ('全部显示', true, true),
+    ]) {
+      await tester.tap(find.text(label));
+      await pumpReaderAndSettle(tester);
+      final request = calls.lastWhere((c) => c.method == 'setImmersive');
+      expect(request.arguments['showStatusBar'], status);
+      final saved = await ReaderPreferences.load();
+      expect(saved.showSystemStatusBar, status);
+      expect(saved.showSystemNavigationBar, navigation);
+      expect(saved.style.integer('headerMode'), 1);
+      expect(saved.style.flag('tipsConfigured'), isTrue);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -963,6 +978,82 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
+
+  for (final mode in ReaderPageMode.values) {
+    testWidgets('$mode 自定义页眉与系统状态栏共存，横竖屏安全区只扣一次', (tester) async {
+      await ReaderPreferences(
+        pageMode: mode,
+        showSystemStatusBar: true,
+        showSystemNavigationBar: mode == ReaderPageMode.paged,
+        style: const ReaderConfigValues(readerChapterTipsPreset),
+      ).save();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 800);
+      addTearDown(tester.view.reset);
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          builder: (context, child) {
+            final data = MediaQuery.of(context);
+            final landscape = data.size.width > data.size.height;
+            final padding = landscape
+                ? const EdgeInsets.only(top: 24, right: 48)
+                : const EdgeInsets.only(top: 32);
+            return MediaQuery(
+              data: data.copyWith(
+                padding: padding,
+                viewPadding: padding,
+                displayFeatures: [
+                  ui.DisplayFeature(
+                    bounds: landscape
+                        ? const Rect.fromLTWH(8, 160, 28, 28)
+                        : const Rect.fromLTWH(145, 0, 100, 40),
+                    type: ui.DisplayFeatureType.cutout,
+                    state: ui.DisplayFeatureState.unknown,
+                  ),
+                ],
+              ),
+              child: child!,
+            );
+          },
+          home: _reader(),
+        ),
+      );
+      final header = find.byWidgetPredicate(
+        (w) => w is ReaderConfigurableTips && w.header,
+      );
+      for (final landscape in [false, true]) {
+        if (landscape) tester.view.physicalSize = const Size(800, 390);
+        await pumpReaderAndSettle(tester);
+        final bar = tester.getRect(header);
+        final body = tester.getRect(_surface);
+        expect(bar.top, landscape ? 24 : 40);
+        expect(bar.left, landscape ? 36 : 0);
+        expect(
+          bar.right,
+          landscape ? (mode == ReaderPageMode.paged ? 752 : 800) : 390,
+        );
+        expect(bar.height, greaterThan(0));
+        expect(body.top, bar.bottom);
+        expect(body.left, bar.left);
+        expect(body.right, bar.right);
+        if (mode == ReaderPageMode.paged) {
+          final view = tester.widget<ReaderPagedView>(
+            find.byType(ReaderPagedView),
+          );
+          expect(view.layout.spec.viewport, body.size);
+        }
+        expect(
+          calls
+              .lastWhere((c) => c.method == 'setImmersive')
+              .arguments['showStatusBar'],
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 
   testWidgets('横屏侧边三键导航不遮挡正文或菜单', (tester) async {

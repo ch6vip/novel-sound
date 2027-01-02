@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
@@ -14,6 +15,7 @@ import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
+import 'package:fqapp/widgets/reader/reader_configurable_tips.dart';
 import 'package:fqapp/widgets/reader/reader_page_curl.dart';
 import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -145,6 +147,64 @@ void main() {
       ),
     );
     await pumpReaderAndSettle(tester);
+  }
+
+  for (final style in [
+    ReaderPageTurnStyle.slide,
+    ReaderPageTurnStyle.cover,
+    ReaderPageTurnStyle.curl,
+  ]) {
+    testWidgets('${style.label}翻页前后和动画中自定义页眉都在状态栏下方', (tester) async {
+      await pumpFullPageReader(
+        tester,
+        style: style,
+        preferences: {
+          'reader_show_system_status_bar': true,
+          'reader_style_v1': jsonEncode(readerChapterTipsPreset),
+        },
+      );
+      final header = find.byWidgetPredicate(
+        (w) => w is ReaderConfigurableTips && w.header,
+      );
+      final body = tester.getRect(surfaceFinder);
+      expect(tester.getRect(header).top, safePadding.top);
+      expect(body.top, tester.getRect(header).bottom);
+      final gesture = await tester.startGesture(
+        body.centerRight - const Offset(20, 0),
+      );
+      await gesture.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(-120, 0));
+      await tester.pump();
+      // The curl also paints a reflected copy of the outgoing sheet on
+      // the back. Check the front of each page by its logical index.
+      for (final index in [0, 1]) {
+        final sheet = find
+            .descendant(
+              of: overlayFinder,
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is ReaderConfigurableTips &&
+                    w.header &&
+                    w.pageIndex == index,
+              ),
+            )
+            .first;
+        expect(tester.getRect(sheet).top, safePadding.top);
+        expect(tester.getRect(sheet).bottom, body.top);
+      }
+      await gesture.moveBy(const Offset(-150, 0));
+      await gesture.up();
+      await pumpReaderAndSettle(tester);
+      expect(overlayFinder, findsNothing);
+      expect(tester.getRect(surfaceFinder), body);
+      expect(tester.getRect(header).top, safePadding.top);
+      expect(
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
+        1,
+      );
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('仿真翻页将页眉、正文与页脚整页一起卷动，结束后恢复单状态栏', (tester) async {
