@@ -8,10 +8,10 @@ import java.io.RandomAccessFile
  * A reader can close and reopen at any byte offset without stopping synthesis,
  * which is required by Media3 probing, seeking and the queue's page pauses. */
 internal class NativeNarrationPcmStream(
-    val file: File,
+    override val file: File,
     private val limit: Long = 20L * 1024 * 1024,
     private val firstAudio: () -> Unit = {},
-) : AutoCloseable {
+) : NativeNarrationGrowingStream {
     private val lock = Object()
     private var storage: RandomAccessFile? = null
     private var sampleRate = 0
@@ -22,12 +22,13 @@ internal class NativeNarrationPcmStream(
     private var disposed = false
     private var announced = false
 
-    val hasAudio: Boolean get() = synchronized(lock) { announced }
-    val failed: Boolean get() = synchronized(lock) { failure != null || disposed }
-    val byteCount: Long get() = synchronized(lock) { if (storage == null) 0 else 44 + audioBytes }
+    override val hasAudio: Boolean get() = synchronized(lock) { announced }
+    override val failed: Boolean get() = synchronized(lock) { failure != null || disposed }
+    override val byteCount: Long get() = synchronized(lock) { if (storage == null) 0 else 44 + audioBytes }
+    override val mimeType: String get() = "audio/wav"
     // A provisional RIFF length is only for the decoder. Never use it to map
     // text progress, page edges or the persisted position to a fictitious time.
-    val durationMs: Long get() = synchronized(lock) {
+    override val durationMs: Long get() = synchronized(lock) {
         if (!finished || failure != null || sampleRate == 0 || channels == 0) 0
         else audioBytes * 1000 / (sampleRate * channels * 2)
     }
@@ -56,7 +57,7 @@ internal class NativeNarrationPcmStream(
         }
     }
 
-    fun offer(bytes: ByteArray) {
+    override fun offer(bytes: ByteArray) {
         var notify = false
         synchronized(lock) {
             if (disposed || finished || failure != null || bytes.isEmpty()) return
@@ -78,7 +79,7 @@ internal class NativeNarrationPcmStream(
         if (notify) firstAudio()
     }
 
-    fun finish() = synchronized(lock) {
+    override fun finish() = synchronized(lock) {
         if (disposed || finished || failure != null) return@synchronized
         if (!announced || audioBytes % (channels * 2) != 0L) {
             failLocked(IOException("系统语音流不完整"))
@@ -94,13 +95,13 @@ internal class NativeNarrationPcmStream(
         }
     }
 
-    fun fail(message: String) = synchronized(lock) { failLocked(IOException(message)) }
+    override fun fail(message: String) = synchronized(lock) { failLocked(IOException(message)) }
     private fun failLocked(error: IOException) {
         if (failure == null && !disposed) failure = error
         lock.notifyAll()
     }
 
-    fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int, cancelled: () -> Boolean = { false }): Int {
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int, cancelled: () -> Boolean): Int {
         require(position >= 0 && offset >= 0 && length >= 0 && offset <= buffer.size - length)
         if (length == 0) return 0
         synchronized(lock) {
@@ -123,7 +124,7 @@ internal class NativeNarrationPcmStream(
         }
     }
 
-    fun wakeReaders() = synchronized(lock) { lock.notifyAll() }
+    override fun wakeReaders() = synchronized(lock) { lock.notifyAll() }
 
     override fun close() = synchronized(lock) {
         if (disposed) return@synchronized

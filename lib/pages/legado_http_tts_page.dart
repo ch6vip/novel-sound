@@ -23,11 +23,17 @@ class LegadoHttpTtsPage extends StatefulWidget {
     this.synthesizer,
     this.preview,
     this.openRulesFile,
+    this.loadScriptOptions,
   });
 
   final LegadoHttpTtsSynthesizer? synthesizer;
   final LegadoHttpTtsPreview? preview;
   final Future<XFile?> Function()? openRulesFile;
+  final Future<List<LegadoTtsScriptOption>> Function(
+    LegadoHttpTtsRule rule, {
+    BackendRequest? cancellation,
+  })?
+  loadScriptOptions;
 
   @override
   State<LegadoHttpTtsPage> createState() => _LegadoHttpTtsPageState();
@@ -39,6 +45,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
   late final _preview = widget.preview ?? LegadoHttpTtsPreview();
   final _store = LegadoHttpTtsStore.instance;
   BackendRequest? _request;
+  BackendRequest? _optionsRequest;
   LegadoHttpTtsRule? _validated;
   String? _message;
   bool _loading = true;
@@ -62,6 +69,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
   void dispose() {
     _store.removeListener(_storeChanged);
     _request?.cancel();
+    _cancelScriptOptions();
     _editor.dispose();
     super.dispose();
   }
@@ -86,6 +94,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
   }
 
   void _edit(LegadoHttpTtsRule rule) {
+    if (!rule.scriptAllowed || rule.script.isEmpty) _cancelScriptOptions();
     final formatted = const JsonEncoder.withIndent('  ').convert(rule.toJson());
     _editor.text =
         utf8.encode(formatted).length <= LegadoHttpTtsRule.maxImportBytes
@@ -105,6 +114,8 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
   }
 
   Future<void> _loadScriptOptions(LegadoHttpTtsRule rule) async {
+    _optionsRequest?.cancel();
+    final request = _optionsRequest = BackendRequest();
     final generation = ++_optionsGeneration;
     final script = '${rule.id}\n${rule.script}';
     setState(() {
@@ -113,8 +124,13 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       _loadingOptions = true;
     });
     try {
-      final options = await LegadoTtsScript.options(rule);
+      final options =
+          await (widget.loadScriptOptions ?? LegadoTtsScript.options)(
+            rule,
+            cancellation: request,
+          );
       if (!mounted ||
+          request.isCancelled ||
           generation != _optionsGeneration ||
           _validated?.id != rule.id ||
           _validated?.script != rule.script ||
@@ -140,19 +156,32 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       }
     } catch (error) {
       if (mounted &&
+          !request.isCancelled &&
           generation == _optionsGeneration &&
           _validated?.id == rule.id &&
           _validated?.script == rule.script) {
         _report('脚本选项未能读取：${_errorMessage(error)}');
       }
     } finally {
+      if (identical(_optionsRequest, request)) _optionsRequest = null;
       if (mounted && generation == _optionsGeneration) {
         setState(() => _loadingOptions = false);
       }
     }
   }
 
+  void _cancelScriptOptions() {
+    _optionsGeneration++;
+    _optionsRequest?.cancel();
+    _optionsRequest = null;
+    _optionsLoad = null;
+    _optionsScript = null;
+    _scriptOptions = const [];
+    _loadingOptions = false;
+  }
+
   void _newRule() {
+    _cancelScriptOptions();
     _editor.text = const JsonEncoder.withIndent('  ').convert({
       'name': '我的在线朗读',
       'url':
@@ -258,6 +287,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
           return;
         }
         if (selected.contains(_validated?.id)) {
+          _cancelScriptOptions();
           _validated = null;
           _editor.clear();
         }
@@ -345,6 +375,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       if (current != null) {
         _edit(current);
       } else {
+        _cancelScriptOptions();
         _validated = null;
         _editor.clear();
       }
@@ -760,6 +791,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
         return;
       }
       _editor.clear();
+      _cancelScriptOptions();
       setState(() {
         _validated = null;
         _allowsLocal = false;
@@ -927,6 +959,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
                 hintText: '{"name":"...","url":"https://..."}',
               ),
               onChanged: (_) => setState(() {
+                _cancelScriptOptions();
                 _validated = null;
                 _allowsLocal = false;
                 _allowsScript = false;
@@ -946,6 +979,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
                 onChanged: _busy
                     ? null
                     : (value) => setState(() {
+                        _cancelScriptOptions();
                         _allowsScript = value == true;
                         _validated = null;
                       }),

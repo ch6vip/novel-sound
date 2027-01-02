@@ -8,6 +8,7 @@ import '../services/system_tts.dart';
 import '../widgets/home/home_design.dart';
 import 'audio_read_aloud_background.dart';
 import 'audio_read_aloud_cache.dart';
+import 'read_aloud_native_background_confirm.dart';
 import 'read_aloud_playback_options.dart';
 import 'read_aloud_surface.dart';
 
@@ -94,36 +95,24 @@ class _OptionsState extends State<_Options> {
       if (leaving) {
         await tts.leaveNativeBackground();
       } else {
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (dialog) => ReadAloudDialog(
-            title: const Text('启用独立后台朗读？'),
-            scrollable: true,
-            content: const Text(
-              '将暂停当前朗读并读取全书文本，在线书籍可能消耗流量。支持的音源可边合成边播放。\n\n'
-              '使用已保存的角色音色，暂不自动请求 AI 选音。背景音乐与音效暂停，切回普通朗读后可继续使用。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialog),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                key: const ValueKey('read-aloud-native-confirm'),
-                onPressed: () => Navigator.pop(dialog, true),
-                child: const Text('准备全书'),
-              ),
-            ],
-          ),
+        final destination = await tts.castSession.planDestination();
+        if (!mounted || tts.closed || tts != widget.tts) return;
+        final confirmed = await showReadAloudNativeBackgroundConfirmation(
+          context,
+          chapterCount: tts.book.chapters.length,
+          castDestination: destination,
         );
-        if (confirmed != true ||
+        if (confirmed == null ||
             !mounted ||
             tts != widget.tts ||
             !tts.canPrepareNativeBackground ||
             tts.nativeBackground) {
           return;
         }
-        await tts.prepareNativeBackground(autoplay: tts.wantPlay);
+        await tts.prepareNativeBackground(
+          autoplay: tts.wantPlay,
+          castDestination: confirmed.castDestination,
+        );
       }
     } catch (_) {
       if (mounted) {

@@ -80,7 +80,9 @@ internal class NativeNarrationScripts(
                 catch (waiting: TimeoutException) {
                     if (!dispatched && job.sent) {
                         dispatched = true
-                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+                        // A cold rule can need both options() and synthesize().
+                        // Each isolate allows 5s to initialize and 2s for user code.
+                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
                     }
                     if (System.nanoTime() >= deadline) {
                         throw TimeoutException(if (dispatched) "朗读脚本处理超时" else "朗读脚本引擎启动超时")
@@ -133,11 +135,15 @@ internal class NativeNarrationScripts(
         job.sent = true
         channel!!.invokeMethod("resolve", job.args, object : MethodChannel.Result {
             override fun success(result: Any?) = finish(result as? String)
-            override fun error(code: String, message: String?, details: Any?) = finish(null)
+            override fun error(code: String, message: String?, details: Any?) = finish(null, code)
             override fun notImplemented() = finish(null)
-            private fun finish(value: String?) {
+            private fun finish(value: String?, code: String? = null) {
                 if (pending.remove(key) !== job) return
-                if (value == null) job.result.completeExceptionally(IllegalStateException("朗读脚本执行失败"))
+                if (value == null) job.result.completeExceptionally(when (code) {
+                    "interpreter_timeout" -> TimeoutException("朗读脚本解释器启动超时")
+                    "execution_timeout" -> TimeoutException("朗读脚本执行超时")
+                    else -> IllegalStateException("朗读脚本执行失败")
+                })
                 else job.result.complete(value)
                 releaseWhenIdle()
             }

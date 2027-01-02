@@ -10,6 +10,7 @@ import 'package:fqapp/services/ai_reading/ai_credentials.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
+import 'package:fqapp/services/legado_http_tts_catalog.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
 import 'package:fqapp/services/read_aloud_casting.dart';
 import 'package:fqapp/services/reader_ai_features.dart';
@@ -558,6 +559,18 @@ void main() {
   test(
     'AI casting uses a numbered snapshot and obeys cancellation and consent',
     () async {
+      const speaker = HttpTtsOption(
+        'female',
+        '柔和女声',
+        gender: 'female',
+        language: 'zh-CN',
+        extra: {
+          'profile': {
+            'tone': '柔和',
+            'headers': {'Authorization': 'private-casting-credential'},
+          },
+        },
+      );
       final snapshot = ReadAloudCastingRequest.build(
         targets: const [
           ReadAloudCastTarget(
@@ -566,7 +579,8 @@ void main() {
             samples: ['你好。'],
           ),
         ],
-        voices: {'female': 'female 中文', 'male': 'male 中文'},
+        voices: {'female': castingVoiceLabel(speaker), 'male': 'male 中文'},
+        speakers: const {'female': speaker},
       );
       respond = (_) async => '{"a":[[1,1,0.9]]}';
       final destination = features.portraitDestination(
@@ -587,6 +601,19 @@ void main() {
         jsonDecode(requests.single.last['content'] as String)['r'][0]['name'],
         '林雨',
       );
+      final sent = requests.single.last['content'] as String;
+      final group = (jsonDecode(sent)['v'] as List).single as Map;
+      expect(group['language'], 'zh-CN');
+      expect(group['gender'], 'female');
+      expect(group['fields'], ['profile']);
+      expect(group['voices'], [
+        [
+          1,
+          '柔和女声',
+          {'tone': '柔和'},
+        ],
+      ]);
+      expect(sent, isNot(contains('private-casting-credential')));
       requests.clear();
       token.cancel();
       await expectLater(

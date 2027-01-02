@@ -4,11 +4,62 @@ import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.util.Base64
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationHttpTest {
+    @Test fun rawAudioPublishesAfterMimeValidationAndJsonEnvelopesStayOutOfTheSpool() = serve { server, url ->
+        val published = mutableListOf<Byte>()
+        server.createContext("/json") { exchange ->
+            val data = """{"data":{"audioUrl":"/audio"}}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { it.write(data) }
+        }
+        server.createContext("/audio") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "audio/mpeg")
+            exchange.sendResponseHeaders(200, audio.size.toLong())
+            exchange.responseBody.use { it.write(audio) }
+        }
+        assertArrayEquals(audio, NativeNarrationHttp.fetch(recipe("$url/json"),
+            onAudio = { published.addAll(it.toList()) }) {})
+        assertArrayEquals(audio, published.toByteArray())
+        published.clear()
+        assertThrows(IllegalArgumentException::class.java) {
+            NativeNarrationHttp.fetch(recipe("$url/audio").put("responseContentType", "audio/wav"),
+                onAudio = { published.addAll(it.toList()) }) {}
+        }
+        assertTrue("wrong MIME must not publish even a header", published.isEmpty())
+    }
+
+    @Test fun anUnpublishedPartialHeaderCanRetryAndResetsTheGrowthProbe() = serve { server, url ->
+        val count = AtomicInteger()
+        val frame = byteArrayOf(0xff.toByte(), 0xfb.toByte(), 0x54, 0) + ByteArray(188)
+        val data = frame + frame + frame
+        server.createContext("/retry") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "audio/mpeg")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            if (count.incrementAndGet() == 1) {
+                exchange.responseBody.write(data, 0, 1)
+                exchange.close()
+            } else exchange.responseBody.use { it.write(data) }
+        }
+        val root = Files.createTempDirectory("compressed-http-retry-").toFile()
+        val stream = NativeNarrationEncodedStream(File(root, "audio.part"))
+        try {
+            assertArrayEquals(data, NativeNarrationHttp.fetch(recipe("$url/retry").put("retry", 1),
+                onAudio = { stream.offer(it) }, streamReady = { stream.hasAudio },
+                beforeRequest = { stream.resetUnpublished() }) {})
+            assertEquals(2, count.get())
+            stream.finish(); assertTrue(stream.hasAudio); assertFalse(stream.failed)
+            assertEquals(data.size.toLong(), stream.byteCount)
+        } finally { stream.close(); root.deleteRecursively() }
+    }
+
     private val audio = byteArrayOf(73, 68, 51, 4)
     private fun serve(block: (HttpServer, String) -> Unit) {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

@@ -249,7 +249,7 @@ class NativePlayerPlugin internal constructor(
         var playWhenReadyIntent: Boolean = false,
         var decoderReleaseReasonHint: String? = null,
         var latestVideoCodecError: Exception? = null,
-        var pcmStream: NativeNarrationPcmStream? = null,
+        var pcmStream: NativeNarrationGrowingStream? = null,
     )
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -502,6 +502,20 @@ class NativePlayerPlugin internal constructor(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "readAloudOpenEncoded" -> {
+                if (!attachedToEngine) { result.success(null); return }
+                pcmBridge().openEncoded(call.argument<String>("bookId").orEmpty()) { result.success(it) }
+            }
+            "readAloudAppendEncoded" -> {
+                val bridge = readAloudPcm
+                val bytes = call.argument<ByteArray>("bytes")
+                if (!attachedToEngine || bridge == null || bytes == null) {
+                    result.success(mapOf("accepted" to false, "ready" to false, "mimeType" to null)); return
+                }
+                bridge.appendEncoded(call.argument<String>("path").orEmpty(), bytes) { accepted, ready, mime ->
+                    result.success(mapOf("accepted" to accepted, "ready" to ready, "mimeType" to mime))
+                }
+            }
             "readAloudOpenPcm" -> {
                 if (!attachedToEngine) { result.success(null); return }
                 pcmBridge().open(call.argument<String>("bookId").orEmpty(),
@@ -514,7 +528,7 @@ class NativePlayerPlugin internal constructor(
                 if (!attachedToEngine || bridge == null || bytes == null) { result.success(false); return }
                 bridge.append(call.argument<String>("path").orEmpty(), bytes) { result.success(it) }
             }
-            "readAloudEndPcm" -> {
+            "readAloudEndPcm", "readAloudEndEncoded" -> {
                 val bridge = readAloudPcm
                 if (!attachedToEngine || bridge == null) { result.success(false); return }
                 val path = call.argument<String>("path").orEmpty()
@@ -529,7 +543,7 @@ class NativePlayerPlugin internal constructor(
                     result.success(success)
                 }
             }
-            "readAloudReleasePcm" -> {
+            "readAloudReleasePcm", "readAloudReleaseEncoded" -> {
                 val bridge = readAloudPcm
                 if (bridge == null) { result.success(null); return }
                 bridge.release(call.argument<String>("path").orEmpty()) { success ->

@@ -151,7 +151,7 @@ class _RolesDrawerState extends State<_RolesDrawer>
             content: Text(
               '多角色朗读开始或进入新章节时，将缺少音色的角色姓名、性别、声龄、简介、短台词、附近短句和候选音色目录发送至\n'
               '${target.providerId} · ${target.modelId}\n${target.baseUrl}\n\n'
-              '每次请求可能收费。仅补齐空缺并自动保存，手动绑定优先。独立后台计划不自动请求。授权立即保存，可随时关闭。',
+              '每次请求可能收费。仅补齐空缺并自动保存，手动绑定优先。准备全书时须另行勾选本次选音。授权立即保存，可随时关闭。',
             ),
             actions: [
               TextButton(
@@ -271,12 +271,12 @@ class _RolesDrawerState extends State<_RolesDrawer>
   }
 
   List<String> _voiceSummaries(String name) {
-    final fixed = script.voices[name];
-    final stages = script.stageVoices[name];
-    if (fixed == null && script.stagedVoices && stages?.isNotEmpty == true) {
+    final fixed = script.roleVoice(name);
+    final stages = script.roleStageVoices(name);
+    if (fixed == null && script.stagedVoices && stages.isNotEmpty) {
       return [
         for (final stage in voiceStages)
-          if (stages![stage] case final voice?)
+          if (stages[stage] case final voice?)
             '$stage · ${_voiceSummary(voice, name)}',
       ];
     }
@@ -396,8 +396,8 @@ class _RolesDrawerState extends State<_RolesDrawer>
     if (!_active || _busy) return;
     _beginEditing();
     final current = stage == null
-        ? script.voices[name]
-        : script.stageVoices[name]?[stage];
+        ? script.roleVoice(name)
+        : script.roleStageVoices(name)[stage];
     final choice = await _chooseVoice(
       opener ?? context,
       stage == null ? name : '$name · $stage',
@@ -571,7 +571,7 @@ class _RolesDrawerState extends State<_RolesDrawer>
                   automaticStyle: _silhouetteStyle,
                   eink: p.eink,
                   isCurrent: () => _active && !_busy,
-                  voiceLabel: _label(script.voices[name], name),
+                  voiceLabel: _label(script.roleVoice(name), name),
                   onVoice: pick,
                   bookId: ordinary ? script.bookId : null,
                   chapterId: ordinary ? script.chapterId : null,
@@ -597,8 +597,10 @@ class _RolesDrawerState extends State<_RolesDrawer>
                       ListTile(
                         key: const ValueKey('read-aloud-role-fixed-voice'),
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('全书固定音色'),
-                        subtitle: Text(_label(script.voices[name], name)),
+                        title: Text(
+                          script.chapterGuest(name) ? '本章临时音色' : '全书固定音色',
+                        ),
+                        subtitle: Text(_label(script.roleVoice(name), name)),
                         trailing: const Icon(LucideIcons.chevron_right),
                         onTap: _active ? pick : null,
                       ),
@@ -613,7 +615,7 @@ class _RolesDrawerState extends State<_RolesDrawer>
                               },
                         child: Text(NarrationRoles.inheritLabel(name)),
                       ),
-                      if (ordinary) ...[
+                      if (ordinary && !script.chapterGuest(name)) ...[
                         Divider(color: p.line),
                         Text(
                           '阶段音色',
@@ -637,14 +639,15 @@ class _RolesDrawerState extends State<_RolesDrawer>
                             contentPadding: EdgeInsets.zero,
                             title: Text(stage),
                             subtitle: Text(
-                              script.stageVoices[name]?[stage] == null
+                              script.roleStageVoices(name)[stage] == null
                                   ? '沿用全书音色'
                                   : _label(
-                                      script.stageVoices[name]?[stage],
+                                      script.roleStageVoices(name)[stage],
                                       name,
                                     ),
                             ),
-                            trailing: script.stageVoices[name]?[stage] == null
+                            trailing:
+                                script.roleStageVoices(name)[stage] == null
                                 ? const Icon(LucideIcons.chevron_right)
                                 : IconButton(
                                     tooltip: '清除$stage音色',
@@ -653,8 +656,11 @@ class _RolesDrawerState extends State<_RolesDrawer>
                                         : () {
                                             if (!_active || _busy) return;
                                             setState(
-                                              () => script.stageVoices[name]
-                                                  ?.remove(stage),
+                                              () => script.bindStageVoice(
+                                                name,
+                                                stage,
+                                                null,
+                                              ),
                                             );
                                             update(() {});
                                           },
@@ -968,8 +974,8 @@ class _RolesDrawerState extends State<_RolesDrawer>
     final aliases = script.aliases.keys.where(
       (alias) => script.aliases[alias] == name,
     );
-    final assigned = script.voices[name] != null;
-    final stages = script.stageVoices[name]?.length ?? 0;
+    final assigned = script.roleVoice(name) != null;
+    final stages = script.roleStageVoices(name).length;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Semantics(
@@ -1064,7 +1070,9 @@ class _RolesDrawerState extends State<_RolesDrawer>
                               Text(
                                 [
                                   if (assigned)
-                                    script.automatic(name) ? '自动分配' : '手动固定'
+                                    script.roleVoiceAutomatic(name)
+                                        ? '自动分配'
+                                        : '手动固定'
                                   else if (stages > 0)
                                     '阶段配音'
                                   else

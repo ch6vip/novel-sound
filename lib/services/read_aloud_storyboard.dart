@@ -13,6 +13,8 @@ part 'compact_storyboard_protocol.dart';
 
 enum SpeechKind { dialogue, thought, narrator, temporary }
 
+enum StoryIdentityState { stable, pending }
+
 const voiceStages = ['童年', '少年', '青年', '中年', '老年'];
 typedef StoryUnit = ({int start, int end, String? suggestion});
 typedef StoryPart = ({SpeechKind kind, String speaker, String? stage});
@@ -1321,6 +1323,7 @@ class StoryboardChapter {
     required this.performances,
     required this.speakerProfiles,
     required this.aliasHints,
+    required this.identityStates,
     required this.revision,
   }) : parts = Map.unmodifiable(parts),
        units = List.unmodifiable(units),
@@ -1336,7 +1339,13 @@ class StoryboardChapter {
   final StoryStageEvidence? stageEvidence;
   final Map<String, StorySpeakerProfile> speakerProfiles;
   final List<StoryAliasHint> aliasHints;
+  final Map<String, StoryIdentityState> identityStates;
   final String revision;
+
+  // Legacy non-guest registrations used the same stable-candidate contract
+  // as today's R table. Missing metadata must preserve those identities.
+  StoryIdentityState identityState(String name) =>
+      identityStates[name] ?? StoryIdentityState.stable;
   String get displayTitle =>
       title.isEmpty ? '第 ${position.chapter + 1} 章' : title;
   int get unitCount => units.isEmpty
@@ -1412,6 +1421,13 @@ class StoryboardChapter {
           : null,
       speakerProfiles: _readSpeakerProfiles(value['speakerProfiles']),
       aliasHints: _readAliasHints(value['aliasHints']),
+      identityStates: Map.unmodifiable({
+        if (value['identityStates'] case final Map states)
+          for (final entry in states.entries)
+            if (entry.key is String)
+              for (final state in StoryIdentityState.values)
+                if (entry.value == state.name) entry.key as String: state,
+      }),
       revision: value['revision'] is String
           ? value['revision'] as String
           : value['signature'] as String,
@@ -1704,6 +1720,7 @@ class StoryboardCache {
     Map<int, StoryPerformance> performances = const {},
     Map<String, StorySpeakerProfile> speakerProfiles = const {},
     List<StoryAliasHint> aliasHints = const [],
+    Map<String, StoryIdentityState>? identityStates,
   }) async {
     // Revalidate callers before any persistent changes are made.
     source.decode(
@@ -1742,6 +1759,19 @@ class StoryboardCache {
         },
       if (aliasHints.isNotEmpty)
         'aliasHints': [for (final hint in aliasHints) hint.toJson()],
+      // NG registers new non-guest R entries as STABLE_CANDIDATE. Callers
+      // restoring provisional identities can retain their pending state.
+      'identityStates': {
+        for (final part in parts.values)
+          if (part.kind != SpeechKind.narrator &&
+              part.kind != SpeechKind.temporary)
+            part.speaker:
+                (identityStates == null
+                        ? StoryIdentityState.stable
+                        : identityStates[part.speaker] ??
+                              StoryIdentityState.pending)
+                    .name,
+      },
       if (stageEvidence != null)
         'stageEvidence': stageEvidence.verify(source, parts).toJson(),
       'parts': [

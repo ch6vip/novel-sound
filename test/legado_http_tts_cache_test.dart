@@ -39,6 +39,114 @@ void main() {
   );
 
   test(
+    'concurrent completions converge automatically after lease release',
+    () async {
+      final gate = Completer<LegadoHttpTtsAudio>();
+      var started = 0;
+      final allStarted = Completer<void>();
+      final pending = [
+        for (var i = 0; i < 8; i++)
+          cache.obtain(
+            bookId: 'book-$i',
+            key: 'clip',
+            cancellation: BackendRequest(),
+            synthesize: () {
+              if (++started == 8) allStarted.complete();
+              return gate.future;
+            },
+          ),
+      ];
+      await allStarted.future;
+      gate.complete(audio(30));
+      final clips = await Future.wait(pending);
+      try {
+        expect((await cache.usage()).totalBytes, 240);
+        final held = clips.last.retain();
+        try {
+          for (final clip in clips) {
+            clip.release();
+          }
+          // Usage joins the same IO queue without initiating another trim.
+          final settled = await cache.usage();
+          expect(settled.totalBytes, lessThanOrEqualTo(100));
+          expect(settled.pinnedBytes, 30);
+          expect(await held.file.exists(), isTrue);
+        } finally {
+          held.release();
+        }
+        expect((await cache.usage()).totalBytes, lessThanOrEqualTo(100));
+      } finally {
+        for (final clip in clips) {
+          clip.release();
+        }
+      }
+    },
+  );
+
+  for (final preserved in [false, true]) {
+    test(
+      'clear during publication maintenance respects preservation $preserved',
+      () async {
+        final maintenanceStarted = Completer<void>();
+        final finishMaintenance = Completer<void>();
+        var hold = true;
+        cache = LegadoHttpTtsCache(
+          directory: () async => dir,
+          maxBytes: 100,
+          externalBytes: () async {
+            if (hold) {
+              hold = false;
+              maintenanceStarted.complete();
+              await finishMaintenance.future;
+            }
+            return 0;
+          },
+        );
+        final request = BackendRequest();
+        HttpTtsCachedClip? returned;
+        final pending = cache
+            .obtain(
+              bookId: 'publishing',
+              key: 'clip',
+              cancellation: request,
+              synthesize: () async => audio(30),
+            )
+            .then((clip) => returned = clip);
+        final expected = preserved
+            ? null
+            : expectLater(pending, throwsA(isA<BackendRequestAborted>()));
+        try {
+          await maintenanceStarted.future;
+          final cleared = cache.clearBook(
+            'publishing',
+            preserveRequests: preserved ? {request} : {},
+          );
+          await Future<void>.delayed(Duration.zero);
+          finishMaintenance.complete();
+          if (preserved) {
+            final clip = await pending;
+            expect(clip.isValid, isTrue);
+            expect(await clip.file.exists(), isTrue);
+            expect((await cleared).deferredFiles, 1);
+            expect((await cache.usage()).pinnedBytes, 30);
+            clip.release();
+          } else {
+            await expected;
+            await cleared;
+            expect(returned, isNull);
+          }
+          final settled = await cache.usage();
+          expect(settled.totalBytes, 0);
+          expect(settled.pinnedBytes, 0);
+        } finally {
+          if (!finishMaintenance.isCompleted) finishMaintenance.complete();
+          returned?.release();
+        }
+      },
+    );
+  }
+
+  test(
     'invalidated audio is bypassed while existing leases are protected',
     () async {
       final old = await obtain('broken');

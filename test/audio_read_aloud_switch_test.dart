@@ -16,6 +16,7 @@ import 'package:fqapp/pages/audio_read_aloud_art.dart';
 import 'package:fqapp/pages/audio_read_aloud_view.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/read_aloud_caption.dart';
+import 'package:fqapp/pages/read_aloud_native_background_confirm.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -260,6 +261,11 @@ void main() {
     );
     expect(find.text('启用独立后台朗读？').hitTestable(), findsOneWidget);
     expect(find.text('准备全书').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('read-aloud-native-cast-once')),
+      findsNothing,
+    );
+    expect(find.text('此次准备不会请求 AI 选音。'), findsOneWidget);
     await _capture(tester, 'background-confirm');
     await useControl(tester, find.text('取消'));
     expect(find.text('启用独立后台朗读？'), findsNothing);
@@ -269,6 +275,116 @@ void main() {
     expect(spoken().length, before);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant({TargetPlatform.android}));
+
+  for (final mode in ['light', 'dark', 'eink', 'large']) {
+    testWidgets('background single-use casting stays opt-in in $mode', (
+      tester,
+    ) async {
+      await loadReadAloudPreviewFonts(tester);
+      const destination = (
+        providerId: 'casting-provider',
+        modelId: 'casting-model',
+        baseUrl: 'https://casting.example.invalid/v1',
+      );
+      final size = mode == 'large'
+          ? const Size(320, 700)
+          : const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      ReadAloudNativeBackgroundSelection? selection;
+      var completed = 0;
+      await pumpReaderWidget(
+        tester,
+        RepaintBoundary(
+          key: _boundary,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: _previewTheme(
+              AppTheme.createTheme(
+                mode == 'dark' ? Brightness.dark : Brightness.light,
+                einkMode: mode == 'eink',
+              ),
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(mode == 'large' ? 2.2 : 1),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () async {
+                    selection = await showReadAloudNativeBackgroundConfirmation(
+                      context,
+                      chapterCount: 2,
+                      castDestination: destination,
+                    );
+                    completed++;
+                  },
+                  child: const Text('打开后台确认'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final checkbox = find.byKey(
+        const ValueKey('read-aloud-native-cast-once'),
+      );
+      final confirm = find.byKey(const ValueKey('read-aloud-native-confirm'));
+      Future<void> open() async {
+        await useControl(tester, find.text('打开后台确认'));
+        expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
+      }
+
+      await open();
+      expect(find.textContaining(destination.providerId), findsOneWidget);
+      expect(find.textContaining(destination.modelId), findsOneWidget);
+      expect(find.textContaining(destination.baseUrl), findsOneWidget);
+      expect(find.textContaining('本次最多处理 2 章'), findsOneWidget);
+      expect(find.textContaining('少量短对白'), findsOneWidget);
+      expect(find.textContaining('可能按章收费'), findsOneWidget);
+      expect(find.textContaining('已有绑定保持不变'), findsOneWidget);
+      expect(find.textContaining('取消准备会保留'), findsOneWidget);
+      await _capture(tester, 'background-casting-$mode');
+      await useControl(tester, confirm);
+      expect(completed, 1);
+      expect(selection, isNotNull);
+      expect(selection!.castDestination, isNull);
+
+      await open();
+      await useControl(tester, checkbox);
+      expect(tester.widget<CheckboxListTile>(checkbox).value, isTrue);
+      await useControl(tester, checkbox);
+      await useControl(tester, confirm);
+      expect(completed, 2);
+      expect(selection!.castDestination, isNull);
+
+      await open();
+      await useControl(tester, checkbox);
+      await useControl(tester, find.text('取消'));
+      expect(completed, 3);
+      expect(selection, isNull);
+
+      await open();
+      await useControl(tester, checkbox);
+      expect(find.text('准备并单次选音'), findsOneWidget);
+      await useControl(tester, confirm);
+      expect(completed, 4);
+      expect(selection!.castDestination, destination);
+
+      await open();
+      await useControl(tester, find.text('取消'));
+      expect(completed, 5);
+      expect(selection, isNull);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant({TargetPlatform.android}));
+  }
 
   testWidgets('display switches persist and lock paging to cover', (
     tester,
@@ -1953,25 +2069,14 @@ Future<_Harness> _mount(
     await tester.binding.setSurfaceSize(null);
   });
   await loadReadAloudPreviewFonts(tester);
-  var theme = AppTheme.createTheme(
-    brightness,
-    style: style,
-    einkMode: einkModeNotifier.value,
-    oledMode: oledModeNotifier.value,
+  final theme = _previewTheme(
+    AppTheme.createTheme(
+      brightness,
+      style: style,
+      einkMode: einkModeNotifier.value,
+      oledMode: oledModeNotifier.value,
+    ),
   );
-  // The test engine uses Ahem for ListTile styles with no system family.
-  // In captures give them the same CJK fallback loaded for the body.
-  if (const String.fromEnvironment('AUDIO_READ_ALOUD_CAPTURE_DIR').isNotEmpty) {
-    final tile = theme.listTileTheme;
-    theme = theme.copyWith(
-      listTileTheme: tile.copyWith(
-        titleTextStyle: tile.titleTextStyle?.copyWith(fontFamily: 'Roboto'),
-        subtitleTextStyle: tile.subtitleTextStyle?.copyWith(
-          fontFamily: 'Roboto',
-        ),
-      ),
-    );
-  }
   await pumpReaderWidget(
     tester,
     RepaintBoundary(
@@ -2000,6 +2105,22 @@ Future<_Harness> _mount(
   app.players.single.emitPosition(const Duration(seconds: 1));
   await _flush(tester);
   return app;
+}
+
+ThemeData _previewTheme(ThemeData theme) {
+  // The test engine uses Ahem for ListTile styles with no system family.
+  // In captures give them the same CJK fallback loaded for the body.
+  if (const String.fromEnvironment('AUDIO_READ_ALOUD_CAPTURE_DIR').isEmpty) {
+    return theme;
+  }
+  final tile = theme.listTileTheme;
+  return theme.copyWith(
+    listTileTheme: tile.copyWith(
+      titleTextStyle: (tile.titleTextStyle ?? theme.textTheme.bodyLarge)
+          ?.copyWith(fontFamily: 'Roboto'),
+      subtitleTextStyle: tile.subtitleTextStyle?.copyWith(fontFamily: 'Roboto'),
+    ),
+  );
 }
 
 Future<void> _flush(WidgetTester tester) async {

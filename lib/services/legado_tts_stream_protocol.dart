@@ -11,12 +11,13 @@ class LegadoTtsStreamProtocol {
     required String text,
     required this.config,
     this.capturePcm = false,
+    this.captureEncoded = false,
   }) : marks = LegadoTtsSpeechMarksCollector(text);
   final Map<String, dynamic> config;
-  final bool capturePcm;
+  final bool capturePcm, captureEncoded;
   final LegadoTtsSpeechMarksCollector marks;
   final _audio = BytesBuilder(copy: false);
-  final _pendingPcm = BytesBuilder(copy: false);
+  final _pending = BytesBuilder(copy: false);
   BytesBuilder? _eventAudio;
   var audioBytes = 0;
   bool finished = false;
@@ -60,10 +61,17 @@ class LegadoTtsStreamProtocol {
     }
     _audio.add(data);
     audioBytes += data.length;
-    if (capturePcm && pcmFormat != null) _pendingPcm.add(data);
+    if (capturePcm && pcmFormat != null ||
+        captureEncoded && config['pcm'] == null) {
+      _pending.add(data);
+    }
   }
 
-  /// Other supported file formats keep their ordinary complete-audio path.
+  // Malformed PCM metadata must never fall through to the compressed decoder.
+  Uint8List takeEncodedChunk() => captureEncoded && config['pcm'] == null
+      ? Uint8List.fromList(_pending.takeBytes())
+      : Uint8List(0);
+
   ({int sampleRate, int channels})? get pcmFormat {
     final pcm = config['pcm'];
     if (pcm is! Map) return null;
@@ -86,10 +94,10 @@ class LegadoTtsStreamProtocol {
   Uint8List takePcmChunk() {
     final format = pcmFormat;
     if (!capturePcm || format == null) return Uint8List(0);
-    final bytes = _pendingPcm.takeBytes();
+    final bytes = _pending.takeBytes();
     final aligned = bytes.length - bytes.length % (format.channels * 2);
     if (aligned < bytes.length) {
-      _pendingPcm.add(Uint8List.sublistView(bytes, aligned));
+      _pending.add(Uint8List.sublistView(bytes, aligned));
     }
     // A playback consumer must not be able to mutate the final cached audio.
     return Uint8List.fromList(Uint8List.sublistView(bytes, 0, aligned));

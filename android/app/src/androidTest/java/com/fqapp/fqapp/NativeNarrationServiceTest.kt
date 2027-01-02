@@ -6,6 +6,11 @@ import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.test.platform.app.InstrumentationRegistry
 import io.flutter.embedding.engine.FlutterEngine
 import java.io.File
@@ -14,8 +19,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -29,7 +36,119 @@ class NativeNarrationServiceTest {
 
     @Test fun decoderPlaysWhilePcmSynthesisIsStillInProgress() = verifyStreamingPlayback()
 
-    @Test fun engineDestructionDoesNotCancelNativeNextChapterSynthesis() {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun compressedHttpAudioStartsBeforeEofAndPublishesCompleteCache() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        fun <T> main(block: () -> T): T {
+            val task = FutureTask(block)
+            instrumentation.runOnMainSync(task)
+            return task.get(10, TimeUnit.SECONDS)
+        }
+        val failure = AtomicReference<String?>()
+        fun await(message: String, check: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (System.nanoTime() < deadline) {
+                assertNull(message, failure.get())
+                if (main(check)) return
+                Thread.sleep(30)
+            }
+            assertTrue(message, main(check))
+        }
+        val bytes = instrumentation.context.assets.open("read_aloud_encoded/tone.mp3").use { it.readBytes() }
+        val id = "compressed-native-${UUID.randomUUID()}"
+        val socket = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val tail = CountDownLatch(1)
+        val server = FutureTask {
+            socket.accept().use { client ->
+                val request = client.getInputStream().bufferedReader().let { reader ->
+                    val first = reader.readLine()
+                    while (!reader.readLine().isNullOrEmpty()) { /* headers */ }
+                    first
+                }
+                val split = bytes.size * 4 / 5
+                client.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(bytes, 0, split); flush()
+                    check(tail.await(25, TimeUnit.SECONDS))
+                    write(bytes, split, bytes.size - split); flush()
+                }
+                request
+            }
+        }
+        val clip = NativeNarrationQueue.Clip(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray()).joinToString("") { "%02x".format(it) }, 0, 2,
+            JSONObject().put("kind", "http").put("text", "测试").put("method", "GET")
+                .put("url", "http://127.0.0.1:${socket.localPort}/compressed")
+                .put("headers", JSONObject()).put("allowLocalTarget", true).put("timeoutMs", 30_000).toString())
+        val audio = main { NativeNarrationAudio(context, Handler(Looper.getMainLooper()), bookId = id) }
+        val decoder = main {
+            buildPlayer(context, PlayerBuildOptions.forNarrationService(id, ThoughtAudioProcessor(1f, false, true))).also {
+                it.volume = 0f
+                it.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) { failure.set(error.errorCodeName) }
+                })
+            }
+        }
+        val first = CompletableFuture<File>()
+        val complete = CompletableFuture<File>()
+        val root = File(context.cacheDir, "native-narration/audio")
+        val scope = NativeNarrationCache.scope(id)
+        try {
+            Thread(server, "native-compressed-fixture").apply { isDaemon = true; start() }
+            main {
+                audio.retain(setOf(clip.key))
+                audio.obtain(clip) { file, error ->
+                    if (file == null) first.completeExceptionally(IllegalStateException(error)) else first.complete(file)
+                }
+            }
+            val spool = first.get(20, TimeUnit.SECONDS)
+            val stream = main { checkNotNull(audio.streaming(spool)) }
+            assertEquals("audio/mpeg", stream.mimeType)
+            main {
+                assertFalse(audio.cached(clip))
+                decoder.setMediaSource(nativeNarrationStreamingSource(spool, stream))
+                decoder.prepare(); decoder.playWhenReady = true
+                audio.awaitStreamingFile(spool) { file, error ->
+                    if (file == null) complete.completeExceptionally(IllegalStateException(error)) else complete.complete(file)
+                }
+            }
+            await("the real native HTTP producer must play MP3 before its withheld tail") {
+                decoder.isPlaying && decoder.currentPosition >= 250
+            }
+            assertEquals(1L, tail.count)
+            assertEquals(0L, stream.durationMs)
+            assertFalse(complete.isDone)
+            assertTrue(spool.length() < bytes.size)
+            tail.countDown()
+            assertEquals("GET /compressed HTTP/1.1", server.get(5, TimeUnit.SECONDS))
+            val cached = complete.get(20, TimeUnit.SECONDS)
+            assertArrayEquals("the native cache must preserve compressed bytes", bytes, cached.readBytes())
+            main {
+                assertTrue(audio.cached(clip))
+                decoder.stop()
+                decoder.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(cached)))
+                decoder.prepare(); decoder.playWhenReady = true
+            }
+            await("the complete-file path must also decode without a network request") {
+                decoder.isPlaying && decoder.currentPosition >= 250
+            }
+            main { decoder.stop(); audio.close() }
+            assertFalse("closing the native owner releases its growth file", spool.exists())
+            NativeNarrationCache.clearBook(root, scope)
+            assertTrue("clearing this isolated book removes its final cache", File(root, scope).listFiles().orEmpty().isEmpty())
+        } finally {
+            tail.countDown(); socket.close()
+            main { decoder.release(); audio.close() }
+            NativeNarrationCache.clearBook(root, scope)
+        }
+    }
+
+    @Test fun engineDestructionDoesNotCancelNativeNextChapterSynthesis() = verifyService(paginate = false)
+
+    @Test fun livePaginationPausesAndResumesAfterEngineDestruction() = verifyService(paginate = true)
+
+    private fun verifyService(paginate: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         fun <T> main(block: () -> T): T {
@@ -118,6 +237,37 @@ class NativeNarrationServiceTest {
             val wifiLock = service.javaClass.getDeclaredField("wifiLock").apply { isAccessible = true }
                 .get(service) as? android.net.wifi.WifiManager.WifiLock
             assertTrue("playback holds the CPU wake lock", lock.isHeld)
+            if (paginate) {
+                val configured = CountDownLatch(1)
+                val layout = NativeNarrationOptions(readByPage = true, wakeLock = true,
+                    pageChapterId = "0", pageRanges = listOf(0..0, 1..1))
+                main {
+                    service.configure(layout.toJson()) {
+                        error = it
+                        configured.countDown()
+                    }
+                }
+                assertTrue(configured.await(10, TimeUnit.SECONDS))
+                assertNull(error)
+                val saved = JSONObject(File(directory, "playback-options.json").readText())
+                assertEquals(layout, NativeNarrationOptions.fromJson(saved))
+                // This 12-second recording has two characters and no provider marks.
+                // The decoder must stop at the estimated midpoint, keeping play intent.
+                awaitState("layout change pauses inside the same recording") {
+                    val state = snapshot()
+                    state?.get("playing") == false && state["wantPlay"] == true &&
+                        state["loading"] == false && position() in 5900L..6900L
+                }
+                val pageEnd = main { position() }
+                awaitState("page two resumes from the page boundary") {
+                    snapshot()?.get("playing") == true && position() in (pageEnd + 150)..(pageEnd + 1800)
+                }
+                assertEquals(0, main { snapshot()?.get("chapter") })
+                main { service.command("stop") }
+                awaitState("page test releases native service") { NativeNarrationService.instance == null }
+                assertFalse(lock.isHeld)
+                return
+            }
             main { service.command("pause") }
             val pausedAt = main { position() }
             assertTrue("pause preserves an in-file position", pausedAt >= 1500)

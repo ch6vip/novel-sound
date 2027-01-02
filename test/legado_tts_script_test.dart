@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,121 @@ void main() {
     expect(request['timeoutMs'], 12000);
     expect(request['retry'], 2);
   });
+  test('解释器就绪后仍限制脚本执行时间，超时后可再次运行', () async {
+    LegadoHttpTtsRule engine(String body) => LegadoHttpTtsRule.fromJson({
+      'name': '运行时限',
+      'url': 'https://tts.example.org/',
+      'script': 'function options(){$body}',
+    }).copyWith(scriptAllowed: true);
+    await expectLater(
+      LegadoTtsScript.options(engine('while(true) {}')),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, 'message', '朗读脚本执行超时'),
+      ),
+    );
+    expect(await LegadoTtsScript.options(engine('return [];')), isEmpty);
+  });
+
+  test('运行中的脚本选项可取消并清理两段计时器', () async {
+    final cancellation = BackendRequest();
+    addTearDown(cancellation.cancel);
+    final running = Completer<void>();
+    final timers = <Timer>[];
+    final engine = LegadoHttpTtsRule.fromJson({
+      'id': 'running-options-cancellation',
+      'name': '运行中取消',
+      'url': 'https://tts.example.org/',
+      'script': 'function options(){while(true) {}}',
+    }).copyWith(scriptAllowed: true);
+    final result = runZoned(
+      () => LegadoTtsScript.options(engine, cancellation: cancellation),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          final timer = parent.createTimer(zone, duration, callback);
+          timers.add(timer);
+          if (duration == const Duration(seconds: 2) && !running.isCompleted) {
+            running.complete();
+          }
+          return timer;
+        },
+      ),
+    );
+    final completed = expectLater(
+      result,
+      throwsA(isA<BackendRequestAborted>()),
+    );
+    await running.future.timeout(const Duration(seconds: 6));
+    cancellation.cancel();
+    await completed.timeout(const Duration(seconds: 1));
+    expect(timers, hasLength(2));
+    expect(timers.every((timer) => !timer.isActive), isTrue);
+    final working = LegadoHttpTtsRule.fromJson({
+      ...engine.toJson(),
+      'script': 'function options(){return [];}',
+    }).copyWith(scriptAllowed: true);
+    expect(await LegadoTtsScript.options(working), isEmpty);
+  });
+
+  for (final leave in [true, false]) {
+    testWidgets('读取脚本选项时${leave ? '关闭页面' : '新建规则'}会取消解释器与计时器', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = LegadoHttpTtsStore.instance..resetForTest();
+      final preferences = AudioPreferences.instance..resetForTest();
+      addTearDown(store.resetForTest);
+      addTearDown(preferences.resetForTest);
+      final engine = LegadoHttpTtsRule.fromJson({
+        'id': 'page-options-cancel-$leave',
+        'name': '选项加载取消',
+        'url': 'https://tts.example.org/',
+        'script': 'function options(){while(true) {}}',
+      }).copyWith(scriptAllowed: true);
+      await store.load();
+      await store.saveRule(engine, select: true);
+      BackendRequest? activeRequest;
+      final timers = <Timer>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LegadoHttpTtsPage(
+            loadScriptOptions: (rule, {cancellation}) {
+              activeRequest = cancellation;
+              return runZoned(
+                () => LegadoTtsScript.options(rule, cancellation: cancellation),
+                zoneSpecification: ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+                    final timer = parent.createTimer(zone, duration, callback);
+                    timers.add(timer);
+                    return timer;
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      for (var i = 0; i < 300 && timers.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(find.text('正在读取脚本选项…'), findsOneWidget);
+      expect(activeRequest, isNotNull);
+      expect(activeRequest!.isCancelled, isFalse);
+      expect(timers.any((timer) => timer.isActive), isTrue);
+      if (leave) {
+        await tester.pumpWidget(const SizedBox());
+      } else {
+        await tester.tap(find.byKey(const ValueKey('http-tts-new')));
+        await tester.pump();
+        expect(find.text('正在读取脚本选项…'), findsNothing);
+      }
+      await tester.pump();
+      expect(activeRequest!.isCancelled, isTrue);
+      expect(timers.every((timer) => !timer.isActive), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
   const source = """
 function options(){return [{key:'model',defaultValue:'fallback'}];}
 function voices(opts,ctx){return [{id:'abc',name:opts.model+ctx.engine.name}];}

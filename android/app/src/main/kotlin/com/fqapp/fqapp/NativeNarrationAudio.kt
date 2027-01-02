@@ -37,7 +37,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
     }
     private val synth = TtsFileSynthesizer.android(context, handler, "native-narration/staging")
     private val scripts = NativeNarrationScripts(context.applicationContext, handler, manifest)
-    private class Streaming(val key: String, val pcm: NativeNarrationPcmStream, val cancel: NativeNarrationQueue.Cancel) {
+    private class Streaming(val key: String, val pcm: NativeNarrationGrowingStream, val cancel: NativeNarrationQueue.Cancel) {
         var published = false
         var completed = false
         var file: File? = null
@@ -143,18 +143,18 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
             if (streaming?.published != true) done(destination, null)
             prune()
         }
-        fun newStream(): NativeNarrationPcmStream? {
+        fun newStream(encoded: Boolean = false): NativeNarrationGrowingStream? {
             // Full-source balancing measures the complete clip before gain is
             // chosen. That setting intentionally retains its ordinary file path.
             if (recipe.optBoolean("balance")) return null
             var spool: File? = null
             return try {
-                lateinit var value: NativeNarrationPcmStream
+                lateinit var value: NativeNarrationGrowingStream
                 // Registration protects this WAV before any cache maintenance
                 // or platform-thread publication can observe it.
                 val file = NativeNarrationCache.createStream(root, scope)
                 spool = file
-                value = NativeNarrationPcmStream(file, LIMIT) {
+                val first: () -> Unit = {
                     handler.post {
                         val stream = streaming
                         if (!cancelled.get() && !closed && stream != null && !stream.published &&
@@ -164,6 +164,8 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                         }
                     }
                 }
+                value = if (encoded) NativeNarrationEncodedStream(file, LIMIT, first)
+                    else NativeNarrationPcmStream(file, LIMIT, first)
                 val source = Streaming(clip.key, value, cancel)
                 streaming = source
                 // HTTP producers create their spool on a worker. Only the
@@ -187,7 +189,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                     val task: () -> Unit = task@{
                         pendingSynthesis = null
                         if (cancelled.get() || closed) { synthesizing = false; drainSynthesis(); return@task }
-                        val pcm = newStream()
+                        val pcm = newStream() as? NativeNarrationPcmStream
                         val callback = pcm?.let { value -> object : TtsFileSynthesizer.Audio {
                             override fun begin(sampleRate: Int, encoding: Int, channels: Int) = value.begin(sampleRate, encoding, channels)
                             override fun available(bytes: ByteArray) = value.offer(bytes)
@@ -259,14 +261,15 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                         val rate = configuration?.let { it.optInt("sampleRate", it.optInt("sample_rate")) } ?: 0
                         val channels = configuration?.optInt("channels", 1) ?: 1
                         val bits = configuration?.let { it.optInt("bitsPerSample", it.optInt("bits_per_sample", 16)) } ?: 0
-                        val pcm = if (rate in 8_000..192_000 && channels in 1..2 && bits == 16) newStream()?.also {
-                            it.begin(rate, 2, channels)
-                        } else null
+                        val pcm = if (rate in 8_000..192_000 && channels in 1..2 && bits == 16)
+                            (newStream() as? NativeNarrationPcmStream)?.also { it.begin(rate, 2, channels) }
+                            else if (configuration == null) newStream(encoded = true) else null
                         val marks = NativeNarrationSpeechMarks(recipe.optString("text"))
-                        val bytes = NativeNarrationHttp.fetch(request, marks, onAudio = pcm?.let { value -> { bytes -> value.offer(bytes) } }, trackCancel = { action ->
+                        val bytes = NativeNarrationHttp.fetch(request, marks, onAudio = pcm?.let { value -> { bytes -> value.offer(bytes) } }, streamReady = { pcm?.hasAudio == true }, trackCancel = { action ->
                             socketCancel.set(action)
                             if (cancelled.get()) action()
                         }, beforeRequest = {
+                            (pcm as? NativeNarrationEncodedStream)?.resetUnpublished()
                             NativeNarrationRequestBudget.shared.await(recipe.optString("budgetSource"),
                                 recipe.optInt("budgetCount"), recipe.optInt("budgetMilliseconds")) { cancelled.get() || closed }
                         }) { next ->
@@ -295,7 +298,11 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                         val message = when (failure) {
                             is java.util.concurrent.TimeoutException ->
                                 if (failure.message == "朗读脚本引擎启动超时") "朗读脚本引擎启动超时" else "朗读脚本处理超时"
-                            is java.util.concurrent.ExecutionException -> "朗读脚本执行失败，请检查音源配置"
+                            is java.util.concurrent.ExecutionException -> when ((failure.cause as? java.util.concurrent.TimeoutException)?.message) {
+                                "朗读脚本解释器启动超时" -> "朗读脚本解释器启动超时"
+                                "朗读脚本执行超时" -> "朗读脚本执行超时"
+                                else -> "朗读脚本执行失败，请检查音源配置"
+                            }
                             is IllegalArgumentException, is org.json.JSONException, is NoSuchElementException ->
                                 "朗读规则、授权或返回格式无效，请重新检查音源"
                             else -> "在线朗读失败，请检查服务或网络"
@@ -360,7 +367,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
         NativeNarrationCache.retain(root, leaseOwner, scope, emptySet())
         prune()
     }
-    fun streaming(file: File): NativeNarrationPcmStream? = streams.values.firstOrNull { it.pcm.file == file }?.pcm
+    fun streaming(file: File): NativeNarrationGrowingStream? = streams.values.firstOrNull { it.pcm.file == file }?.pcm
     override fun awaitComplete(file: File, done: (File?, String?) -> Unit): NativeNarrationQueue.Cancel {
         if (streams.values.none { it.pcm.file == file }) {
             done(file, null)
@@ -386,7 +393,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
         }
         listeners.forEach { it(file, error) }
     }
-    private fun closeStream(pcm: NativeNarrationPcmStream) {
+    private fun closeStream(pcm: NativeNarrationGrowingStream) {
         try { pcm.close() } finally { NativeNarrationCache.releaseStream(pcm.file) }
     }
     private fun drainSynthesis() {
@@ -418,10 +425,14 @@ internal object NativeNarrationHttp {
 
     fun fetch(recipe: JSONObject, marks: NativeNarrationSpeechMarks? = null,
         onAudio: ((ByteArray) -> Unit)? = null, trackCancel: ((() -> Unit) -> Unit)? = null,
+        streamReady: (() -> Boolean)? = null,
         beforeRequest: () -> Unit = {}, track: (Call) -> Unit): ByteArray {
         var delivered = false
         val publish = onAudio?.let { target -> { bytes: ByteArray ->
-            if (bytes.isNotEmpty()) { delivered = true; target(bytes) }
+            if (bytes.isNotEmpty()) {
+                target(bytes)
+                delivered = delivered || (streamReady?.invoke() ?: true)
+            }
         } }
         val rawUrl = recipe.getString("url")
         val websocket = rawUrl.startsWith("ws://", true) || rawUrl.startsWith("wss://", true)
@@ -473,6 +484,8 @@ internal object NativeNarrationHttp {
                     return data to type
                 }
                 require(body.contentLength() <= NativeNarrationAudio.LIMIT)
+                val publishRaw = mediaType.isEmpty() || mediaType.startsWith("audio/") || mediaType == "application/octet-stream"
+                if (publishRaw) validateType(recipe, mediaType)
                 val data = java.io.ByteArrayOutputStream()
                 body.byteStream().use { stream ->
                     val buffer = ByteArray(8192)
@@ -480,6 +493,7 @@ internal object NativeNarrationHttp {
                         val count = stream.read(buffer); if (count < 0) break
                         require(data.size().toLong() + count <= NativeNarrationAudio.LIMIT)
                         data.write(buffer, 0, count)
+                        if (publishRaw) publish?.invoke(buffer.copyOf(count))
                     }
                 }
                 return data.toByteArray() to response.header("Content-Type", "").orEmpty().substringBefore(';').trim()

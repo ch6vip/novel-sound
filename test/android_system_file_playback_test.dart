@@ -61,6 +61,7 @@ void main() {
   Completer<int>? reconnect;
   var fileSupported = true;
   var liveBridge = false;
+  String? encodedBridge;
   var liveEndSuccess = true;
   var failSynthesis = false;
   Completer<String>? pending;
@@ -125,6 +126,7 @@ void main() {
     reconnect = null;
     fileSupported = true;
     liveBridge = false;
+    encodedBridge = null;
     liveEndSuccess = true;
     failSynthesis = false;
     pending = null;
@@ -177,6 +179,30 @@ void main() {
     ]) {
       messenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
         if (name == 'fqapp/native_player') nativeCalls.add(call);
+        if (encodedBridge != null && call.method.endsWith('Encoded')) {
+          final args = call.arguments as Map;
+          if (call.method == 'readAloudOpenEncoded') {
+            return (await File(
+              '${directory.path}/encoded-${++serial}.part',
+            ).create()).path;
+          }
+          final file = File(args['path'] as String);
+          if (call.method == 'readAloudReleaseEncoded') {
+            await file.delete();
+            return null;
+          }
+          if (call.method == 'readAloudAppendEncoded') {
+            await file.writeAsBytes(
+              args['bytes'] as Uint8List,
+              mode: FileMode.append,
+            );
+            return {
+              'accepted': encodedBridge != 'reject',
+              'ready': encodedBridge == 'ready' && await file.length() >= 834,
+            };
+          }
+          if (call.method == 'readAloudEndEncoded') return true;
+        }
         if (liveBridge && call.method == 'readAloudOpenPcm') {
           final path = File('${directory.path}/stream-${++serial}.part');
           await path.writeAsBytes(ttsWave());
@@ -413,6 +439,122 @@ void main() {
       1,
     );
     await roles.save();
+  }
+
+  for (final mode in ['ready', 'reject', 'pending']) {
+    test(
+      'HTTP encoded decoder $mode keeps the complete cache independent',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final more = Completer<void>(), tail = Completer<void>();
+        addTearDown(() async {
+          if (!more.isCompleted) more.complete();
+          if (!tail.isCompleted) tail.complete();
+          await server.close(force: true);
+        });
+        final frame = Uint8List(417)..setAll(0, [0xff, 0xfb, 0x90, 0x64]);
+        encodedBridge = mode;
+        var requests = 0;
+        server.listen((request) async {
+          requests++;
+          final out = request.response..bufferOutput = false;
+          out.headers.contentType = ContentType('audio', 'mpeg');
+          out.contentLength = frame.length * 3;
+          out.add(frame);
+          await out.flush();
+          await more.future;
+          out.add(frame);
+          await out.flush();
+          await tail.future;
+          out.add(frame);
+          await out.close();
+        });
+        await LegadoHttpTtsStore.instance.saveRule(
+          LegadoHttpTtsRule.fromJson({
+            'id': 'web',
+            'name': '回环音源',
+            'allowLocalTarget': true,
+            'url':
+                'http://127.0.0.1:${server.port}/audio?t={{speakTextEncoded}}',
+          }),
+          select: true,
+        );
+        final playback = await HttpOverrides.runWithHttpOverrides(
+          () => launch(
+            body: '甲。',
+            httpDefault: true,
+            transport: LegadoHttpTtsSynthesizer(),
+          ),
+          _LoopbackOverrides(),
+        );
+        int writes() => nativeCalls
+            .where((call) => call.method == 'readAloudAppendEncoded')
+            .length;
+        await until(() => writes() == 1);
+        expect(players, isEmpty);
+        more.complete();
+        if (mode == 'ready') {
+          await until(() => players.isNotEmpty && players.single.playing);
+          expect(
+            players.single.calls.any((call) => call.endsWith('.part')),
+            isTrue,
+          );
+          expect(playback.bufferedSpeechOffset, 0);
+        } else {
+          await until(
+            () => mode == 'reject'
+                ? nativeCalls.any(
+                    (call) => call.method == 'readAloudReleaseEncoded',
+                  )
+                : writes() == 2,
+          );
+          expect(players, isEmpty);
+        }
+        expect(
+          await bookCache()
+              .list()
+              .where((file) => file.path.endsWith('.mp3'))
+              .isEmpty,
+          isTrue,
+        );
+        tail.complete();
+        await until(
+          () =>
+              players.isNotEmpty &&
+              players.single.playing &&
+              (mode != 'ready' ||
+                  nativeCalls.any(
+                    (call) => call.method == 'readAloudEndEncoded',
+                  )),
+        );
+        final cached = await bookCache()
+            .list()
+            .where((file) => file.path.endsWith('.mp3'))
+            .single;
+        expect(await File(cached.path).readAsBytes(), [
+          ...frame,
+          ...frame,
+          ...frame,
+        ]);
+        if (mode != 'ready') {
+          expect(
+            players.single.calls.any((call) => call.endsWith('.mp3')),
+            isTrue,
+          );
+        }
+        expect(requests, 1);
+        await playback.close();
+        await until(
+          () => nativeCalls.any(
+            (call) => call.method == 'readAloudReleaseEncoded',
+          ),
+        );
+        expect(
+          nativeCalls.where((call) => call.method == 'readAloudReleaseEncoded'),
+          hasLength(1),
+        );
+      },
+    );
   }
 
   test(

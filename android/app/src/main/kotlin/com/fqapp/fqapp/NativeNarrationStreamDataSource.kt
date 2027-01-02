@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Uses the same Media3 renderer/effects/audio-focus policy as cached audio. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class NativeNarrationStreamDataSource(private val stream: NativeNarrationPcmStream) : BaseDataSource(false) {
+internal class NativeNarrationStreamDataSource(private val stream: NativeNarrationGrowingStream) : BaseDataSource(false) {
     private val closed = AtomicBoolean(true)
     private var position = 0L
     private var remaining = C.LENGTH_UNSET.toLong()
@@ -52,6 +52,6 @@ internal class NativeNarrationStreamDataSource(private val stream: NativeNarrati
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun nativeNarrationStreamingSource(file: File, stream: NativeNarrationPcmStream): ProgressiveMediaSource =
+internal fun nativeNarrationStreamingSource(file: File, stream: NativeNarrationGrowingStream): ProgressiveMediaSource =
     ProgressiveMediaSource.Factory(DataSource.Factory { NativeNarrationStreamDataSource(stream) })
-        .createMediaSource(MediaItem.fromUri(Uri.fromFile(file)))
+        .createMediaSource(MediaItem.Builder().setUri(Uri.fromFile(file)).setMimeType(stream.mimeType).build())

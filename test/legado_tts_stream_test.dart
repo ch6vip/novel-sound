@@ -238,6 +238,111 @@ void main() {
           '${ws ? 'ws' : 'http'}://127.0.0.1:${server.port}$path,${jsonEncode(options)}',
     );
 
+    for (final transport in ['http', 'sse', 'websocket']) {
+      test(
+        '$transport streams split encoded signatures and isolates the cache',
+        () async {
+          final first = Completer<void>(), release = Completer<void>();
+          final seen = <int>[];
+          final chunks = [
+            [0xff],
+            [0xf1, 0x50, 0x80, 1, 0x1f, 0xfc, 1],
+            [0xff, 0xf1, 0x50, 0x80, 1, 0x1f, 0xfc, 2],
+          ];
+          final expected = chunks.expand((c) => c).toList();
+          server.listen((request) async {
+            if (transport == 'websocket') {
+              final socket = await WebSocketTransformer.upgrade(request);
+              sockets.add(socket);
+              socket.add(chunks.first);
+              socket.add(chunks[1]);
+              await first.future;
+              socket.add(chunks.last);
+              socket.add('{"done":true}');
+            } else {
+              final out = request.response..bufferOutput = false;
+              final sse = transport == 'sse';
+              out.headers.contentType = sse
+                  ? ContentType('text', 'event-stream')
+                  : ContentType('audio', 'aac');
+              for (var i = 0; i < chunks.length; i++) {
+                if (i == 2) await first.future;
+                if (sse) {
+                  out.write('data: {"audio":"${base64Encode(chunks[i])}"}\n\n');
+                } else {
+                  out.add(chunks[i]);
+                }
+                await out.flush();
+              }
+              if (sse) out.write('data: [DONE]\n\n');
+              await out.close();
+            }
+          });
+          final pending = LegadoHttpTtsSynthesizer().synthesizeStreaming(
+            rule: rule('/encoded', ws: transport == 'websocket'),
+            text: '甲',
+            rate: 1,
+            cancellation: BackendRequest(),
+            onPcm: (_, _, _) async => fail('compressed bytes reached PCM'),
+            onEncoded: (type, bytes) async {
+              seen.addAll(bytes);
+              bytes.fillRange(0, bytes.length, 0);
+              if (!first.isCompleted) {
+                first.complete();
+                await release.future;
+              }
+            },
+          );
+          try {
+            await first.future.timeout(const Duration(seconds: 5));
+            expect(seen, expected.take(8));
+            release.complete();
+            final result = await pending;
+            expect(result.bytes, expected);
+            expect(seen, expected);
+            expect(result.extension, 'aac');
+          } finally {
+            if (!first.isCompleted) first.complete();
+            if (!release.isCompleted) release.complete();
+          }
+        },
+      );
+    }
+
+    test(
+      'encoded probing never receives JSON errors, malformed events or WAV',
+      () async {
+        server.listen((request) async {
+          final out = request.response..bufferOutput = false;
+          out.headers.contentType = ContentType('text', 'event-stream');
+          if (request.uri.path == '/invalid') {
+            out.write('data: {"audio":[73,68,51,4],"error":"invalid"}\n\n');
+          } else {
+            out.write(
+              'data: {"audio":[82,73,70,70,0,0,0,0,87,65,86,69]}\n\ndata: [DONE]\n\n',
+            );
+          }
+          await out.close();
+        });
+        var sent = 0;
+        Future<LegadoHttpTtsAudio> synth(String path) =>
+            LegadoHttpTtsSynthesizer().synthesizeStreaming(
+              rule: rule(path),
+              text: '甲',
+              rate: 1,
+              cancellation: BackendRequest(),
+              onEncoded: (_, _) async => sent++,
+              onPcm: (_, _, _) async => sent++,
+            );
+        await expectLater(
+          synth('/invalid'),
+          throwsA(isA<LegadoHttpTtsException>()),
+        );
+        expect((await synth('/wav')).extension, 'wav');
+        expect(sent, 0);
+      },
+    );
+
     test(
       'SSE publishes before completion and awaits each PCM consumer',
       () async {
@@ -584,6 +689,55 @@ void main() {
           } finally {
             release.complete();
           }
+        },
+      );
+    }
+
+    for (final published in [false, true]) {
+      test(
+        'interrupted encoded probe retries only before playback (published=$published)',
+        () async {
+          final received = Completer<void>();
+          var requests = 0, callbacks = 0, resets = 0;
+          const good = [73, 68, 51, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3];
+          server.listen((request) async {
+            final out = request.response;
+            out.headers.contentType = ContentType('audio', 'mpeg');
+            if (++requests == 1) {
+              out.contentLength = 999;
+              final socket = await out.detachSocket(writeHeaders: true);
+              socket.add([73, 68, 51, 3]);
+              await socket.flush();
+              await received.future;
+              socket.destroy();
+            } else {
+              out.add(good);
+              await out.close();
+            }
+          });
+          final pending = LegadoHttpTtsSynthesizer().synthesizeStreaming(
+            rule: rule('/interrupted', options: {'retry': 1}),
+            text: '甲',
+            rate: 1,
+            cancellation: BackendRequest(),
+            onPcm: (_, _, _) async => fail('expected encoded bytes'),
+            onEncoded: (_, bytes) async {
+              callbacks++;
+              if (!received.isCompleted) received.complete();
+            },
+            discardProbe: () async {
+              resets++;
+              return !published;
+            },
+          );
+          if (published) {
+            await expectLater(pending, throwsA(isA<LegadoHttpTtsException>()));
+          } else {
+            expect((await pending).bytes, good);
+          }
+          expect(callbacks, 1);
+          expect(resets, 1);
+          expect(requests, published ? 1 : 2);
         },
       );
     }

@@ -19,6 +19,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReadAloudPcmBridgeTest {
+    @Test fun encodedSessionsWaitForDetectedFramesAndKeepPcmCapabilitiesSeparate() = withBridge { bridge, root, _ ->
+        val path = checkNotNull(await<String?> { bridge.openEncoded("encoded", it) })
+        val data = byteArrayOf(0xff.toByte(), 0xfb.toByte(), 0x54, 0) + ByteArray(188)
+        val first = await<Triple<Boolean, Boolean, String?>> { callback ->
+            bridge.appendEncoded(path, data) { accepted, ready, mime -> callback(Triple(accepted, ready, mime)) }
+        }
+        assertTrue(first.first); assertFalse(first.second); assertEquals("audio/mpeg", first.third)
+        val second = await<Triple<Boolean, Boolean, String?>> { callback ->
+            bridge.appendEncoded(path, data) { accepted, ready, mime -> callback(Triple(accepted, ready, mime)) }
+        }
+        assertTrue(second.first); assertTrue(second.second)
+        assertFalse(await<Boolean> { bridge.append(path, byteArrayOf(1, 2), it) })
+        assertTrue(await<Boolean> { bridge.end(path, true, it) })
+        assertTrue(await<Boolean> { bridge.release(path, it) })
+        assertFalse(File(path).exists()); assertEquals(0L, NativeNarrationCache.usage(root).pinnedBytes)
+        val invalid = checkNotNull(await<String?> { bridge.openEncoded("unsupported", it) })
+        val result = await<Boolean> { callback ->
+            bridge.appendEncoded(invalid, "0000ftypisom".toByteArray()) { accepted, _, _ -> callback(accepted) }
+        }
+        assertFalse(result); assertFalse(checkNotNull(bridge.stream(invalid)).hasAudio)
+    }
+
     private fun <T> await(register: ((T) -> Unit) -> Unit): T {
         val done = CountDownLatch(1)
         val value = AtomicReference<T>()

@@ -35,7 +35,7 @@ internal class ReadAloudPcmBridge(
         ArrayBlockingQueue(64), { task -> Thread(task, "read-aloud-pcm").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy()),
 ) : AutoCloseable {
-    private class Session(val pcm: NativeNarrationPcmStream, val system: Boolean) {
+    private class Session(val pcm: NativeNarrationGrowingStream, val system: Boolean) {
         var accepting = true
         var released = false
         var claimed = false
@@ -50,22 +50,28 @@ internal class ReadAloudPcmBridge(
     private var pendingBytes = 0L
 
     fun open(bookId: String, sampleRate: Int?, channels: Int?, system: Boolean = false,
-        result: (String?) -> Unit) {
-        if (bookId.isEmpty() || !system &&
+        result: (String?) -> Unit) = openInput(bookId, sampleRate, channels, system, false, result)
+
+    fun openEncoded(bookId: String, result: (String?) -> Unit) =
+        openInput(bookId, null, null, false, true, result)
+
+    private fun openInput(bookId: String, sampleRate: Int?, channels: Int?, system: Boolean,
+        encoded: Boolean, result: (String?) -> Unit) {
+        if (bookId.isEmpty() || !system && !encoded &&
             (sampleRate == null || channels == null || sampleRate !in 8_000..192_000 || channels !in 1..2)) {
             dispatch { result(null) }; return
         }
         val accepted = synchronized(lock) {
             if (closed) false else enqueue(0) {
                 var file: File? = null
-                var pcm: NativeNarrationPcmStream? = null
+                var pcm: NativeNarrationGrowingStream? = null
                 try {
                     val allowed = synchronized(lock) { !closed && streams.size < MAX_STREAMS }
                     if (!allowed) { dispatch { result(null) }; return@enqueue }
                     val target = NativeNarrationCache.createStream(root, NativeNarrationCache.scope(bookId))
                     file = target
                     lateinit var session: Session
-                    val value = NativeNarrationPcmStream(target) {
+                    val first: () -> Unit = {
                         dispatch {
                             val callback = synchronized(lock) {
                                 if (closed || session.released || session.pcm.failed) null
@@ -74,9 +80,12 @@ internal class ReadAloudPcmBridge(
                             callback?.invoke()
                         }
                     }
+                    val value: NativeNarrationGrowingStream = if (encoded)
+                        NativeNarrationEncodedStream(target, firstAudio = first)
+                        else NativeNarrationPcmStream(target, firstAudio = first)
                     pcm = value
                     session = Session(value, system)
-                    if (!system) value.begin(sampleRate!!, 2, channels!!)
+                    if (!system && !encoded) (value as NativeNarrationPcmStream).begin(sampleRate!!, 2, channels!!)
                     val path = target.absolutePath
                     val installed = synchronized(lock) {
                         if (closed || value.failed) false else { streams[path] = session; true }
@@ -100,13 +109,20 @@ internal class ReadAloudPcmBridge(
     }
 
     fun append(path: String, bytes: ByteArray, result: (Boolean) -> Unit) =
-        append(path, bytes, false, result)
+        append(path, bytes, false, false, result)
 
-    private fun append(path: String, bytes: ByteArray, system: Boolean, result: (Boolean) -> Unit) {
-        var rejectedStream: NativeNarrationPcmStream? = null
+    fun appendEncoded(path: String, bytes: ByteArray, result: (Boolean, Boolean, String?) -> Unit) =
+        append(path, bytes, false, true) { accepted ->
+            val stream = stream(path)
+            result(accepted, accepted && stream?.hasAudio == true, stream?.mimeType)
+        }
+
+    private fun append(path: String, bytes: ByteArray, system: Boolean, encoded: Boolean, result: (Boolean) -> Unit) {
+        var rejectedStream: NativeNarrationGrowingStream? = null
         val accepted = synchronized(lock) {
             val current = streams[path]
-            if (closed || current == null || current.released || !current.accepting || current.system != system) false
+            if (closed || current == null || current.released || !current.accepting || current.system != system ||
+                (current.pcm is NativeNarrationEncodedStream) != encoded) false
             else if (bytes.size > MAX_CHUNK_BYTES || pendingBytes + bytes.size > MAX_PENDING_BYTES) {
                 rejectedStream = current.pcm
                 false
@@ -128,7 +144,7 @@ internal class ReadAloudPcmBridge(
     }
 
     fun end(path: String, success: Boolean, result: (Boolean) -> Unit) {
-        var rejectedStream: NativeNarrationPcmStream? = null
+        var rejectedStream: NativeNarrationGrowingStream? = null
         val accepted = synchronized(lock) {
             val current = streams[path]
             if (closed || current == null || current.released || !current.accepting) false
@@ -164,7 +180,7 @@ internal class ReadAloudPcmBridge(
         // streams in its finally block. Release acknowledgements follow close.
     }
 
-    fun stream(path: String): NativeNarrationPcmStream? = synchronized(lock) {
+    fun stream(path: String): NativeNarrationGrowingStream? = synchronized(lock) {
         streams[path]?.takeIf { !closed && !it.released }?.pcm
     }
 
@@ -179,7 +195,7 @@ internal class ReadAloudPcmBridge(
                     if (closed || session.released || !session.accepting) false
                     else enqueue(0) {
                         if (synchronized(lock) { !closed && !session.released }) {
-                            session.pcm.begin(sampleRate, encoding, channels)
+                            (session.pcm as NativeNarrationPcmStream).begin(sampleRate, encoding, channels)
                         }
                     }
                 }
@@ -187,7 +203,7 @@ internal class ReadAloudPcmBridge(
                     session.pcm.fail("朗读 PCM 初始化已停止")
                 }
             }
-            override fun available(bytes: ByteArray) = append(path, bytes, true) {}
+            override fun available(bytes: ByteArray) = append(path, bytes, true, false) {}
         }
     }
 
@@ -217,7 +233,7 @@ internal class ReadAloudPcmBridge(
         }
     }
 
-    private fun closeStream(pcm: NativeNarrationPcmStream) {
+    private fun closeStream(pcm: NativeNarrationGrowingStream) {
         try { pcm.close() } finally { NativeNarrationCache.releaseStream(pcm.file) }
     }
 

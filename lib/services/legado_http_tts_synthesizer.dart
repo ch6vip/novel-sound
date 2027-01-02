@@ -22,12 +22,22 @@ import 'legado_tts_stream_protocol.dart';
 const int _maxAudioBytes = 20 * 1024 * 1024;
 const int _maxJsonBytes = 1024 * 1024;
 
-class _StreamingPcmOutput {
-  _StreamingPcmOutput(this.owner, this.cancellation, this.onPcm);
+class _StreamingOutput {
+  _StreamingOutput(
+    this.owner,
+    this.cancellation,
+    this.onPcm,
+    this.onEncoded,
+    this.discardProbe,
+  );
   final LegadoHttpTtsSynthesizer owner;
   final BackendRequest cancellation;
   final Future<void> Function(int sampleRate, int channels, Uint8List bytes)
   onPcm;
+  final Future<void> Function(String, Uint8List)? onEncoded;
+  final Future<bool> Function()? discardProbe;
+  final _prefix = BytesBuilder();
+  bool? _probe;
   bool delivered = false, active = true;
 
   void checkActive() {
@@ -36,11 +46,59 @@ class _StreamingPcmOutput {
     }
   }
 
-  Future<void> publish(
-    ({int sampleRate, int channels}) format,
-    Uint8List bytes,
+  Future<void> drain(
+    LegadoTtsStreamProtocol protocol,
+    String contentType,
   ) async {
-    if (bytes.isEmpty) return;
+    final format = protocol.pcmFormat;
+    if (format != null) {
+      final data = protocol.takePcmChunk();
+      if (data.isNotEmpty) {
+        await _send(() => onPcm(format.sampleRate, format.channels, data));
+      }
+    } else if (onEncoded != null) {
+      await encoded(contentType, protocol.takeEncodedChunk());
+    }
+  }
+
+  Future<void> encoded(String type, Uint8List bytes) async {
+    if (onEncoded == null || bytes.isEmpty || _probe == false) return;
+    // A service may omit its MIME type or return JSON despite an audio type.
+    // Hold only a signature here. The bridge verifies framing before playback.
+    if (_probe == null) {
+      final count = min(4 - _prefix.length, bytes.length);
+      _prefix.add(Uint8List.sublistView(bytes, 0, count));
+      if (_prefix.length < 4) return;
+      final header = _prefix.takeBytes();
+      final tag = String.fromCharCodes(header);
+      _probe =
+          tag.startsWith('ID3') ||
+          tag == 'OggS' ||
+          header[0] == 0xff && (header[1] & 0xe0) == 0xe0;
+      if (!_probe!) return;
+      if (count < 4) {
+        bytes =
+            (BytesBuilder(copy: false)
+                  ..add(header)
+                  ..add(Uint8List.sublistView(bytes, count)))
+                .takeBytes();
+      }
+    }
+    await _send(() => onEncoded!(type, bytes));
+  }
+
+  Future<bool> prepareRetry() async {
+    if (!active) return true;
+    if (!delivered && _prefix.isEmpty && _probe == null) return true;
+    active = false;
+    if (!delivered) return true;
+    // Only the owner can atomically decide whether these bytes have already
+    // reached a player. Never replay published audio or a PCM callback.
+    if (_probe != true || discardProbe == null) return false;
+    return discardProbe!();
+  }
+
+  Future<void> _send(Future<void> Function() send) async {
     checkActive();
     final aborted = Completer<void>();
     void abort() {
@@ -52,9 +110,7 @@ class _StreamingPcmOutput {
       // The consumer may have accepted audio even if its future later fails.
       delivered = true;
       await Future.any<void>([
-        Future<void>.sync(
-          () => onPcm(format.sampleRate, format.channels, bytes),
-        ),
+        Future<void>.sync(send),
         aborted.future.then<void>((_) => checkActive()),
       ]);
       checkActive();
@@ -97,6 +153,7 @@ class LegadoHttpTtsAudio {
       'audio/opus': 'opus',
       'audio/flac': 'flac',
       'audio/aac': 'aac',
+      'audio/aacp': 'aac',
       'audio/mp4': 'm4a',
       'audio/x-m4a': 'm4a',
       'audio/webm': 'webm',
@@ -107,6 +164,12 @@ class LegadoHttpTtsAudio {
         bytes.length >= offset + expected.length &&
         String.fromCharCodes(bytes.skip(offset).take(expected.length)) ==
             expected;
+    if (bytes.length >= 7 &&
+        bytes[0] == 0xff &&
+        (bytes[1] & 0xf6) == 0xf0 &&
+        (bytes[2] & 0x3c) != 0x3c) {
+      return 'aac';
+    }
     if (ascii(0, 'ID3') ||
         bytes.length > 1 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0) {
       return 'mp3';
@@ -131,9 +194,9 @@ class LegadoHttpTtsSynthesizer {
   final http.Client Function()? clientFactory;
   static final _streamingZone = Object();
 
-  _StreamingPcmOutput? _streamingOutput(BackendRequest? cancellation) {
+  _StreamingOutput? _streamingOutput(BackendRequest? cancellation) {
     final output = Zone.current[_streamingZone];
-    return output is _StreamingPcmOutput &&
+    return output is _StreamingOutput &&
             identical(output.owner, this) &&
             identical(output.cancellation, cancellation)
         ? output
@@ -141,7 +204,8 @@ class LegadoHttpTtsSynthesizer {
   }
 
   /// Uses the existing virtual synthesis method, including injected overrides.
-  /// Only explicitly configured PCM16 SSE/WS responses produce early chunks.
+  /// PCM16 and compressed bytes are separate so invalid PCM can never be
+  /// offered to the encoded input. The native decoder probes the actual bytes.
   Future<LegadoHttpTtsAudio> synthesizeStreaming({
     required LegadoHttpTtsRule rule,
     required String text,
@@ -153,8 +217,16 @@ class LegadoHttpTtsSynthesizer {
       Uint8List bytes,
     )
     onPcm,
+    Future<void> Function(String contentType, Uint8List bytes)? onEncoded,
+    Future<bool> Function()? discardProbe,
   }) async {
-    final output = _StreamingPcmOutput(this, cancellation, onPcm);
+    final output = _StreamingOutput(
+      this,
+      cancellation,
+      onPcm,
+      onEncoded,
+      discardProbe,
+    );
     try {
       return await runZoned(
         () => synthesize(
@@ -550,10 +622,11 @@ class LegadoHttpTtsSynthesizer {
     String streamText = '',
     Map<String, dynamic> streamOptions = const {},
   }) async {
+    final output = _streamingOutput(cancellation);
     for (var attempt = 0; ; attempt++) {
       try {
         await _waitForBudget(rule, cancellation);
-        return await _exchange(
+        Future<_HttpBytes> exchange() => _exchange(
           allowLocalTarget: allowLocalTarget,
           timeoutMs: timeoutMs,
           uri: uri,
@@ -564,6 +637,10 @@ class LegadoHttpTtsSynthesizer {
           streamText: streamText,
           streamOptions: streamOptions,
         );
+        // A timed-out reader can still complete asynchronously. Keep retries
+        // independent of any partial probe owned by the previous response.
+        if (output == null || output.active) return await exchange();
+        return await runZoned(exchange, zoneValues: {_streamingZone: null});
       } catch (error) {
         // Match the upstream transport retry option, not HTTP status retries.
         // Policy errors, TLS failures, malformed responses and cancellation
@@ -571,14 +648,14 @@ class LegadoHttpTtsSynthesizer {
         if (cancellation?.isCancelled == true) {
           throw BackendRequestAborted('朗读请求已取消');
         }
-        if (_streamingOutput(cancellation)?.delivered == true ||
-            attempt >= retry ||
+        if (attempt >= retry ||
             error is BackendRequestAborted ||
             error is! SocketException &&
                 error is! TimeoutException &&
                 error is! http.ClientException) {
           rethrow;
         }
+        if (output != null && !await output.prepareRetry()) rethrow;
         final delay = Future<void>.delayed(
           Duration(milliseconds: 250 * (attempt + 1)),
         );
@@ -663,9 +740,37 @@ class LegadoHttpTtsSynthesizer {
       final limit = _isJsonType(stream.headers['content-type'] ?? '')
           ? _maxJsonBytes
           : _maxAudioBytes;
+      final type = _mediaType(stream.headers['content-type'] ?? '');
+      final output = _streamingOutput(cancellation);
+      // Only the synthesis response is eligible. Never send subscription,
+      // JSON envelope, error or redirect bodies to the audio bridge.
+      final early =
+          streamText.isNotEmpty &&
+          output?.onEncoded != null &&
+          stream.statusCode >= 200 &&
+          stream.statusCode < 300 &&
+          const {
+            '',
+            'application/octet-stream',
+            'audio/mpeg',
+            'audio/mp3',
+            'audio/aac',
+            'audio/aacp',
+            'audio/ogg',
+            'application/ogg',
+            'audio/opus',
+          }.contains(type);
+      if (early) {
+        _requireResponseType(
+          type,
+          streamOptions['responseContentType'] as String?,
+        );
+      }
       final bytes = await _readBounded(
         stream,
         maxBytes ?? limit,
+        output: early ? output : null,
+        type: type,
       ).timeout(timeout);
       if (cancellation?.isCancelled == true) {
         throw BackendRequestAborted('朗读请求已取消');
@@ -742,6 +847,7 @@ class LegadoHttpTtsSynthesizer {
       text: text,
       config: config,
       capturePcm: output != null,
+      captureEncoded: output?.onEncoded != null,
     );
     final prefix = config['dataPrefix'] as String? ?? 'data:';
     final done = config['doneData'] as String? ?? '[DONE]';
@@ -760,10 +866,7 @@ class LegadoHttpTtsSynthesizer {
         return;
       }
       protocol.text(data);
-      final format = protocol.pcmFormat;
-      if (output != null && format != null) {
-        await output.publish(format, protocol.takePcmChunk());
-      }
+      await output?.drain(protocol, contentType);
     }
 
     Stream<List<int>> bounded() async* {
@@ -832,6 +935,7 @@ class LegadoHttpTtsSynthesizer {
       text: text,
       config: config,
       capturePcm: output != null,
+      captureEncoded: output?.onEncoded != null,
     );
     final timeout = Duration(milliseconds: timeoutMs);
     final clock = Stopwatch()..start();
@@ -986,10 +1090,7 @@ class LegadoHttpTtsSynthesizer {
         } else if (event is List<int>) {
           protocol.binary(event);
         }
-        final format = protocol.pcmFormat;
-        if (output != null && format != null) {
-          await output.publish(format, protocol.takePcmChunk());
-        }
+        await output?.drain(protocol, contentType);
         if (protocol.audioBytes > before) {
           receivedAudio = true;
           lastAudio = clock.elapsedMilliseconds;
@@ -1024,10 +1125,7 @@ class LegadoHttpTtsSynthesizer {
         } else if (event is List<int>) {
           protocol.binary(event);
         }
-        final format = protocol.pcmFormat;
-        if (output != null && format != null) {
-          await output.publish(format, protocol.takePcmChunk());
-        }
+        await output?.drain(protocol, contentType);
       }
       return _HttpBytes(
         status: 200,
@@ -1162,8 +1260,10 @@ class LegadoHttpTtsSynthesizer {
 
   static Future<Uint8List> _readBounded(
     http.StreamedResponse response,
-    int limit,
-  ) async {
+    int limit, {
+    _StreamingOutput? output,
+    String type = '',
+  }) async {
     final builder = BytesBuilder(copy: false);
     var size = 0;
     await for (final chunk in response.stream) {
@@ -1172,6 +1272,11 @@ class LegadoHttpTtsSynthesizer {
         throw const LegadoHttpTtsException('朗读服务响应超过允许的大小限制');
       }
       builder.add(chunk);
+      // A single complete response is already ready for the file decoder.
+      if (output != null &&
+          !(size == chunk.length && size == response.contentLength)) {
+        await output.encoded(type, Uint8List.fromList(chunk));
+      }
     }
     if (size == 0) throw const LegadoHttpTtsException('朗读服务返回了空响应');
     return builder.takeBytes();

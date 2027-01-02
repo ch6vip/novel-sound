@@ -44,6 +44,13 @@ class ReadAloudCastSession {
     return target != null && prefs.getString(_key) == _signature(target);
   }
 
+  /// A plan also needs explicit confirmation for this export. Never turn the
+  /// ordinary per-book grant into a persistent permission for batch requests.
+  Future<PortraitDestination?> planDestination() async {
+    if (!await enabled() || !allowed) return null;
+    return destination;
+  }
+
   Future<void> authorize(PortraitDestination? confirmed) async {
     cancel();
     final prefs = await SharedPreferences.getInstance();
@@ -65,10 +72,11 @@ class ReadAloudCastSession {
     _pending = null;
   }
 
-  /// Only invoked on an explicit playback path. Opening a book, exporting a
-  /// plan or prefetching future chapters must not incur a cloud charge.
+  /// Ordinary playback or an explicitly confirmed export. Opening a book,
+  /// ordinary export and prefetch never run this method.
   Future<NarrationRoles?> prepare({
     required NarrationRoles roles,
+    PortraitDestination? confirmedPlanDestination,
     required bool Function() current,
     required Future<NarrationRoles> Function() reload,
     Map<String, HttpTtsOption> speakers = const {},
@@ -88,7 +96,11 @@ class ReadAloudCastSession {
       await _service.load();
       if (!active()) return null;
       final target = destination;
-      if (target == null || grant != _signature(target) || !allowed) {
+      if (target == null ||
+          grant != _signature(target) ||
+          !allowed ||
+          confirmedPlanDestination != null &&
+              target != confirmedPlanDestination) {
         message = 'AI 选音已暂停，请检查本书 AI 开关及选音授权。';
         return null;
       }

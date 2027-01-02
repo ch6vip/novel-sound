@@ -111,11 +111,16 @@ class LegadoTtsScriptOption {
 
 /// Run only user-approved scripts. This isolate has no application channels,
 /// module loader, HTTP client, book store, or native Java bridge.
-void _evaluate((SendPort, String) input) {
-  final (reply, source) = input;
+Future<void> _evaluate(SendPort reply) async {
+  final inbox = ReceivePort();
   try {
     final js = JSInterpreter();
     js.setModuleLoader((_) async => throw UnsupportedError('module'));
+    // Initialise the parser and JSON builtins before accepting user code.
+    // Slow cold starts must not consume the script's execution deadline.
+    js.eval('JSON.stringify(JSON.parse("[]"))');
+    reply.send(inbox.sendPort);
+    final source = await inbox.first as String;
     final result = js.eval(source);
     if (result is JSString && result.value.length <= 256 * 1024) {
       reply.send(result.value);
@@ -123,6 +128,8 @@ void _evaluate((SendPort, String) input) {
     }
   } catch (_) {
     // Script exceptions can include book contents and headers. Do not log them.
+  } finally {
+    inbox.close();
   }
   reply.send(null);
 }
@@ -238,23 +245,34 @@ return JSON.stringify(__value);
     }
 
     Isolate? worker;
+    Timer? deadline;
+    void expire(String message) {
+      if (!result.isCompleted) result.completeError(FormatException(message));
+    }
+
     try {
       worker = await Isolate.spawn(
         _evaluate,
-        (port.sendPort, source),
+        port.sendPort,
         onExit: port.sendPort,
         onError: port.sendPort,
       );
+      deadline = Timer(const Duration(seconds: 5), () => expire('朗读脚本解释器启动超时'));
       port.listen((event) {
-        if (!result.isCompleted) {
+        if (result.isCompleted) return;
+        if (event is SendPort) {
+          deadline?.cancel();
+          deadline = Timer(
+            const Duration(seconds: 2),
+            () => expire('朗读脚本执行超时'),
+          );
+          event.send(source);
+        } else {
           result.complete(event);
         }
       });
-      cancellation?.register(abort);
-      final raw = await result.future.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => throw const FormatException('朗读脚本执行超时'),
-      );
+      if (cancellation?.register(abort) == false) abort();
+      final raw = await result.future;
       if (raw is! String) {
         throw const FormatException('朗读脚本运行失败或结果过大');
       }
@@ -266,6 +284,7 @@ return JSON.stringify(__value);
       }
       return value;
     } finally {
+      deadline?.cancel();
       cancellation?.unregister(abort);
       worker?.kill(priority: Isolate.immediate);
       port.close();
@@ -569,6 +588,14 @@ Future<void> nativeNarrationScriptMain() async {
         cancellation: cancellation,
       );
       return jsonEncode(request);
+    } on FormatException catch (error) {
+      throw PlatformException(
+        code: switch (error.message) {
+          '朗读脚本解释器启动超时' => 'interpreter_timeout',
+          '朗读脚本执行超时' => 'execution_timeout',
+          _ => 'script_failed',
+        },
+      );
     } catch (_) {
       // Neither source options nor the current book belong in channel errors.
       throw PlatformException(code: 'script_failed');

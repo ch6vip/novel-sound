@@ -56,6 +56,77 @@ class ReadAloudPcmBridgeDeviceTest {
         assertTrue(message, check())
     }
 
+    @Test fun compressedMp3StartsBeforeEof() = compressedStartsBeforeEof("tone.mp3", "audio/mpeg")
+    @Test fun compressedAdtsAacStartsBeforeEof() = compressedStartsBeforeEof("tone.aac", "audio/aac")
+    @Test fun compressedOggOpusStartsBeforeEof() = compressedStartsBeforeEof("tone.opus", "audio/ogg")
+
+    private fun compressedStartsBeforeEof(asset: String, expectedMime: String) {
+        val context = instrumentation.targetContext
+        val plugin = NativePlayerPlugin()
+        val engine = main { FlutterEngine(context).also { it.plugins.add(plugin) } }
+        val durations = Collections.synchronizedList(mutableListOf<Long>())
+        val position = AtomicLong()
+        val error = AtomicReference<String?>()
+        main {
+            NativePlayerPlugin::class.java.getDeclaredField("eventSink").also { it.isAccessible = true }
+                .set(plugin, object : EventChannel.EventSink {
+                    override fun success(event: Any?) {
+                        val data = event as? Map<*, *> ?: return
+                        when (data["type"]) {
+                            "position" -> position.set((data["value"] as Number).toLong())
+                            "duration" -> durations.add((data["value"] as Number).toLong())
+                            "error" -> error.set("compressed Media3 decoder failed")
+                        }
+                    }
+                    override fun error(code: String, message: String?, details: Any?) { error.set(code) }
+                    override fun endOfStream() {}
+                })
+        }
+        // The deliberately wrong hint verifies that actual bytes select the format.
+        val path = invoke(plugin, "readAloudOpenEncoded", mapOf(
+            "bookId" to "encoded-$asset-${UUID.randomUUID()}", "mimeType" to "video/mp4",
+        )) as String
+        val bytes = instrumentation.context.assets.open("read_aloud_encoded/$asset").use { it.readBytes() }
+        var player: Int? = null
+        try {
+            val split = bytes.size * 4 / 5
+            val accepted = invoke(plugin, "readAloudAppendEncoded", mapOf(
+                "path" to path, "bytes" to bytes.copyOfRange(0, split),
+            )) as Map<*, *>
+            assertEquals(true, accepted["accepted"]); assertEquals(true, accepted["ready"])
+            assertEquals(expectedMime, accepted["mimeType"])
+            val result = invoke(plugin, "create", mapOf(
+                "cdnUrl" to Uri.fromFile(File(path)).toString(), "keyHex" to "",
+                "audioOnly" to true, "readAloudProcessing" to true,
+            )) as Map<*, *>
+            player = (result["playerId"] as Number).toInt()
+            invoke(plugin, "setVolume", mapOf("id" to player, "volume" to 0.0))
+            invoke(plugin, "play", mapOf("id" to player))
+            await("$asset must actually advance in Media3 before endEncoded") {
+                assertNull(error.get()); position.get() >= 250
+            }
+            assertTrue("$asset provisional metadata must stay hidden", durations.isEmpty())
+            assertTrue("$asset producer must still be incomplete", File(path).length() < bytes.size)
+            val tail = invoke(plugin, "readAloudAppendEncoded", mapOf(
+                "path" to path, "bytes" to bytes.copyOfRange(split, bytes.size),
+            )) as Map<*, *>
+            assertEquals(true, tail["accepted"])
+            assertEquals(true, invoke(plugin, "readAloudEndEncoded", mapOf("path" to path, "success" to true)))
+            await("$asset real completed duration must reach the player event channel") {
+                assertNull(error.get()); durations.any { it in 6000L..6100L }
+            }
+            invoke(plugin, "dispose", mapOf("id" to player)); player = null
+            invoke(plugin, "readAloudReleaseEncoded", mapOf("path" to path))
+            assertFalse(File(path).exists())
+            val late = invoke(plugin, "readAloudAppendEncoded", mapOf("path" to path, "bytes" to bytes)) as Map<*, *>
+            assertEquals(false, late["accepted"])
+        } finally {
+            player?.let { invoke(plugin, "dispose", mapOf("id" to it)) }
+            invoke(plugin, "readAloudReleaseEncoded", mapOf("path" to path))
+            main { engine.destroy() }
+        }
+    }
+
     @Test fun foregroundCreateReadsBeforeCompletionAndReopensWithoutPublishingProvisionalDuration() {
         val context = instrumentation.targetContext
         val plugin = NativePlayerPlugin()

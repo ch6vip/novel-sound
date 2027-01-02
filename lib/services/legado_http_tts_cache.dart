@@ -495,7 +495,7 @@ class LegadoHttpTtsCache {
         _pending[job] = owned = Completer<void>();
       }
       requireCurrent();
-      return await _loadOrCreate(
+      final clip = await _loadOrCreate(
         root: root,
         dir: dir,
         key: key,
@@ -507,6 +507,15 @@ class LegadoHttpTtsCache {
         reusable: reusable,
         shouldRetry: shouldRetry,
       );
+      try {
+        // Clear may advance this book while publication awaits filesystem
+        // maintenance. No stale result may acquire a playback owner afterwards.
+        requireCurrent();
+        return clip;
+      } catch (_) {
+        clip.release();
+        rethrow;
+      }
     } finally {
       _preserved[scope]?.remove(cancellation);
       if (owned != null) {

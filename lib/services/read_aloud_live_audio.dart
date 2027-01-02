@@ -18,6 +18,8 @@ class ReadAloudLiveAudio {
   HttpTtsCachedClip? _cached;
   String? _path;
   bool _disabled = false, _released = false, _failed = false;
+  bool _encoded = false;
+  static const _chunkSize = 256 * 1024;
   int _bytes = 0;
   (int, int)? _format;
   bool get started => _ready.isCompleted && _path != null;
@@ -25,7 +27,8 @@ class ReadAloudLiveAudio {
 
   Future<T?> _call<T>(String action, Map<String, Object> arguments) async {
     try {
-      return await _channel.invokeMethod<T>('readAloud${action}Pcm', arguments);
+      final kind = _encoded ? 'Encoded' : 'Pcm';
+      return await _channel.invokeMethod<T>('readAloud$action$kind', arguments);
     } catch (_) {
       // A missing or older bridge still supports complete audio files.
       return null;
@@ -73,7 +76,8 @@ class ReadAloudLiveAudio {
 
   Future<void> append(int rate, int channels, Uint8List bytes) async {
     if (_stopped || bytes.isEmpty) return;
-    if (rate < 8000 ||
+    if (_encoded ||
+        rate < 8000 ||
         rate > 192000 ||
         channels < 1 ||
         channels > 2 ||
@@ -85,12 +89,58 @@ class ReadAloudLiveAudio {
     final path =
         _path ?? await _open({'sampleRate': rate, 'channels': channels});
     if (path == null || _stopped) return;
-    if (await _call<bool>('Append', {'path': path, 'bytes': bytes}) != true) {
+    for (final block in _blocks(bytes)) {
+      if (_stopped) return;
+      if (await _call<bool>('Append', {'path': path, 'bytes': block}) != true) {
+        await _disable();
+        return;
+      }
+      _bytes += block.length;
+      if (_bytes >= channels * 2) publish(path);
+    }
+  }
+
+  static Iterable<Uint8List> _blocks(Uint8List data) sync* {
+    for (var start = 0; start < data.length; start += _chunkSize) {
+      final end = start + _chunkSize;
+      yield Uint8List.sublistView(
+        data,
+        start,
+        end > data.length ? data.length : end,
+      );
+    }
+  }
+
+  // An incomplete probe belongs to just one HTTP response. Never append
+  // bytes from a retry to it, even if the first response timed out mid-write.
+  Future<bool> retryHttp() async {
+    if (started) return false;
+    if (_encoded) {
+      _disabled = true;
+      await _releasePath();
+    }
+    return true;
+  }
+
+  Future<void> appendEncoded(String type, Uint8List bytes) async {
+    if (_stopped || bytes.isEmpty) return;
+    if (_format != null) {
       await _disable();
       return;
     }
-    _bytes += bytes.length;
-    if (_bytes >= channels * 2) publish(path);
+    _encoded = true;
+    final path = _path ?? await _open({'mimeType': type});
+    if (path == null || _stopped) return;
+    for (final block in _blocks(bytes)) {
+      if (_stopped) return;
+      final result = await _call<Map>('Append', {'path': path, 'bytes': block});
+      if (_stopped) return;
+      if (result?['accepted'] != true) {
+        await _disable();
+        return;
+      }
+      if (result?['ready'] == true) publish(path);
+    }
   }
 
   Future<void> _disable() async {

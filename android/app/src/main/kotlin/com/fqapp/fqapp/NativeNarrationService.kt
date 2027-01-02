@@ -175,7 +175,7 @@ class NativeNarrationService : Service() {
             player = decoder
             val adapter = object : NativeNarrationQueue.Player {
                 private var listener: Player.Listener? = null
-                private var activeStream: NativeNarrationPcmStream? = null
+                private var activeStream: NativeNarrationGrowingStream? = null
                 private var recovery: NativeNarrationQueue.Cancel? = null
                 override val positionMs get() = decoder.currentPosition
                 override val durationMs get() = activeStream?.durationMs ?: decoder.duration.coerceAtLeast(0)

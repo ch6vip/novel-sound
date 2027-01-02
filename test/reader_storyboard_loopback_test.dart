@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/ai_reading/ai_budget.dart';
 import 'package:fqapp/services/ai_reading/ai_client.dart';
 import 'package:fqapp/services/ai_reading/ai_context_budget.dart';
@@ -12,11 +13,15 @@ import 'package:fqapp/services/ai_reading/ai_credentials.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/legado_http_tts_catalog.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/read_aloud_cast_session.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
 import 'package:fqapp/services/read_aloud_casting.dart';
 import 'package:fqapp/services/reader_ai_features.dart';
+import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/system_tts_voice_binding.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -24,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/secure_key_storage_mock.dart';
 import 'support/self_signed_tls_server.dart';
+import 'support/fakes.dart' show MemoryReaderStore;
 
 class _RealLoopbackHttp extends HttpOverrides {}
 
@@ -113,6 +119,54 @@ void main() {
     await settings.setBookOverride(bookId, 'enabled', true);
     return loadRoles(bookId);
   }
+
+  Future<NarrationRoles> loadPlanChapter(String bookId, int chapter) async {
+    final name = chapter == 0 ? '林雨' : '苏雨';
+    final roles = NarrationRoles(
+      bookId,
+      'plan-cast-$chapter',
+      '手动人物说：“请先入座。”\n已存人物说：“大家好。”\n$name说：“你好。”',
+      'loopback-engine',
+      position: (chapter: chapter, base: 0),
+    );
+    await roles.load();
+    return roles;
+  }
+
+  Future<NarrationRoles> createPlanChapter(String bookId, int chapter) async {
+    final roles = await loadPlanChapter(bookId, chapter);
+    roles.enabled = true;
+    roles.manual.addAll({0: '手动人物', 1: '已存人物', 2: chapter == 0 ? '林雨' : '苏雨'});
+    if (chapter == 0) {
+      roles.bindVoice('手动人物', 'manual');
+      expect(
+        roles.applyCastingChoices({
+          (name: '已存人物', stage: null): const ReadAloudVoiceChoice('saved', .95),
+        }),
+        1,
+      );
+    }
+    await roles.save();
+    await settings.setBookOverride(bookId, 'enabled', true);
+    return loadPlanChapter(bookId, chapter);
+  }
+
+  const planVoices = {
+    'manual': '手动中文女声',
+    'saved': '已存中文女声',
+    'auto-first': '甲中文女声',
+    'auto-second': '乙中文女声',
+  };
+
+  Object budgetUsage(AiBudgetProjection projection) => (
+    projection.requestCount,
+    projection.taskCount,
+    projection.tokenSum,
+    projection.reservedRequestCount,
+    projection.reservedTaskCount,
+    projection.reservedTokenSum,
+    projection.unknownUsageCount,
+  );
 
   Future<Set<String>> requestIds() async {
     await AiStore.instance.init();
@@ -325,6 +379,23 @@ void main() {
     'casting output budget and disabled reasoning are received on the socket',
     () async {
       reply = (request, body) => respond(request, '{"a":[[1,1,0.9]]}');
+      const speaker = HttpTtsOption(
+        'female',
+        '柔和女声',
+        gender: 'female',
+        language: 'zh-CN',
+        extra: {
+          'age_stage': 'young_adult',
+          'profile': {
+            'tone': '柔和',
+            'headers': {'Authorization': 'private-socket-credential'},
+          },
+          'role_hints': [
+            '旁白',
+            {'token': 'private-socket-token'},
+          ],
+        },
+      );
       final result = await features.assignCastVoices(
         bookId: 'loopback',
         chapterId: 'cast',
@@ -336,7 +407,8 @@ void main() {
               samples: ['你好。'],
             ),
           ],
-          voices: {'female': '女 青年 中文'},
+          voices: {'female': castingVoiceLabel(speaker)},
+          speakers: const {'female': speaker},
         ),
         confirmedDestination: features.portraitDestination(
           ReaderAiFeature.characters,
@@ -347,6 +419,22 @@ void main() {
       expect(result.values.single.voice, 'female');
       expect(received.single['max_tokens'], 280);
       expect(received.single['reasoning_effort'], 'none');
+      final messages = received.single['messages'] as List;
+      final sent = (messages.last as Map)['content'] as String;
+      final group = (jsonDecode(sent)['v'] as List).single as Map;
+      expect(group['age_stage'], 'young_adult');
+      expect(group['fields'], ['profile', 'role_hints']);
+      expect(group['voices'], [
+        [
+          1,
+          '柔和女声',
+          {'tone': '柔和'},
+          ['旁白'],
+        ],
+      ]);
+      expect(sent, isNot(contains('private-socket-')));
+      expect(sent, isNot(contains('Authorization')));
+      expect(sent, isNot(contains('headers')));
     },
   );
 
@@ -474,6 +562,430 @@ void main() {
     },
   );
 
+  for (final selected in [false, true]) {
+    test(
+      'native background export with casting $selected persists recipes through HTTPS',
+      () async {
+        final bookId = 'cast-native-export-$selected';
+        final chapters = [
+          await createPlanChapter(bookId, 0),
+          await createPlanChapter(bookId, 1),
+        ];
+        final root = await Directory.systemTemp.createTemp('cast-native-plan-');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const ttsChannel = MethodChannel('fqapp/system_tts');
+        const nativeChannel = MethodChannel('fqapp/native_player');
+        final previousPlatform = debugDefaultTargetPlatformOverride;
+        final nativeCalls = <MethodCall>[];
+        final ttsCalls = <MethodCall>[];
+        final previousPreferences = await SystemTtsPreferences.load();
+        Map<String, dynamic>? nativeState;
+        SystemTtsPlayback? playback;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        messenger.setMockMethodCallHandler(ttsChannel, (call) async {
+          ttsCalls.add(call);
+          if (call.method == 'engines') {
+            return {'defaultEngine': 'loopback-engine'};
+          }
+          if (call.method == 'voices') {
+            return [
+              {
+                'name': 'native-female',
+                'locale': 'zh-CN',
+                'label': '中文女声',
+                'network': false,
+                'quality': 300,
+              },
+            ];
+          }
+          return null;
+        });
+        messenger.setMockMethodCallHandler(nativeChannel, (call) async {
+          nativeCalls.add(call);
+          if (call.method == 'nativeNarrationRoot') return root.path;
+          if (call.method == 'nativeNarrationSnapshot') {
+            return nativeState == null
+                ? null
+                : Map<String, dynamic>.of(nativeState!);
+          }
+          if (call.method == 'nativeNarrationStart') {
+            final args = call.arguments as Map;
+            final manifest =
+                jsonDecode(
+                      await File(
+                        '${args['plan']}/manifest.json',
+                      ).readAsString(),
+                    )
+                    as Map;
+            final chapter =
+                jsonDecode(
+                      await File(
+                        '${args['plan']}/${args['chapter']}.json',
+                      ).readAsString(),
+                    )
+                    as Map;
+            nativeState = {
+              'owner': manifest['owner'],
+              'bookId': manifest['bookId'],
+              'plan': args['plan'],
+              'chapterId': chapter['id'],
+              'text': chapter['text'],
+              'titleEnd': chapter['titleEnd'],
+              'pageRanges': chapter['pageRanges'],
+              'chapter': args['chapter'],
+              'start': 0,
+              'end': 0,
+              'wantPlay': args['autoplay'] != false,
+              'loading': false,
+              'ended': false,
+            };
+            return true;
+          }
+          if (call.method == 'nativeNarrationCommand') {
+            final args = call.arguments as Map;
+            if (args['owner'] != nativeState?['owner']) return false;
+            if (args['action'] == 'pause') nativeState!['wantPlay'] = false;
+            if (args['action'] == 'play') nativeState!['wantPlay'] = true;
+            if (args['action'] == 'stop') nativeState = null;
+            return true;
+          }
+          if (call.method == 'nativeNarrationConfigure') return true;
+          return null;
+        });
+        try {
+          await const SystemTtsPreferences(engine: 'loopback-engine').save();
+          playback = SystemTtsPlayback(
+            SystemTtsBook(
+              bookId: bookId,
+              title: '本机选音计划',
+              startIndex: 0,
+              localOnly: true,
+              chapters: [
+                for (final chapter in chapters)
+                  Chapter(itemId: chapter.chapterId, title: '', volumeName: ''),
+              ],
+              initialContent: ChapterContent.fromPlainText(chapters[0].text),
+              textLoader: (_) async => chapters[1].text,
+              historyStore: MemoryReaderStore(),
+            ),
+            beforePlay: () async {},
+            onStop: () {},
+          );
+          final session = playback.castSession;
+          await session.authorize(session.destination);
+          expect(await session.planDestination(), isNotNull);
+          final before = await requestIds();
+          final budgetBefore = await AiBudgetService.instance.snapshot(bookId);
+          final names = <String>[];
+          reply = (request, body) async {
+            final data =
+                jsonDecode((body['messages'] as List).last['content'] as String)
+                    as Map;
+            names.add((data['r'] as List).single['name'] as String);
+            expect(body['model'], 'loopback');
+            expect(body['reasoning_effort'], 'none');
+            await respond(request, '{"a":[[1,1,0.9]]}');
+          };
+
+          await playback.prepareNativeBackground(
+            autoplay: false,
+            castDestination: selected ? await session.planDestination() : null,
+          );
+
+          expect(playback.nativeBackground, isTrue);
+          expect(playback.wantPlay, isFalse);
+          expect(playback.error, isNull);
+          final start = nativeCalls
+              .where((call) => call.method == 'nativeNarrationStart')
+              .single;
+          final args = start.arguments as Map;
+          expect(args['autoplay'], isFalse);
+          final path = args['plan'] as String;
+          final manifestText = await File('$path/manifest.json').readAsString();
+          final manifest = jsonDecode(manifestText) as Map;
+          expect(manifest['bookId'], bookId);
+          expect(manifest['count'], 2);
+          expect(manifest['httpSources'], isEmpty);
+          final encodedBinding = const SystemTtsVoiceBinding(
+            engine: 'loopback-engine',
+            voice: 'native-female',
+          ).encode();
+          final planContents = [manifestText];
+          for (var number = 0; number < chapters.length; number++) {
+            final content = await File('$path/$number.json').readAsString();
+            planContents.add(content);
+            final chapter = jsonDecode(content) as Map;
+            expect(chapter['id'], chapters[number].chapterId);
+            expect(chapter['text'], chapters[number].text);
+            final recipes = [
+              for (final clip in chapter['clips'] as List)
+                clip['recipe'] as Map,
+            ];
+            expect(recipes, isNotEmpty);
+            expect(
+              recipes.every((recipe) => recipe['kind'] == 'system'),
+              isTrue,
+            );
+            Map recipeContaining(String text) => recipes
+                .where((recipe) => (recipe['text'] as String).contains(text))
+                .single;
+            expect(recipeContaining('请先入座')['voice'], 'manual');
+            expect(recipeContaining('大家好')['voice'], 'saved');
+            final assigned = recipeContaining('你好');
+            expect(assigned['engine'], 'loopback-engine');
+            expect(assigned['voice'], selected ? 'native-female' : null);
+            final persisted = await loadPlanChapter(bookId, number);
+            expect(persisted.voices['手动人物'], 'manual');
+            expect(persisted.automatic('手动人物'), isFalse);
+            expect(persisted.voices['已存人物'], 'saved');
+            expect(persisted.automatic('已存人物'), isTrue);
+            final name = number == 0 ? '林雨' : '苏雨';
+            expect(persisted.voices[name], selected ? encodedBinding : null);
+            expect(persisted.automatic(name), selected);
+          }
+          // The socket uses AI credentials. The standalone service receives
+          // only resolved TTS recipes, without AI grants or provider secrets.
+          for (final content in planContents) {
+            for (final privateValue in [
+              'test-loopback-only',
+              'loopback-key',
+              'https://127.0.0.1:${server.port}',
+              'castDestination',
+              'confirmedPlanDestination',
+              'local_cast_consent_v1',
+              'credentialRef',
+              'providerId',
+              'baseUrl',
+              'modelId',
+              'Authorization',
+            ]) {
+              expect(content, isNot(contains(privateValue)));
+            }
+          }
+          expect(names, selected ? ['林雨', '苏雨'] : isEmpty);
+          expect(received, hasLength(selected ? 2 : 0));
+          expect(catalogue, isEmpty);
+          expect(
+            ttsCalls.where((call) => call.method == 'voices'),
+            hasLength(selected ? 4 : 0),
+          );
+          expect(
+            ttsCalls.where(
+              (call) =>
+                  call.method == 'speak' || call.method == 'synthesizeFile',
+            ),
+            isEmpty,
+          );
+          final records = (await AiStore.instance.requests())
+              .where((record) => !before.contains(record.requestId))
+              .toList();
+          expect(records, hasLength(selected ? 2 : 0));
+          expect(
+            records.every(
+              (record) =>
+                  record.usage.totalTokens == 60 && record.errorCode == null,
+            ),
+            isTrue,
+          );
+          final budgetAfter = await AiBudgetService.instance.snapshot(bookId);
+          if (selected) {
+            expect(budgetAfter.book.requestCount, 2);
+            expect(budgetAfter.book.tokenSum, 120);
+            expect(budgetAfter.book.reservedRequestCount, 0);
+            expect(budgetAfter.book.reservedTokenSum, 0);
+          } else {
+            expect(
+              budgetUsage(budgetAfter.book),
+              budgetUsage(budgetBefore.book),
+            );
+            expect(
+              budgetUsage(budgetAfter.daily),
+              budgetUsage(budgetBefore.daily),
+            );
+          }
+        } finally {
+          try {
+            await playback?.close();
+          } finally {
+            messenger.setMockMethodCallHandler(ttsChannel, null);
+            messenger.setMockMethodCallHandler(nativeChannel, null);
+            debugDefaultTargetPlatformOverride = previousPlatform;
+            await previousPreferences.save();
+            await root.delete(recursive: true);
+          }
+        }
+      },
+    );
+  }
+
+  test(
+    'one confirmed plan destination casts two chapters over HTTPS and preserves bindings',
+    () async {
+      const bookId = 'cast-plan-two-chapters';
+      await createPlanChapter(bookId, 0);
+      await createPlanChapter(bookId, 1);
+      final session = ReadAloudCastSession(bookId);
+      addTearDown(session.cancel);
+      final before = await requestIds();
+      expect(await session.planDestination(), isNull);
+      expect(received, isEmpty);
+      expect(await requestIds(), before);
+      await session.authorize(session.destination);
+      final confirmed = await session.planDestination();
+      expect(confirmed, session.destination);
+      expect(confirmed, isNotNull);
+      var catalogues = 0;
+      final names = <String>[];
+      reply = (request, body) async {
+        final data =
+            jsonDecode((body['messages'] as List).last['content'] as String)
+                as Map;
+        final target = (data['r'] as List).single as Map;
+        names.add(target['name'] as String);
+        expect(data['o'], containsAll([1, 2]));
+        expect(body['model'], confirmed!.modelId);
+        expect(body['max_tokens'], 280);
+        expect(body['reasoning_effort'], 'none');
+        final snapshot = await AiBudgetService.instance.snapshot(bookId);
+        expect(snapshot.book.reservedTokenSum, greaterThan(0));
+        expect(snapshot.book.reservedRequestCount, 1);
+        final voice = target['name'] == '林雨' ? 3 : 4;
+        await respond(request, '{"a":[[1,$voice,0.9]]}');
+      };
+      for (var chapter = 0; chapter < 2; chapter++) {
+        final chapterSession = ReadAloudCastSession(bookId);
+        addTearDown(chapterSession.cancel);
+        expect(await chapterSession.planDestination(), confirmed);
+        final result = await chapterSession.prepare(
+          roles: await loadPlanChapter(bookId, chapter),
+          confirmedPlanDestination: confirmed,
+          current: () => true,
+          reload: () => loadPlanChapter(bookId, chapter),
+          catalogue: (valid) async {
+            catalogues++;
+            expect(valid(), isTrue);
+            return planVoices;
+          },
+        );
+        final name = chapter == 0 ? '林雨' : '苏雨';
+        expect(
+          result?.voices[name],
+          chapter == 0 ? 'auto-first' : 'auto-second',
+        );
+        final persisted = await loadPlanChapter(bookId, chapter);
+        expect(persisted.voices['手动人物'], 'manual');
+        expect(persisted.automatic('手动人物'), isFalse);
+        expect(persisted.voices['已存人物'], 'saved');
+        expect(persisted.automatic('已存人物'), isTrue);
+        expect(
+          persisted.voices[name],
+          chapter == 0 ? 'auto-first' : 'auto-second',
+        );
+        expect(persisted.castingTargets, isEmpty);
+      }
+      expect(names, ['林雨', '苏雨']);
+      expect(received, hasLength(2));
+      expect(catalogues, 4);
+      final records = (await AiStore.instance.requests())
+          .where((record) => !before.contains(record.requestId))
+          .toList();
+      expect(records, hasLength(2));
+      expect(
+        records.every(
+          (record) =>
+              record.usage.totalTokens == 60 && record.errorCode == null,
+        ),
+        isTrue,
+      );
+      final settled = await AiBudgetService.instance.snapshot(bookId);
+      expect(settled.book.requestCount, 2);
+      expect(settled.book.tokenSum, 120);
+      expect(settled.book.reservedRequestCount, 0);
+      expect(settled.book.reservedTokenSum, 0);
+    },
+  );
+
+  for (final gate in ['revoked', 'model-changed', 'model-reauthorized']) {
+    test(
+      'a confirmed plan stops before its next chapter after $gate',
+      () async {
+        final bookId = 'cast-plan-gate-$gate';
+        await createPlanChapter(bookId, 0);
+        await createPlanChapter(bookId, 1);
+        final session = ReadAloudCastSession(bookId);
+        addTearDown(session.cancel);
+        await session.authorize(session.destination);
+        final confirmed = await session.planDestination();
+        expect(confirmed, isNotNull);
+        var catalogues = 0;
+        Future<Map<String, String>> catalogue(bool Function() valid) async {
+          catalogues++;
+          expect(valid(), isTrue);
+          return planVoices;
+        }
+
+        reply = (request, body) async {
+          final data =
+              jsonDecode((body['messages'] as List).last['content'] as String)
+                  as Map;
+          expect((data['r'] as List).single['name'], '林雨');
+          await respond(request, '{"a":[[1,3,0.9]]}');
+        };
+        final first = await session.prepare(
+          roles: await loadPlanChapter(bookId, 0),
+          confirmedPlanDestination: confirmed,
+          current: () => true,
+          reload: () => loadPlanChapter(bookId, 0),
+          catalogue: catalogue,
+        );
+        expect(first?.voices['林雨'], 'auto-first');
+        expect(received, hasLength(1));
+        expect(catalogues, 2);
+        final requestsBefore = await requestIds();
+        final budgetBefore = await AiBudgetService.instance.snapshot(bookId);
+        if (gate == 'revoked') {
+          await session.authorize(null);
+        } else {
+          await features.saveRoute(
+            ReaderAiFeature.characters,
+            route.copyWith(modelId: 'changed-after-plan-confirmation'),
+          );
+          if (gate == 'model-reauthorized') {
+            await session.authorize(session.destination);
+          }
+        }
+        final currentDestination = await session.planDestination();
+        if (gate == 'model-reauthorized') {
+          expect(currentDestination, session.destination);
+          expect(currentDestination, isNot(confirmed));
+        } else {
+          expect(currentDestination, isNull);
+        }
+        final next = await session.prepare(
+          roles: await loadPlanChapter(bookId, 1),
+          confirmedPlanDestination: confirmed,
+          current: () => true,
+          reload: () => loadPlanChapter(bookId, 1),
+          catalogue: catalogue,
+        );
+        expect(next, isNull);
+        expect(received, hasLength(1));
+        expect(catalogues, 2);
+        expect(await requestIds(), requestsBefore);
+        final budgetAfter = await AiBudgetService.instance.snapshot(bookId);
+        expect(budgetUsage(budgetAfter.book), budgetUsage(budgetBefore.book));
+        expect(budgetUsage(budgetAfter.daily), budgetUsage(budgetBefore.daily));
+        final saved = await loadPlanChapter(bookId, 1);
+        expect(saved.voices['手动人物'], 'manual');
+        expect(saved.voices['已存人物'], 'saved');
+        expect(saved.voices['林雨'], 'auto-first');
+        expect(saved.voices.containsKey('苏雨'), isFalse);
+        expect(saved.castingTargets.single.key.name, '苏雨');
+      },
+    );
+  }
+
   for (final gate in [
     'revoked',
     'book-disabled',
@@ -531,6 +1043,7 @@ void main() {
       );
       expect(result, isNull);
       expect(catalogues, gate.contains('during-catalogue') ? 1 : 0);
+      expect(await session.planDestination(), isNull);
       expect(received, isEmpty);
       expect(await requestIds(), before);
       expect((await loadRoles(bookId)).voices, isEmpty);

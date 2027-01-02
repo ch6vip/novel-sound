@@ -42,6 +42,7 @@ import 'narration_scheduler.dart';
 import 'narration_mode.dart';
 import 'narration_roles.dart';
 import 'read_aloud_cast_session.dart';
+import 'reader_ai_features.dart' show PortraitDestination;
 import 'read_aloud_live_audio.dart';
 import 'read_aloud_storyboard.dart';
 import 'read_aloud_voice_parameters.dart';
@@ -663,6 +664,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       isAndroidPlatform && !closed && !loading;
 
   void cancelNativePreparation() {
+    if (nativePreparing) castSession.cancel();
     ++_nativePreparation;
     _nativeExportRequest?.cancel();
     if (_nativeOwner != null) {
@@ -681,7 +683,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Resolve chapter sources once. Scripted voices defer expiring requests to
   /// the service's own script runner. No audio is synthesized during export.
-  Future<void> prepareNativeBackground({bool autoplay = true}) async {
+  Future<void> prepareNativeBackground({
+    bool autoplay = true,
+    PortraitDestination? castDestination,
+  }) async {
     if (nativePreparing || closed || !isAndroidPlatform) return;
     if (nativeBackground) {
       await _nativeCommand(autoplay ? 'play' : 'pause');
@@ -781,14 +786,40 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             display.bodyBlocks(entry.title),
           );
           final text = spoken.text;
-          final script = NarrationRoles(
-            book.bookId,
-            entry.itemId,
-            text,
-            isHttpTts ? 'http:${httpRule!.id}' : prefs.engine,
-            position: (chapter: sourceIndex, base: 0),
-          );
-          await script.load(originalId: entry.itemId);
+          final engine = isHttpTts ? 'http:${httpRule!.id}' : prefs.engine;
+          Future<NarrationRoles> loadScript() async {
+            final roles = NarrationRoles(
+              book.bookId,
+              entry.itemId,
+              text,
+              engine,
+              position: (chapter: sourceIndex, base: 0),
+            );
+            await roles.load(originalId: entry.itemId);
+            return roles;
+          }
+
+          var script = await loadScript();
+          if (castDestination != null &&
+              script.enabled &&
+              script.castingTargets.isNotEmpty &&
+              !cancelled()) {
+            nativePreparationProgress =
+                '正在为第 ${number + 1} / ${entries.length} 章选音';
+            notifyListeners();
+            final assigned = await castSession.prepare(
+              roles: script,
+              confirmedPlanDestination: castDestination,
+              current: () =>
+                  !cancelled() && castSession.destination == castDestination,
+              reload: loadScript,
+              catalogue: castingOptions,
+              speakers: castingSpeakers,
+            );
+            if (cancelled()) throw StateError('准备已取消');
+            script = assigned ?? await loadScript();
+          }
+          if (cancelled()) throw StateError('准备已取消');
           final titleEnd =
               spoken.titleLength > 0 && spoken.titleLength < text.length
               ? spoken.titleLength + 1
@@ -4803,21 +4834,26 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final rate = (delivery?['roleRate'] as num?)?.toDouble() ?? _rate;
     if (_voiceIsHttp(voice)) {
       final rule = _resolveHttpVoice(voice).forExpression(expression);
+      var attempted = false;
       return _httpCache.obtain(
         bookId: book.bookId,
         key: LegadoHttpTtsCache.key(rule, text, rate),
         cancellation: request,
         shouldRetry: (_) => live?.started != true,
         onHit: () => task.update(ReadAloudTaskStage.cacheHit),
-        synthesize: () {
+        synthesize: () async {
           task.update(ReadAloudTaskStage.synthesizing);
           if (live != null) {
+            if (attempted) await live.retryHttp();
+            attempted = true;
             return _httpSynthesizer.synthesizeStreaming(
               rule: rule,
               text: text,
               rate: rate,
               cancellation: request,
               onPcm: live.append,
+              onEncoded: live.appendEncoded,
+              discardProbe: live.retryHttp,
             );
           }
           return _httpSynthesizer.synthesize(

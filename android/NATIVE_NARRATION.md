@@ -7,6 +7,16 @@ audio. The manifest is committed only after every chapter succeeds. A failed or
 cancelled preparation leaves the existing session paused and never adopts a
 partial queue.
 
+The default export uses saved voices. If this book already has an active
+automatic-casting grant, both preparation controls offer an unchecked option
+for this export only. It identifies the provider, endpoint and model and
+discloses the possible cost per chapter. An opted-in export can submit
+missing voices through the ordinary budget and consent checks, once per
+eligible chapter. A change of destination invalidates the confirmation.
+Cancellation stops outstanding work and keeps earlier saved assignments.
+The plan contains neither the AI grant nor an AI key. Automatic rebuilds
+and prefetch do not request casting.
+
 After adoption `NativeNarrationService` owns the queue, ExoPlayer, file TTS engine,
 HTTP executor, bounded audio cache, focus, noisy receiver, notification, CPU/Wi-Fi
 leases and elapsed-realtime sleep timer. It never acquires a
@@ -60,15 +70,27 @@ and a recreated UI reads the active service timer without resetting it.
   new decoder can resume from the same position. A growing decoder failure
   can retry the validated final file once at that position. The full-file
   path handles speculative prefetch, saved decoder offsets, unsupported
-  callbacks and whole-clip loudness measurement. An incomplete WAV never
+  callbacks and whole-clip loudness measurement. An incomplete stream never
   counts as buffered text or a reusable disk entry.
 
 * The service can play PCM16 during synthesis from Android TTS callbacks and
   explicitly configured SSE or WebSocket sources. The growing WAV is temporary.
+  Both Android players also accept MP3, ADTS AAC and Ogg Opus from incremental
+  HTTP, SSE and WebSocket responses. The encoded probe checks actual frames
+  before exposing a growing input to Media3. A MIME type alone cannot start
+  playback. Unsupported framing falls back to the complete synthesis.
+  The Android service resets an unpublished probe on a transport retry.
+  The foreground player discards a partial probe and uses the complete retried
+  response. Neither path appends a new response to an already playing stream.
   Only complete audio enters the reusable cache. The service keeps the file
   path for engines without supported callbacks, other encodings, and sources
-  that require whole-clip gain measurement. Once streaming starts, network
-  retries cannot append a second response to the live utterance.
+  that require whole-clip gain measurement.
+
+* Clearing a book during Dart cache publication invalidates the result even
+  if the file was written before the asynchronous budget check completed.
+  The native cache remembers a budget overrun while entries are in use and
+  retries eviction on release. A retired stream is deleted when the last
+  owner releases it. The two engines still account for each other by snapshot.
 
 * Current and next audio are retained; synthesis is on demand. A matching current
   Flutter cache file is copied before handing over its millisecond position.
@@ -113,13 +135,16 @@ separate checks, including separate tests of synthesis and decoding.
 | Resolve approved JavaScript on demand | Verified | A two-chapter Flutter export kept the voice choice. The service executor produced PCM from a scripted HTTP SSE response before the final event and published a 64,044-byte WAV on completion. |
 | Play and reopen a growing stream | Verified | Media3 advanced beyond 250 ms before EOF. The foreground bridge and service decoder reopened at 600 ms. Bridge teardown removed its own temporary files. |
 | Recover after a missing stream or decoder failure | Verified | Controlled Flutter players reused the original synthesis, kept the paused position and released the cache lease after cancellation. |
-| Stream system voices, SSE and WebSocket audio | Partial | Android accepts PCM16. Unsupported callbacks, other codecs and whole-clip gain measurement use complete files. Vendor voices need device testing. |
+| Stream system voices, HTTP, SSE and WebSocket audio | Partial | Android supports PCM16 callbacks and framed MP3, ADTS AAC and Ogg Opus. Other codecs and whole-clip gain measurement use complete files. Vendor voices need device testing. |
 | Pause at real page boundaries | Partial | Queue tests cover waiting for timing, layout changes and cancellation. Without speech marks the cue time is estimated. |
-| Eviction across books and engines | Partial | JVM and Flutter tests exercise lease protection and orphan cleanup. Active streams and concurrent writes can temporarily exceed the shared snapshot budget. |
+| Eviction across books and engines | Partial | JVM and Flutter tests exercise late publication, deferred eviction, lease protection and orphan cleanup. Concurrent writes can temporarily exceed the shared snapshot budget. |
 | Background ownership and interruption | Implemented | The device CI service test exercises screen-off playback, focus, chapter changes and release. OEM battery management, calls and physical Bluetooth remain device checks. |
 | Select voices across chapters | Verified | Local TLS fixtures and storage tests cover scoped opt-in, withdrawal, budget reservation, saved choices and hidden future roles. Manual changes take priority. |
 | Allocate AI context and recognize scenes | Partial | Compatible model catalogues, bounded prompts and approved multi-window requests were tested locally. Token estimates and model quality require provider validation. |
-| Automatically cast an entire offline plan | Unimplemented | Export reads saved voices. It has no permission to initiate paid requests across the book. |
+| Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. Missing storyboards are not generated automatically. |
+| Play compressed audio before EOF | Verified | On MuMu Android 12 the foreground bridge advanced past 250 ms on each of MP3, ADTS AAC and Ogg Opus with the last fifth withheld. The service HTTP producer played a partial MP3 and the complete cache matched the server bytes. |
+| Group voice metadata and preserve casting across chapters | Verified | Tests exercise byte and token budgets, private metadata filtering, the 12-chapter pending window and isolation of a same-name guest from future or expired voices. Older saved roles remain stable. |
+| Change pagination after engine destruction | Verified | The running service persisted a two-page layout, paused midway through a twelve-second WAV, kept play intent and resumed within the same chapter on MuMu Android 12. This checks the estimated midpoint, not word alignment. |
 | Player, roles and storyboards | Partial | Flutter rendering covers the two playback tabs, mode changes, gestures, light and dark themes, narrow layouts and e-ink mode. Flutter refraction and device refresh still need hardware comparison. |
 
 ## Verification
@@ -134,10 +159,11 @@ shared request preparation and fallback path.
 real Android implementation and runs queue, manifest, HTTP and gain tests. The PR
 Android runtime job includes both tasks.
 
-`ReadAloudPcmBridgeDeviceTest` checks the ordinary Android player, frame
-delivery before EOF, reopen at a saved position, duration and detach cleanup.
-`NativeNarrationServiceTest` also checks local scripted SSE and growing Media3
-input. Its lifecycle test starts the real service against a
+`ReadAloudPcmBridgeDeviceTest` checks the ordinary Android player, PCM and
+compressed playback before EOF, reopen at a saved position, duration and
+detach cleanup. `NativeNarrationServiceTest` also checks scripted SSE, MP3
+from a loopback server, byte-for-byte cache reuse, and an in-flight page
+layout change after engine destruction. Its lifecycle test starts the real service against a
 local silent-WAV fixture, destroys a real FlutterEngine with NativePlayerPlugin
 attached, and checks in-file pause/resume, screen-off advancement, transient
 focus loss/gain, noisy headset events, next-chapter synthesis, the sleep timer,

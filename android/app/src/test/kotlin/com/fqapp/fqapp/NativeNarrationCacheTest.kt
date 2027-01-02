@@ -6,6 +6,112 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationCacheTest {
+    @Test fun convergedBudgetDoesNotRescanOnLaterStreamReleases() = withCache { directory ->
+        val root = object : File(directory.path) {
+            var scans = 0
+            override fun listFiles(): Array<File>? { scans++; return super.listFiles() }
+        }
+        val scope = NativeNarrationCache.scope("settled-budget")
+        val book = File(root, scope).apply { mkdirs() }
+        val first = audio(book, 'a', 60, 1000)
+        val second = audio(book, 'b', 60, 2000)
+        val stream = NativeNarrationCache.createStream(root, scope)
+        val ownerA = "settled-a-${root.name}"
+        val ownerB = "settled-b-${root.name}"
+        NativeNarrationCache.retain(root, ownerA, scope, setOf(first.name))
+        NativeNarrationCache.retain(root, ownerB, scope, setOf(second.name))
+        try {
+            assertTrue(NativeNarrationCache.prune(root, 100).isEmpty())
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            assertFalse(first.exists())
+            assertTrue(second.isFile)
+            val scans = root.scans
+            NativeNarrationCache.releaseStream(stream)
+            assertEquals(scans, root.scans)
+            assertTrue(second.isFile)
+        } finally {
+            NativeNarrationCache.releaseStream(stream)
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            NativeNarrationCache.retain(root, ownerB, scope, emptySet())
+        }
+    }
+
+    @Test fun concurrentLeaseReleasesConvergeWithoutAnotherPruneCall() = withCache { root ->
+        val scope = NativeNarrationCache.scope("concurrent-budget")
+        val book = File(root, scope).apply { mkdirs() }
+        val files = ('a'..'f').mapIndexed { index, name -> audio(book, name, 30, 1000L + index) }
+        val owners = files.indices.map { "concurrent-${root.name}-$it" }
+        for (index in files.indices) NativeNarrationCache.retain(root, owners[index], scope, setOf(files[index].name))
+        try {
+            assertTrue(NativeNarrationCache.prune(root, 100).isEmpty())
+            assertEquals(180L, NativeNarrationCache.usage(root).totalBytes)
+            val start = java.util.concurrent.CountDownLatch(1)
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+            val workers = owners.dropLast(1).map { owner ->
+                Thread {
+                    try {
+                        check(start.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        NativeNarrationCache.retain(root, owner, scope, emptySet())
+                    } catch (error: Throwable) { failure.compareAndSet(null, error) }
+                }.apply { start() }
+            }
+            start.countDown()
+            workers.forEach { it.join(5000); assertFalse(it.isAlive) }
+            failure.get()?.let { throw AssertionError("release failed", it) }
+            val settled = NativeNarrationCache.usage(root)
+            assertTrue(settled.totalBytes <= 100L)
+            assertEquals(30L, settled.pinnedBytes)
+            assertTrue(files.last().isFile)
+        } finally {
+            owners.forEach { NativeNarrationCache.retain(root, it, scope, emptySet()) }
+        }
+    }
+
+    @Test fun sharedAudioSurvivesUntilBothOwnersReleaseThenHonorsTheRememberedBudget() = withCache { root ->
+        val scope = NativeNarrationCache.scope("shared-budget")
+        val book = File(root, scope).apply { mkdirs() }
+        val shared = audio(book, 'a', 40, 1000)
+        val current = audio(book, 'b', 40, 2000)
+        val first = "shared-a-${root.name}"
+        val second = "shared-b-${root.name}"
+        val active = "shared-current-${root.name}"
+        NativeNarrationCache.retain(root, first, scope, setOf(shared.name))
+        NativeNarrationCache.retain(root, second, scope, setOf(shared.name))
+        NativeNarrationCache.retain(root, active, scope, setOf(current.name))
+        try {
+            assertTrue(NativeNarrationCache.prune(root, 30).isEmpty())
+            NativeNarrationCache.retain(root, first, scope, emptySet())
+            assertTrue(shared.isFile)
+            NativeNarrationCache.retain(root, second, scope, emptySet())
+            assertFalse(shared.exists())
+            assertTrue(current.isFile)
+            assertEquals(40L, NativeNarrationCache.usage(root).pinnedBytes)
+            NativeNarrationCache.retain(root, active, scope, emptySet())
+            assertEquals(0L, NativeNarrationCache.usage(root).totalBytes)
+        } finally {
+            for (owner in listOf(first, second, active)) NativeNarrationCache.retain(root, owner, scope, emptySet())
+        }
+    }
+
+    @Test fun clearRetiresAnActiveSpoolUntilItsFinalReleaseWithoutAPriorBudgetScan() = withCache { root ->
+        val scope = NativeNarrationCache.scope("clear-spool-release")
+        val otherScope = NativeNarrationCache.scope("other-spool-release")
+        val stream = NativeNarrationCache.createStream(root, scope).apply { writeBytes(ByteArray(30)) }
+        val other = NativeNarrationCache.createStream(root, otherScope).apply { writeBytes(ByteArray(20)) }
+        try {
+            assertEquals(1, NativeNarrationCache.clearBook(root, scope).deferredFiles)
+            assertTrue(stream.isFile)
+            assertTrue(other.isFile)
+            NativeNarrationCache.releaseStream(stream)
+            assertFalse(stream.exists())
+            assertTrue(other.isFile)
+            assertEquals(20L, NativeNarrationCache.usage(root).pinnedBytes)
+        } finally {
+            NativeNarrationCache.releaseStream(stream)
+            NativeNarrationCache.releaseStream(other)
+        }
+    }
+
     @Test fun clearDuringSynthesisRetiresTheFutureFileUntilTheLastLease() = withCache { root ->
         val scope = NativeNarrationCache.scope("late")
         val key = "a".repeat(64)
