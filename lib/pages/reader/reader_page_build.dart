@@ -606,6 +606,43 @@ extension _ReaderPageBuild on _ReaderPageState {
     double? progress,
     bool interactive = true,
   }) {
+    Widget? build(bool live, [ReaderPageChromeSnapshot? target]) =>
+        _readerHeaderContent(
+          context,
+          preset,
+          chapterTitle: target?.chapterTitle ?? chapterTitle,
+          chapterIndex: target?.chapterIndex ?? chapterIndex,
+          chapterCount: target?.chapterCount ?? chapterCount,
+          pageIndex: target?.pageIndex ?? pageIndex,
+          pageCount: target?.pageCount ?? pageCount,
+          progress: target?.progress ?? progress,
+          interactive: live,
+        );
+    final child = build(interactive);
+    if (child == null || !interactive || !_nativeEpub || !_paged) return child;
+    return ReaderEpubChrome(
+      fold: _epubController.fold,
+      header: true,
+      paper: _contentBackgroundColor,
+      child: child,
+      copy: (destination) => build(
+        false,
+        destination == null ? null : _epubPreviewChrome(destination),
+      )!,
+    );
+  }
+
+  Widget? _readerHeaderContent(
+    BuildContext context,
+    ReaderThemePreset preset, {
+    String? chapterTitle,
+    int? chapterIndex,
+    int? chapterCount,
+    int? pageIndex,
+    int? pageCount,
+    double? progress,
+    required bool interactive,
+  }) {
     if (_desktopImmersive) return null;
     if (readerHasConfiguredTips(_preferences.style)) {
       return _configuredTips(
@@ -672,6 +709,49 @@ extension _ReaderPageBuild on _ReaderPageState {
     int? pageCount,
     double? progress,
     bool includeKeys = true,
+  }) {
+    Widget? build(bool live, [ReaderPageChromeSnapshot? target]) =>
+        _readerFooterContent(
+          context,
+          preset,
+          chapterTitle: target?.chapterTitle ?? chapterTitle,
+          chapterIndex: target?.chapterIndex ?? chapterIndex,
+          chapterCount: target?.chapterCount ?? chapterCount,
+          pageIndex: target?.pageIndex ?? pageIndex,
+          pageCount: target?.pageCount ?? pageCount,
+          progress: target?.progress ?? progress,
+          player: live
+              ? player
+              : player == null
+              ? null
+              : SizedBox(height: ReaderPlayerPillHost.slotHeightFor(context)),
+          includeKeys: live,
+        );
+    final child = build(includeKeys);
+    if (child == null || !includeKeys || !_nativeEpub || !_paged) return child;
+    return ReaderEpubChrome(
+      fold: _epubController.fold,
+      header: false,
+      paper: _contentBackgroundColor,
+      child: child,
+      copy: (destination) => build(
+        false,
+        destination == null ? null : _epubPreviewChrome(destination),
+      )!,
+    );
+  }
+
+  Widget? _readerFooterContent(
+    BuildContext context,
+    ReaderThemePreset preset, {
+    Widget? player,
+    String? chapterTitle,
+    int? chapterIndex,
+    int? chapterCount,
+    int? pageIndex,
+    int? pageCount,
+    double? progress,
+    required bool includeKeys,
   }) {
     if (_desktopImmersive) return null;
     if (readerHasConfiguredTips(_preferences.style)) {
@@ -1153,7 +1233,11 @@ extension _ReaderPageBuild on _ReaderPageState {
     final overlayStyle = preset.isDark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
-    final loadingTurnChrome = _loading ? _chapterTurnRequest?.chrome : null;
+    final loadingTurnChrome = _nativeEpub && _paged
+        ? _epubBoundaryChrome
+        : _loading
+        ? _chapterTurnRequest?.chrome
+        : null;
     final surface = PopScope<Object?>(
       canPop: !_desktopImmersive && !_controlsVisible && !_autoRead.isActive,
       onPopInvokedWithResult: (didPop, _) {

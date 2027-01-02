@@ -41,6 +41,23 @@ void main() {
   Future<ReaderEpubDocument> open() async =>
       (await store.epubDocument(book.id, chapterId: id(middle)))!;
 
+  test('翻到相邻章节时复用预读，资源变化后重新校验', () async {
+    final doc = await open();
+    final prefetch = ReaderEpubSectionPrefetch();
+    prefetch.warm(doc, [id(2), id(4)]);
+    expect(await prefetch.read(doc, id(2)), contains('山路正文 2'));
+    expect(await prefetch.read(doc, id(4)), contains('山路正文 4'));
+    prefetch.warm(doc, [id(4)]);
+    final file = File('${doc.directory}/${doc.sections[4].path}');
+    final bytes = await file.readAsBytes();
+    try {
+      await file.writeAsString('changed');
+      await expectLater(prefetch.read(doc, id(4)), throwsFormatException);
+    } finally {
+      await file.writeAsBytes(bytes);
+    }
+  });
+
   test(
     'window retains the full spine, navigation and history coordinates',
     () async {

@@ -3,6 +3,10 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+/// A native sheet continues through a bar at normalized x [edge], with
+/// horizontal displacement [slope] per logical pixel of vertical travel.
+typedef ReaderCurlContinuation = ({double edge, double slope, bool header});
+
 /// 仿真卷页：直折线 + 镜像翻页 + 折线两侧渐变阴影。
 ///
 /// 参考了 Legado `SimulationPageDelegate` 的卷页形态（折线从页角划过、翻起的
@@ -24,6 +28,7 @@ class ReaderPageCurl extends StatelessWidget {
   final double progress;
   final bool forward;
   final double originY;
+  final ReaderCurlContinuation? continuation;
   final Color backgroundColor;
   final bool preserveBackdrop;
 
@@ -34,6 +39,7 @@ class ReaderPageCurl extends StatelessWidget {
     required this.progress,
     required this.forward,
     this.originY = .5,
+    this.continuation,
     required this.backgroundColor,
     this.preserveBackdrop = false,
   });
@@ -51,6 +57,7 @@ class ReaderPageCurl extends StatelessWidget {
           progress: progress,
           forward: forward,
           originY: originY,
+          continuation: continuation,
         );
         final darkPaper = backgroundColor.computeLuminance() < .25;
         // A solid paper wash softens mirrored text, but would bleach the
@@ -99,12 +106,14 @@ class ReaderPageCurlGeometry {
   final double progress;
   final bool forward;
   final double originY;
+  final ReaderCurlContinuation? continuation;
 
   ReaderPageCurlGeometry({
     required this.size,
     required double progress,
     required this.forward,
     this.originY = .5,
+    this.continuation,
   }) : progress = progress.clamp(0.0, 1.0);
 
   // A continuous ramp at the middle third avoids switching corners abruptly.
@@ -117,16 +126,27 @@ class ReaderPageCurlGeometry {
       math.min(size.height * .16, size.width * .27) * _corner * _lift;
   bool get _fromTop => _corner > 0 && originY < .5;
 
-  late final Offset foldTop = forward
-      ? Offset(size.width * (1 - progress) + (_fromTop ? 0 : _tilt), 0)
-      : Offset(size.width * progress, 0);
+  Offset? _continuationAt(double y) {
+    final line = continuation;
+    if (line == null) return null;
+    final dy = line.header ? y - size.height : y;
+    return Offset(line.edge * size.width + dy * line.slope, y);
+  }
 
-  late final Offset foldBottom = forward
-      ? Offset(
-          size.width * (1 - progress) + (_fromTop ? _tilt : 0),
-          size.height,
-        )
-      : Offset(size.width * progress, size.height);
+  late final Offset foldTop =
+      _continuationAt(0) ??
+      (forward
+          ? Offset(size.width * (1 - progress) + (_fromTop ? 0 : _tilt), 0)
+          : Offset(size.width * progress, 0));
+
+  late final Offset foldBottom =
+      _continuationAt(size.height) ??
+      (forward
+          ? Offset(
+              size.width * (1 - progress) + (_fromTop ? _tilt : 0),
+              size.height,
+            )
+          : Offset(size.width * progress, size.height));
 
   // Fade the contact shadow at both endpoints instead of popping a full
   // dark strip into view with the first or last pixel of movement.
@@ -237,13 +257,15 @@ class ReaderPageCurlGeometry {
       identical(this, other) ||
       other is ReaderPageCurlGeometry &&
           other.size == size &&
+          other.continuation == continuation &&
           other.progress == progress &&
           other.forward == forward &&
           other._fromTop == _fromTop &&
           other._corner == _corner;
 
   @override
-  int get hashCode => Object.hash(size, progress, forward, _fromTop, _corner);
+  int get hashCode =>
+      Object.hash(size, progress, forward, _fromTop, _corner, continuation);
 }
 
 class _CurlPathClipper extends CustomClipper<Path> {

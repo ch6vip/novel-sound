@@ -71,12 +71,18 @@ internal class ReaderEpubSnapshots {
     private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
     private var sample: Bitmap? = null
 
+    fun ownsTarget(bitmap: Bitmap) = bitmap === after
+
+    fun releaseOutgoing() {
+        before = null
+        sample = null
+    }
+
     fun clear() {
         // A hardware display list can still reference these after removeView().
         // Let the framework drop its references instead of recycling under it.
-        before = null
+        releaseOutgoing()
         after = null
-        sample = null
     }
 
     fun capture(view: View, target: Boolean, retryIdentical: Boolean = false): Bitmap? {
@@ -87,7 +93,7 @@ internal class ReaderEpubSnapshots {
         val scale = minOf(1.0, sqrt(4.0 * 1024 * 1024 / width / height))
         val w = (width * scale).toInt()
         val h = (height * scale).toInt()
-        val first = before
+        val first = before ?: after
         if (first != null && (first.width != w || first.height != h)) clear()
         if (target && before == null) return null
         return try {

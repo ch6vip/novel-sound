@@ -14,6 +14,7 @@ import '../../services/reader_epub_document.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/text_replacement_engine.dart';
 import 'reader_chapter_layout.dart';
+import 'reader_page_curl.dart';
 import 'reader_rule_rendering.dart';
 import 'reader_theme.dart';
 
@@ -109,7 +110,79 @@ class ReaderEpubSelection {
   final int start, end;
 }
 
+typedef ReaderEpubDestination = ({int pageIndex, int pageCount, int offset});
+typedef ReaderEpubFoldFrame = ({
+  bool forward,
+  double top,
+  double bottom,
+  double slope,
+  ReaderEpubDestination? destination,
+});
+
+/// Continue the native fold at the body edge. Keep the real controls mounted
+/// exactly once, including their keys and player state.
+class ReaderEpubChrome extends StatelessWidget {
+  const ReaderEpubChrome({
+    super.key,
+    required this.fold,
+    required this.header,
+    required this.paper,
+    required this.child,
+    required this.copy,
+  });
+  final ValueListenable<ReaderEpubFoldFrame?> fold;
+  final bool header;
+  final Color paper;
+  final Widget child;
+  final Widget Function(ReaderEpubDestination? destination) copy;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: fold,
+    child: child,
+    builder: (context, frame, live) {
+      // Use the body clock for both shadows, even for a tilted fold.
+      final progress = frame == null
+          ? 0.0
+          : frame.forward
+          ? 1 - (frame.top < frame.bottom ? frame.top : frame.bottom)
+          : frame.top;
+      final turning = progress > .001;
+      return Stack(
+        children: [
+          Opacity(opacity: turning ? 0 : 1, child: live),
+          if (turning)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: ClipRect(
+                    child: ReaderPageCurl(
+                      outgoing: copy(null),
+                      incoming: frame!.destination == null
+                          ? const SizedBox.expand()
+                          : copy(frame.destination),
+                      continuation: (
+                        edge: header ? frame.top : frame.bottom,
+                        slope: frame.slope,
+                        header: header,
+                      ),
+                      progress: progress,
+                      forward: frame.forward,
+                      backgroundColor: paper,
+                      preserveBackdrop: paper.a < 1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
 class ReaderEpubController {
+  final fold = ValueNotifier<ReaderEpubFoldFrame?>(null);
   MethodChannel? _channel;
   String _docKey = '';
   int _contentRevision = 0;
@@ -510,10 +583,32 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface>
     final channel = MethodChannel('fqapp/reader_epub/$id');
     _channel = channel;
     widget.controller?._channel = channel;
+    widget.controller?.fold.value = null;
     widget.controller?._docKey = widget.docKey;
     widget.controller?._contentRevision = widget.contentRevision;
     channel.setMethodCallHandler((call) async {
-      if (!mounted || call.method != 'event') return;
+      if (!mounted || !identical(_channel, channel)) return;
+      if (call.method == 'curl') {
+        final args = call.arguments as List?;
+        if (args == null) widget.onEvent?.call({'type': 'curlEnd'});
+        widget.controller?.fold.value = args == null
+            ? null
+            : (
+                forward: args[0] as bool,
+                top: args[1] as double,
+                bottom: args[2] as double,
+                slope: args[3] as double,
+                destination: args[4] == null
+                    ? null
+                    : (
+                        pageIndex: args[4] as int,
+                        pageCount: args[5] as int,
+                        offset: args[6] as int,
+                      ),
+              );
+        return;
+      }
+      if (call.method != 'event') return;
       final data = call.arguments is String
           ? jsonDecode(call.arguments as String)
           : call.arguments;

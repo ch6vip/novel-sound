@@ -2,6 +2,7 @@ package com.fqapp.fqapp
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
@@ -147,7 +148,14 @@ private class ReaderEpubView(
     private val host = "reader.fqapp.invalid"
     private val handler = Handler(Looper.getMainLooper())
     private val snapshots = ReaderEpubSnapshots()
-    private val releaseSnapshots = Runnable { snapshots.clear() }
+    private val releaseSnapshots = Runnable {
+        if (cachedPage != null && web.isShown && web.windowVisibility == View.VISIBLE) {
+            snapshots.releaseOutgoing()
+        } else {
+            cachedPage = null
+            snapshots.clear()
+        }
+    }
     private val frame = ReaderEpubFrame(context)
     private val turn get() = frame.turn
     private val channel = MethodChannel(messenger, "fqapp/reader_epub/$id")
@@ -170,9 +178,22 @@ private class ReaderEpubView(
     private var movement: Movement? = null
     private val movements = ArrayDeque<Movement>()
     private var boundary: ReaderEpubBoundary? = null
+    private var tapOriginY = .5f
+    private var dragId: Int? = null
+    private val dragTimeout = Runnable { cancelDrag() }
     private var presentationTimeout: Runnable? = null
     private val latestDecorations = mutableMapOf<String, JSONObject>()
     private var lastPosition: JSONObject? = null
+    private val positions = ReaderEpubPresentation<JSONObject>()
+    private var preferredDirection = 1
+    private data class Neighbour(val image: Bitmap, val position: JSONObject)
+    private var cachedPage: Neighbour? = null
+    private var curlDestination: JSONObject? = null
+    private var cachedDirection = 0
+    private var contentVersion = 0L
+    private var warming: Long? = null
+    private val warmTask = Runnable { warmNeighbour() }
+    private val warmTimeout = Runnable { stopWarming() }
     private var movementTimeout: Runnable? = null
     private var prepareTimeout: Runnable? = null
     private var boundaryTimeout: Runnable? = null
@@ -193,6 +214,13 @@ private class ReaderEpubView(
             mediaPlaybackRequiresUserGesture = true
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             textZoom = 100
+        }
+        web.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                handler.removeCallbacks(warmTask)
+                stopWarming()
+            }
+            false
         }
         web.setBackgroundColor(Color.TRANSPARENT)
         updateRenderingMode()
@@ -240,6 +268,7 @@ private class ReaderEpubView(
                 "apply" -> {
                     val updated = JSONObject(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
                     if (updated.toString() != options.toString()) {
+                        invalidateNeighbour()
                         options = updated
                         updateRenderingMode()
                         if (bootedEpoch == prepared?.epoch) { ready = false; web.evaluateJavascript("window.__fqEpub.apply($options);", null) }
@@ -422,6 +451,8 @@ private class ReaderEpubView(
                 if (preparedWindow == null && value.has("section") && value.optInt("section") != section) {
                     result?.error("PREPARE_REQUIRED", "跨章跳转须先准备目标章节投影", null); return
                 }
+                if (!value.has("originY")) value.put("originY", tapOriginY.toDouble())
+                tapOriginY = .5f
                 value.put("requestId", "native-${++sequence}")
                 val name = value.optString("name")
                 if ((name == "page" || name == "fraction") && !value.optBoolean("animate", true)) {
@@ -435,11 +466,14 @@ private class ReaderEpubView(
                         }
                     }
                 }
+                stopWarming()
                 movements.add(Movement(value, result))
                 turn?.expedite()
                 dispatchMovement()
             }
             "decorations" -> {
+                invalidateNeighbour()
+                if (ready && turn == null) scheduleWarm()
                 documentFor(value)?.let { latestDecorations[decorationKey(it)] = JSONObject(value.toString()).put("follow", false) }
                 if (ready) web.evaluateJavascript("window.__fqEpub.command($value);", null)
                 result?.success(null)
@@ -454,6 +488,151 @@ private class ReaderEpubView(
             }
             else -> { nativeError("UNSUPPORTED_COMMAND", "不支持的 EPUB 命令: ${value.optString("name")}"); result?.error("UNSUPPORTED_COMMAND", value.optString("name"), null) }
         }
+    }
+
+    private fun invalidateNeighbour() {
+        handler.removeCallbacks(warmTask)
+        contentVersion++
+        if (cachedPage != null && turn == null) snapshots.clear()
+        cachedPage = null
+        stopWarming()
+    }
+
+    // Reuse the two bounded animation bitmaps. Freeze the outgoing sheet while
+    // the WebView briefly paints a neighbouring column; never navigate for it.
+    private fun warmNeighbour() {
+        val position = lastPosition ?: return
+        if (disposed || !ready || turn != null || movement != null || movements.isNotEmpty() ||
+            preparedWindow != null || !web.isShown || web.windowVisibility != View.VISIBLE ||
+            options.optString("animation") != "curl" || !options.optBoolean("paged", true)) return
+        val index = position.optInt("pageIndex")
+        val count = position.optInt("pageCount")
+        val direction = readerEpubNeighbour(index, count, preferredDirection) ?: return
+        cachedPage = null
+        val cover = createOverlay(direction, "still", .5f) ?: return
+        val version = contentVersion
+        val id = ++sequence
+        warming = id
+        handler.postDelayed(warmTimeout, 450)
+        web.evaluateJavascript("window.__fqEpub.warmCurl($id,$direction,$index,$layoutRevision)") { shown ->
+            if (warming != id) return@evaluateJavascript
+            val target = runCatching { JSONObject(shown) }.getOrNull()
+            if (target == null) { stopWarming(); return@evaluateJavascript }
+            visualCommit {
+                if (warming != id || turn !== cover) return@visualCommit
+                val page = snapshots.capture(web, target = true, retryIdentical = true)
+                warming = null
+                handler.removeCallbacks(warmTimeout)
+                web.evaluateJavascript("window.__fqEpub.restoreWarm($id)") restored@{ restored ->
+                    if (turn !== cover) return@restored
+                    if (restored == "true" && version == contentVersion && lastPosition === position &&
+                        layoutRevision == position.optInt("layoutRevision")) {
+                        cachedPage = page?.let { Neighbour(it, target) }
+                        cachedDirection = direction
+                    }
+                    visualCommit {
+                        if (turn === cover) { removeTurn(); dispatchMovement() }
+                    }
+                }
+            }
+        }
+        presentationTimeout = Runnable {
+            if (turn === cover) { removeTurn(); dispatchMovement() }
+        }.also { handler.postDelayed(it, 1200) }
+    }
+
+    private fun stopWarming() {
+        val id = warming ?: return
+        warming = null
+        handler.removeCallbacks(warmTimeout)
+        web.evaluateJavascript("window.__fqEpub.restoreWarm($id)", null)
+        val cover = turn
+        visualCommit {
+            if (cover != null && turn === cover) { removeTurn(); dispatchMovement() }
+        }
+    }
+
+    private fun createOverlay(direction: Int, style: String, originY: Float): ReaderEpubTurnView? {
+        handler.removeCallbacks(releaseSnapshots)
+        handler.removeCallbacks(warmTask)
+        val snapshot = snapshots.capture(web, target = false) ?: return null
+        val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
+            runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
+        return ReaderEpubTurnView(context, snapshot, direction, style, color, originY).also { overlay ->
+            if (style == "curl") {
+                overlay.onFold = { forward, top, bottom ->
+                    val slope = (bottom - top).toDouble() * overlay.width / overlay.height.coerceAtLeast(1)
+                    val target = curlDestination
+                    channel.invokeMethod("curl", listOf(
+                        forward, top.toDouble(), bottom.toDouble(), slope,
+                        target?.optInt("pageIndex"), target?.optInt("pageCount"), target?.optInt("offset"),
+                    ))
+                }
+            }
+            frame.turn = overlay
+        }
+    }
+
+    private fun takeNeighbour(direction: Int): Bitmap? {
+        val page = cachedPage
+        cachedPage = null
+        preferredDirection = direction
+        if (page == null || direction != cachedDirection || !snapshots.ownsTarget(page.image)) return null
+        curlDestination = page.position
+        return page.image
+    }
+
+    // Keep progress speculative until JS accepts the swipe. Neither a preview
+    // nor a reversal may change the saved position or consume a queued tap.
+    private fun dragCurl(value: JSONObject, current: Prepared) {
+        if (!ready || movement != null || boundary != null || movements.isNotEmpty() ||
+            options.optString("animation") != "curl" || !options.optBoolean("paged", true)) return
+        val id = value.getInt("id")
+        if (turn == null) {
+            val direction = value.getInt("direction")
+            val position = lastPosition ?: return
+            val index = position.optInt("pageIndex")
+            val atEdge = index + direction !in 0 until position.optInt("pageCount")
+            if (atEdge && !hasContinuation(direction, current)) return
+            val overlay = createOverlay(direction, "curl", value.optDouble("originY", .5).toFloat()) ?: return
+            dragId = id
+            val cached = takeNeighbour(direction)
+            if (!atEdge && cached != null) overlay.preview(cached)
+            else if (!atEdge) {
+                // The body scroller is hidden underneath the snapshot. Restore
+                // it before a real move, even if the finger lifts mid-capture.
+                web.evaluateJavascript("window.__fqEpub.previewCurl($id)") { shown ->
+                    val target = runCatching { JSONObject(shown) }.getOrNull()
+                    if (target != null && turn === overlay && dragId == id) {
+                        visualCommit {
+                            if (turn === overlay && dragId == id) {
+                                snapshots.capture(web, target = true, retryIdentical = true)?.let {
+                                    curlDestination = target
+                                    overlay.preview(it)
+                                }
+                                web.evaluateJavascript("window.__fqEpub.restorePreview($id)", null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (dragId != id) return
+        turn?.drag(value.optDouble("progress", 0.0).toFloat())
+        handler.removeCallbacks(dragTimeout)
+        handler.postDelayed(dragTimeout, 5000)
+    }
+
+    private fun cancelDrag() {
+        val overlay = turn ?: return
+        if (dragId == null) return
+        dragId = null
+        handler.removeCallbacks(dragTimeout)
+        fun finish() {
+            if (turn === overlay) { removeTurn(); dispatchMovement() }
+        }
+        presentationTimeout = Runnable(::finish).also { handler.postDelayed(it, 2500) }
+        overlay.rollback(options.optLong("animationDurationMs", 300), ::finish)
     }
 
     private fun dispatchMovement() {
@@ -471,7 +650,11 @@ private class ReaderEpubView(
             nativeError("UNSUPPORTED_ANIMATION", "不支持的翻页动画: $animation"); dispatchMovement(); return
         }
         movement = next
-        if (!animated || animation == "none") { sendMovement(next); return }
+        if (!animated || animation == "none") {
+            invalidateNeighbour()
+            sendMovement(next)
+            return
+        }
         val direction = when (name) {
             "previous" -> -1
             "page" -> if (next.value.optInt("index") < (lastPosition?.optInt("pageIndex") ?: 0)) -1 else 1
@@ -479,12 +662,19 @@ private class ReaderEpubView(
             else -> 1
         }
         val style = if (!options.optBoolean("paged", true)) "scroll" else animation
-        handler.removeCallbacks(releaseSnapshots)
-        val snapshot = snapshots.capture(web, target = false)
-        if (snapshot != null) {
-            val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
-                runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
-            frame.turn = ReaderEpubTurnView(context, snapshot, direction, style, color)
+        val overlay = createOverlay(direction, style, next.value.optDouble("originY", .5).toFloat())
+        val cached = takeNeighbour(direction)
+        if (style == "curl" && overlay != null && name in listOf("previous", "next")) {
+            if (cached != null) {
+                overlay.preview(cached)
+                overlay.commitPreview(options.optLong("animationDurationMs", 300))
+            } else {
+                val position = lastPosition
+                val current = prepared
+                if (position != null && current != null &&
+                    (position.optInt("pageIndex") + direction in 0 until position.optInt("pageCount") ||
+                        hasContinuation(direction, current))) overlay.beginTap()
+            }
         }
         // A snapshot is an enhancement, not a precondition for turning the
         // page: capture failures degrade to an instant, reliable turn.
@@ -524,7 +714,20 @@ private class ReaderEpubView(
         if (incomingRevision < layoutRevision) return
         layoutRevision = incomingRevision
         when (value.optString("type")) {
-            "layout" -> ready = false
+            "layout" -> {
+                invalidateNeighbour()
+                positions.clear()
+                ready = false
+                tapOriginY = .5f
+                if (dragId != null) removeTurn()
+            }
+            "tap" -> tapOriginY = value.optDouble("originY", .5).toFloat().coerceIn(0f, 1f)
+            "contentChanged" -> { invalidateNeighbour(); return }
+            "curlDrag" -> { dragCurl(value, current); return }
+            "curlCancel" -> {
+                if (dragId == value.optInt("id")) cancelDrag()
+                return
+            }
             "ready" -> {
                 prepared = current; section = current.section
                 for (decoration in latestDecorations.values) web.evaluateJavascript("window.__fqEpub.command($decoration);", null)
@@ -549,6 +752,7 @@ private class ReaderEpubView(
             "position" -> {
                 prepared = current; section = current.section
                 lastPosition = value
+                cachedPage = null
                 val pending = movement
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId") && !value.optBoolean("moving")) {
                     val mine = current.epoch
@@ -559,8 +763,20 @@ private class ReaderEpubView(
                         else animateTarget { finishMovement() }
                     }
                 }
+                // A ready/position pair can also belong to a chapter handoff.
+                if (positions.hold(value, turn != null && (pending != null || boundary != null || prepareResult != null))) {
+                    // The bars can preview the destination, but history only
+                    // receives the held position after the last frame.
+                    curlDestination = value
+                    turn?.invalidate()
+                    return
+                }
+                scheduleWarm()
             }
             "boundary", "windowBoundary" -> {
+                // Flutter may switch chapter metadata before the new WebView
+                // is ready. Keep the old bars for the life of this overlay.
+                value.put("holdChrome", turn?.onFold != null)
                 emit(value)
                 val pending = movement
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId")) {
@@ -577,8 +793,22 @@ private class ReaderEpubView(
                 return
             }
             "turnRequest" -> {
-                command(JSONObject().put("name", if (value.optInt("direction") < 0) "previous" else "next")
-                    .put("docKey", current.key).put("contentRevision", current.revision), null)
+                val request = JSONObject().put("name", if (value.optInt("direction") < 0) "previous" else "next")
+                    .put("docKey", current.key).put("contentRevision", current.revision)
+                    .put("originY", value.optDouble("originY", .5))
+                if (dragId == value.optInt("id") && ready && movements.isEmpty()) {
+                    // Reuse the page already under the finger. Only the final
+                    // tagged position may replace its provisional destination.
+                    dragId = null
+                    handler.removeCallbacks(dragTimeout)
+                    val next = Movement(request.put("requestId", "native-${++sequence}"), null)
+                    movement = next
+                    turn?.commitPreview(options.optLong("animationDurationMs", 300))
+                    sendMovement(next)
+                } else {
+                    cancelDrag()
+                    command(request, null)
+                }
                 return
             }
             "error" -> { failPending(value.optString("code", "RENDER_FAILED"), value.optString("message", "EPUB 排版失败"), notify = false) }
@@ -586,7 +816,14 @@ private class ReaderEpubView(
         emit(value)
     }
 
+    private fun scheduleWarm() {
+        if (options.optString("animation") != "curl" || !options.optBoolean("paged", true)) return
+        handler.removeCallbacks(warmTask)
+        handler.postDelayed(warmTask, 180)
+    }
+
     private fun finishPreparation() {
+        scheduleWarm()
         prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
         val result = prepareResult
         prepareResult = null
@@ -614,6 +851,7 @@ private class ReaderEpubView(
         // The document has committed. If drawing stops (e.g. Home during a
         // turn), settle the successful command rather than fail the document.
         presentationTimeout = Runnable(::finish).also { handler.postDelayed(it, 3000) }
+        if (overlay.awaitPreview(::finish)) return
         fun captureTarget(retry: Boolean) {
             if (disposed || turn !== overlay) return
             if (epoch != epochAtCommit || revision != layoutRevision || !ready || !web.isShown || web.windowVisibility != View.VISIBLE) {
@@ -640,9 +878,15 @@ private class ReaderEpubView(
     }
 
     private fun removeTurn() {
+        dragId = null
+        handler.removeCallbacks(dragTimeout)
         boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
         if (turn != null) web.invalidate()
+        val curling = turn?.onFold != null
+        curlDestination = null
         frame.turn = null
+        if (curling) channel.invokeMethod("curl", null)
+        positions.finish()?.let { emit(it); scheduleWarm() }
         boundary = null
         presentationTimeout?.let(handler::removeCallbacks); presentationTimeout = null
         handler.removeCallbacks(releaseSnapshots)
@@ -652,6 +896,8 @@ private class ReaderEpubView(
     private fun cancelPending(code: String, message: String, keepBoundary: Boolean = false, next: Prepared? = null) {
         movementTimeout?.let(handler::removeCallbacks); movementTimeout = null
         prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
+        invalidateNeighbour()
+        positions.clear()
         prepareResult?.error(code, message, null); prepareResult = null
         movement?.result?.error(code, message, null); movement = null
         val iter = movements.iterator()

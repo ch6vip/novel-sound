@@ -43,6 +43,7 @@ import 'package:fqapp/services/read_aloud_casting.dart';
 import 'support/controlled_player.dart';
 import 'support/tts_wave.dart';
 import 'support/fakes.dart' show MemoryReaderStore;
+import 'support/temp_dir.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -337,7 +338,12 @@ void main() {
     ]) {
       messenger.setMockMethodCallHandler(MethodChannel(name), null);
     }
-    await directory.delete(recursive: true);
+    await deleteTempDir(directory);
+    expect(
+      await directory.exists(),
+      isFalse,
+      reason: 'Temporary playback files survived cleanup',
+    );
   });
 
   Future<SystemTtsPlayback> launch({

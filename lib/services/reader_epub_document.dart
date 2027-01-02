@@ -310,6 +310,68 @@ class ReaderEpubDocument {
   };
 }
 
+/// Keep only the two neighbouring sections of a paged reading session.
+/// Read the verified original, never a layout or a saved reading position.
+class ReaderEpubSectionPrefetch {
+  final _pending =
+      <(ReaderEpubDocument, String), Future<({FileStat stat, String html})?>>{};
+
+  void clear() => _pending.clear();
+
+  void warm(ReaderEpubDocument document, Iterable<String> neighbours) {
+    final keys = neighbours.take(2).map((id) => (document, id)).toSet();
+    _pending.removeWhere((key, _) => !keys.contains(key));
+    for (final key in keys) {
+      _pending.putIfAbsent(key, () => _prepare(document, key.$2));
+    }
+  }
+
+  Future<FileStat?> _stat(ReaderEpubDocument document, String id) async {
+    final path = document.sections
+        .where((s) => s.chapterId == id)
+        .firstOrNull
+        ?.path;
+    if (path == null || !isReaderEpubResourcePath(path)) return null;
+    return _epubResource(document.directory, path).stat();
+  }
+
+  Future<({FileStat stat, String html})?> _prepare(
+    ReaderEpubDocument document,
+    String id,
+  ) async {
+    try {
+      final stat = await _stat(document, id);
+      if (stat == null ||
+          stat.type != FileSystemEntityType.file ||
+          stat.size > 512 * 1024) {
+        return null;
+      }
+      return (stat: stat, html: await document.readSection(id));
+    } on Exception {
+      // The foreground path retries and owns error reporting.
+      return null;
+    }
+  }
+
+  Future<String> read(ReaderEpubDocument document, String id) async {
+    final pending = _pending.remove((document, id));
+    if (pending != null) {
+      final cached = await pending;
+      if (cached != null) {
+        final stat = await _stat(document, id);
+        if (stat != null &&
+            stat.type == FileSystemEntityType.file &&
+            stat.size == cached.stat.size &&
+            stat.modified == cached.stat.modified &&
+            stat.changed == cached.stat.changed) {
+          return cached.html;
+        }
+      }
+    }
+    return document.readSection(id);
+  }
+}
+
 // A malformed derived index must never silently hide a readable section.
 List<int> _readPlaceholders(Map data, int count, EpubChapterIndex? outline) {
   final indices = (data['placeholders'] as List).cast<int>();

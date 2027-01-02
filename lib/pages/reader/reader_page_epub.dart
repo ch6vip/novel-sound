@@ -175,6 +175,7 @@ extension _ReaderPageEpub on _ReaderPageState {
   }
 
   void _releaseEpubDocument() {
+    _epubPrefetch.clear();
     _epubDocument?.stopVerification();
     _epubDocument = null;
     _epubVerificationStarted = false;
@@ -217,6 +218,7 @@ extension _ReaderPageEpub on _ReaderPageState {
     _setState(() {
       if (features != null) _epubFeatures = features;
       _fluxFailed = fluxFailed;
+      _epubBoundaryChrome = null;
       _useSavedEpubText = text;
       ++_engineGeneration;
       ++_epubSeekRevision;
@@ -235,6 +237,8 @@ extension _ReaderPageEpub on _ReaderPageState {
       }
       if (!text) return;
       if (source != null) _needsRestore = true;
+      _epubPrefetch.clear();
+      _epubDocument?.stopVerification();
       _epubWindowFuture = null;
       _epubPreparedWindow = null;
       _epubProjectionLayout = null;
@@ -265,7 +269,7 @@ extension _ReaderPageEpub on _ReaderPageState {
     final section = document.sections.firstWhere(
       (item) => item.chapterId == chapterId,
     );
-    final html = await document.readSection(chapterId);
+    final html = await _epubPrefetch.read(document, chapterId);
     return ReaderEpubProjection.prepare(
       html: html,
       layout: layout,
@@ -731,6 +735,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                           : 0,
                       preferences: _displayPreferences.copyWith(
                         pageMode: _effectivePageMode,
+                        instantSwipeTurn: _pageTurnFor(preset).instantSwipe,
                       ),
                       features: _epubFeatures,
                       layoutOptions: {
@@ -786,12 +791,35 @@ extension _ReaderPageEpub on _ReaderPageState {
     );
   }
 
+  // Preview the target document without moving the live anchor or history.
+  ReaderPageChromeSnapshot _epubPreviewChrome(ReaderEpubDestination target) {
+    final outline = _epubOutline;
+    final id = _chapter.itemId;
+    final entry = outline?.forChapter(id, target.offset);
+    final length = _chapterLayout?.sourceTextLength ?? 0;
+    final fraction = length > 0
+        ? (target.offset / length).clamp(0.0, 1.0)
+        : 0.0;
+    return ReaderPageChromeSnapshot(
+      chapterTitle:
+          entry?.label ?? _replacement?.displayTitle ?? _chapter.title,
+      chapterIndex: entry == null ? _index : outline!.readableIndex(entry),
+      chapterCount: entry == null ? _chapters.length : outline!.readable.length,
+      pageIndex: target.pageIndex,
+      pageCount: target.pageCount,
+      progress: entry == null
+          ? (_index + fraction) / _chapters.length
+          : outline!.progress(entry, id, target.offset, length),
+    );
+  }
+
   void _onEpubPosition(ReaderEpubPosition position, int? restoredSource) {
     final layout = _chapterLayout;
     if (!mounted || layout == null || _loading) return;
     final previous = _epubPosition;
     final first = _epubPositionChapterId != _chapter.itemId;
     _setState(() {
+      _epubBoundaryChrome = null;
       _epubPosition = position;
       _epubPositionChapterId = _chapter.itemId;
       _pageIndex = position.pageIndex;
@@ -823,6 +851,22 @@ extension _ReaderPageEpub on _ReaderPageState {
       _startEpubVerification();
       unawaited(_persistProgress(createHistory: true));
     }
+    if (_paged &&
+        !position.moving &&
+        (first ||
+            previous?.pageIndex != position.pageIndex ||
+            previous?.moving == true)) {
+      final document = _epubDocument;
+      if (document != null) {
+        _epubPrefetch.warm(document, [
+          if (position.pageIndex <= 1 && _index > 0)
+            _chapters[_index - 1].itemId,
+          if (position.pageIndex >= position.pageCount - 2 &&
+              _index + 1 < _chapters.length)
+            _chapters[_index + 1].itemId,
+        ]);
+      }
+    }
     if (_einkEpdActive && !first && previous != null) {
       if (!_paged && _effectiveEinkRefreshMode != EinkRefreshMode.system) {
         if (previous.scroll != position.scroll) {
@@ -845,7 +889,14 @@ extension _ReaderPageEpub on _ReaderPageState {
   }
 
   void _onEpubEvent(Map<String, dynamic> event) {
-    if (!mounted || _loading || !_nativeEpub) return;
+    if (!mounted) return;
+    if (event['type'] == 'curlEnd') {
+      if (_epubBoundaryChrome != null) {
+        _setState(() => _epubBoundaryChrome = null);
+      }
+      return;
+    }
+    if (_loading || !_nativeEpub) return;
     final active = _epubPreparedWindow?.chapters
         .where(
           (item) =>
@@ -914,6 +965,16 @@ extension _ReaderPageEpub on _ReaderPageState {
               _epubPreparedWindow!.chapters.any((c) => c.index == target)) {
             return;
           }
+        }
+        if (event['holdChrome'] == true) {
+          _epubBoundaryChrome = ReaderPageChromeSnapshot(
+            chapterTitle: _displayChapterTitle,
+            chapterIndex: _logicalIndex,
+            chapterCount: _logicalCount,
+            pageIndex: _pageIndex,
+            pageCount: _readerPageCount,
+            progress: _chapterProgress(),
+          );
         }
         unawaited(_pageBoundary(direction));
       case 'link':

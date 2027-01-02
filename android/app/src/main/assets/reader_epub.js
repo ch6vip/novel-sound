@@ -675,6 +675,8 @@
   }
   function signature() { const s = options.paged ? document.body : document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
   async function settle(target, reason, nextOptions) {
+    restoreWarm();
+    finishCurl(false);
     // A paged scroll is synchronous, but its tagged report waits two frames.
     // Anchor a concurrent reflow in the destination using the old layout.
     if (movingPage && !busy) {
@@ -793,7 +795,7 @@
     const bubble=target&&target.closest('[data-fq-reader-bubble]');
     if(bubble){if(type==='tap'){const item=bubble.__fqBubble;send({type:'paragraphComment',paraIndex:item.paraIndex,count:item.count,start:item.start,end:item.end,sourceOffset:item.start,offset:item.start,x:event.clientX,y:event.clientY,rect:rectJson(bubble.getBoundingClientRect())});}return;}
     const sourceOffset = hit(event.clientX,event.clientY);
-    const payload = { type, x:event.clientX, y:event.clientY, sourceOffset, offset:sourceOffset };
+    const payload = { type, originY:clamp(event.clientY/innerHeight,0,1), x:event.clientX, y:event.clientY, sourceOffset, offset:sourceOffset };
     const image = target && target.closest('img,svg'), link = target && target.closest('a[href]');
     const way=String(options.imageClickWay||'0'),click=image&&image.getAttribute('click');
     let imageUrl=image&&(image.currentSrc||image.src||image.getAttribute('href')||''),svg=null,actionUrl=null;
@@ -822,7 +824,96 @@
     if (type === 'tap' && link) send(linkPayload(link,payload));
     else send(payload);
   }
+  // Only the native overlay asks for a neighbouring column, once it has
+  // captured the outgoing page. Never publish a position for this preview.
+  let curl = null, curlSerial = 0, previewX = null, previewTimer, ignoreSwipe = false;
+  // Idle snapshots never own a gesture or change the logical reading position.
+  let warm = null;
+  function restoreWarm(id) {
+    if (!warm || (id !== undefined && warm.id !== id)) return false;
+    clearTimeout(warm.timer);
+    document.body.scrollLeft = warm.x;
+    warm = null;
+    dimensions();
+    if (ranges.length) renderPaint();
+    return true;
+  }
+  // Measure the temporary column without updating the saved anchor, emitting
+  // position or leaving the logical page on the speculative destination.
+  function previewPosition() {
+    const original = page;
+    try {
+      dimensions();
+      const bounds = visibleBounds();
+      return {pageIndex:page, pageCount:pages, offset:bounds[0]};
+    } finally {
+      page = original;
+    }
+  }
+  function warmCurl(id, direction, expectedPage, revision) {
+    if (warm || busy || movingPage || pointerDown || curl || previewX !== null ||
+        !options.paged || options.embedded || options.animation !== 'curl' ||
+        layoutRevision !== revision || !getSelection().isCollapsed) return false;
+    const max = dimensions(), x = pageX();
+    if (page !== expectedPage || page + direction < 0 || page + direction >= pages) return false;
+    warm = {id, x, timer:setTimeout(() => restoreWarm(id), 700)};
+    document.body.scrollLeft = clamp((page + direction) * width, 0, max);
+    if (ranges.length) renderPaint();
+    return previewPosition();
+  }
+  function restorePreview(id) {
+    if (!curl || curl.id !== id || previewX === null) return;
+    clearTimeout(previewTimer);
+    document.body.scrollLeft = previewX;
+    previewX = null;
+    if (ranges.length) renderPaint();
+  }
+  function previewCurl(id) {
+    if (!curl || curl.id !== id || busy || movingPage || previewX !== null) return false;
+    const max = dimensions(), x = pageX();
+    const next = clamp((page + curl.direction) * width, 0, max);
+    if (Math.abs(next - x) < 1) return false;
+    previewX = x;
+    document.body.scrollLeft = next;
+    previewTimer = setTimeout(() => restorePreview(id), 450);
+    if (ranges.length) renderPaint();
+    return previewPosition();
+  }
+  function finishCurl(commit) {
+    if (!curl) return;
+    const {id, direction, originY} = curl;
+    if (!commit && pointerDown) ignoreSwipe = true;
+    restorePreview(id);
+    curl = null;
+    send({type:commit ? 'turnRequest' : 'curlCancel', id, direction, originY});
+  }
+  function trackCurl(dx, dy) {
+    if (options.animation !== 'curl' || !options.paged || busy || (movingPage && !curl) || ignoreSwipe) return;
+    const selection = getSelection();
+    if (selection && !selection.isCollapsed) { ignoreSwipe = true; finishCurl(false); return; }
+    if (!curl) {
+      if (Math.abs(dx) <= Math.max(6, number(options.pageTouchSlop,8), Math.abs(dy)*1.5)) return;
+      curl = {id:++curlSerial, direction:dx<0?1:-1, originY:clamp(downY/innerHeight,0,1),
+        extreme:0, retreating:false};
+    }
+    // Mirror ReaderTurnDrag, including cumulative reversals under two pixels.
+    const distance = clamp(-dx * curl.direction, 0, innerWidth);
+    const change = distance - curl.extreme;
+    if ((curl.retreating ? change < 0 : change > 0) || Math.abs(change) > 2) {
+      curl.extreme = distance;
+      curl.retreating = change < 0;
+    }
+    send({type:'curlDrag', id:curl.id, direction:curl.direction,
+      originY:curl.originY, progress:distance/innerWidth});
+  }
   async function move(command) {
+    // A serialized relative turn can belong to an earlier swipe. Restore the
+    // real column for navigation without cancelling the finger now on screen.
+    if (curl && (command.name === 'next' || command.name === 'previous')) {
+      restorePreview(curl.id);
+    } else {
+      finishCurl(false);
+    }
     // Android serializes navigation. One command can be in transit when
     // layout starts; run it after go(target) restores the reflow anchor.
     if (busy) { deferredMove = command; return; }
@@ -859,6 +950,7 @@
     } catch(error) { fail('NAVIGATION_FAILED',error.message,id); if(requestId===id)requestId=null; }
   }
   function command(value) {
+    restoreWarm();
     const name=value.name;
     if (['next','previous','go','goTo','page','fraction','scrollAdvance'].includes(name)) { move(value); return; }
     if(name==='clearSelection') { getSelection().removeAllRanges(); selectionChanged(); return; }
@@ -887,7 +979,13 @@
       Object.assign(paint.style,{position:'fixed',inset:'0',pointerEvents:'none',zIndex:'2147483646',overflow:'hidden'});document.documentElement.appendChild(paint);
       // Interactive chapters can reveal runs without changing the column count.
       // Observe only content attributes, never the reader's highlight layers.
-      const invalidatePages = () => { pageEntries = null; };
+      const invalidatePages = () => {
+        pageEntries = null;
+        if (options.paged && options.animation === 'curl') {
+          restoreWarm();
+          send({type:'contentChanged'});
+        }
+      };
       new MutationObserver(invalidatePages).observe(document.body, {
         subtree:true, attributes:true, attributeFilter:['open','hidden']
       });
@@ -904,13 +1002,34 @@
       if(document.fonts&&document.fonts.addEventListener)document.fonts.addEventListener('loadingdone',()=>scheduleReflow('font'));
       if(window.ResizeObserver)new ResizeObserver(()=>{if(!busy&&signature()!==layoutSignature)scheduleReflow('resize-observer');}).observe(document.body);
       document.addEventListener('touchstart',event=>{
+        restoreWarm();
         if(!event.touches.length)return;
+        finishCurl(false);
+        ignoreSwipe = event.touches.length !== 1;
+        if (ignoreSwipe) return;
         downWindowScroll=options.embedded&&event.touches.length===1?parent.scrollY:null;
         pointerDown=true;moved=false;suppressClick=false;downX=event.touches[0].clientX;downY=event.touches[0].clientY;downAt=Date.now();
       },{passive:true});
-      document.addEventListener('touchmove',event=>{if(!event.touches.length)return;if(Math.hypot(event.touches[0].clientX-downX,event.touches[0].clientY-downY)>number(options.pageTouchSlop,8)){moved=true;gesture(true);}},{passive:true});
+      document.addEventListener('touchmove',event=>{
+        if (!pointerDown || event.touches.length !== 1 || ignoreSwipe) return;
+        const dx=event.touches[0].clientX-downX, dy=event.touches[0].clientY-downY;
+        if (Math.hypot(dx,dy)>number(options.pageTouchSlop,8)) { moved=true; gesture(true); }
+        if (moved) trackCurl(dx,dy);
+      },{passive:true});
       document.addEventListener('touchend',event=>{
         pointerDown=false;if(userGesture)gestureTimer=setTimeout(()=>gesture(false),140);
+        if (ignoreSwipe) return;
+        if (curl) {
+          if (event.cancelable) event.preventDefault();
+          suppressClick=true; setTimeout(()=>{suppressClick=false;},350);
+          const touch=event.changedTouches[0], selection=getSelection();
+          if (!touch || (selection && !selection.isCollapsed)) { finishCurl(false); return; }
+          const dx=touch.clientX-downX, dy=touch.clientY-downY;
+          trackCurl(dx,dy);
+          finishCurl(!!curl && !curl.retreating && -dx*curl.direction >
+            Math.max(24,number(options.pageTouchSlop,8)*3,Math.abs(dy)*1.5));
+          return;
+        }
         if (!moved && event.changedTouches.length && Date.now()-downAt<450 && Math.hypot(event.changedTouches[0].clientX-downX,event.changedTouches[0].clientY-downY)<=number(options.pageTouchClick,12)) {
           const touch=event.changedTouches[0], now=Date.now();
           const doubleTap = options.doubleTap || (String(options.imageClickWay) === '4' &&
@@ -939,7 +1058,7 @@
           send({type:'turnRequest',direction:dx<0?1:-1});
         }
       },{passive:false});
-      document.addEventListener('touchcancel',()=>{pointerDown=false;gesture(false);},{passive:true});
+      document.addEventListener('touchcancel',()=>{pointerDown=false;ignoreSwipe=true;finishCurl(false);gesture(false);},{passive:true});
       document.addEventListener('click',event=>{const target=event.target instanceof Element?event.target:null;if(target&&target.closest('a[href]'))event.preventDefault();clearTimeout(clickTimer);if(options.doubleTap)clickTimer=setTimeout(()=>clickAt(event,'tap'),310);else clickAt(event,'tap');});
       document.addEventListener('dblclick',event=>{event.preventDefault();clearTimeout(clickTimer);clickAt(event,'doubleTap');});
       const offset = number(value.offset, 0);
@@ -1169,7 +1288,7 @@
     windowController={prepare:prepareWindow,command:windowCommand,apply:applyWindow};window.__fqEpubWindow={childEvent};
     prepareWindow(value);
   }
-  window.__fqEpub={boot,bootWindow,prepareWindow:bootWindow,measure,view,fragmentSource,
+  window.__fqEpub={boot,warmCurl,restoreWarm,previewCurl,restorePreview,bootWindow,prepareWindow:bootWindow,measure,view,fragmentSource,
     apply(next){
       if(windowController)windowController.apply(next);
       else{

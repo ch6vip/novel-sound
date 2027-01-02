@@ -14,9 +14,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
-import kotlin.math.PI
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /** Keep the live WebView attached for input and visual commits, but don't
  * composite its text behind a transparent page while snapshots are on screen. */
@@ -59,7 +57,9 @@ internal class ReaderEpubTurnView(
     private val direction: Int,
     private val style: String,
     private val background: Int,
+    private val originY: Float = .5f,
 ) : View(context) {
+    var onFold: ((Boolean, Float, Float) -> Unit)? = null
     private var after: Bitmap? = null
     private val clock = ReaderEpubTurnClock()
     private val easing = AccelerateDecelerateInterpolator()
@@ -75,9 +75,59 @@ internal class ReaderEpubTurnView(
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
-    fun showTarget(bitmap: Bitmap, duration: Long, complete: () -> Unit) {
+    private var fingerProgress = 0f
+    private var dragProgress = 0f
+    private var rollingBack = false
+    private var tapLift: ReaderEpubTurnClock? = null
+
+    // A cold tap still has immediate visual feedback. Stop at the same safe
+    // fold as a drag until real pixels arrive, then continue from that point.
+    fun beginTap() {
+        tapLift = ReaderEpubTurnClock()
+        invalidate()
+    }
+
+    fun drag(progress: Float) {
+        fingerProgress = progress
+        dragProgress = readerEpubDragProgress(progress, after != null)
+        invalidate()
+    }
+
+    fun preview(bitmap: Bitmap) {
         after = bitmap
-        durationMs = duration.coerceIn(0L, 2000L)
+        // Only a live drag catches up to the finger. After release showTarget
+        // must animate from the visible fold, not the unrendered distance.
+        dragProgress = readerEpubDragProgress(fingerProgress, true)
+        invalidate()
+    }
+
+    // A preview can settle in parallel with the real WebView navigation.
+    // Keep its final pixels until both the animation and visual commit finish.
+    private var settlingPreview = false
+
+    fun commitPreview(duration: Long) {
+        val bitmap = after ?: return
+        settlingPreview = true
+        showTarget(bitmap, duration) { dragProgress = 1f }
+    }
+
+    fun awaitPreview(complete: () -> Unit): Boolean {
+        if (!settlingPreview) return false
+        if (completion == null) complete() else completion = complete
+        return true
+    }
+
+    fun rollback(duration: Long, complete: () -> Unit) {
+        rollingBack = true
+        durationMs = (duration.coerceIn(0L, 2000L) * dragProgress).toLong()
+        completion = complete
+        invalidate()
+    }
+
+    fun showTarget(bitmap: Bitmap, duration: Long, complete: () -> Unit) {
+        tapLift = null
+        after = bitmap
+        durationMs = (duration.coerceIn(0L, 2000L) * (1f - dragProgress)).toLong()
         completion = complete
         invalidate()
     }
@@ -101,12 +151,19 @@ internal class ReaderEpubTurnView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val target = after
-        if (target == null) {
-            drawFrame(canvas, null, 0f)
+        if (completion == null) {
+            tapLift?.let {
+                val fraction = it.advance(SystemClock.uptimeMillis(), 80)
+                dragProgress = fraction * readerEpubDragProgress(1f, false)
+                if (fraction < 1f) postInvalidateOnAnimation()
+            }
+            drawFrame(canvas, target, dragProgress)
             return
         }
         val fraction = clock.advance(SystemClock.uptimeMillis(), durationMs)
-        drawFrame(canvas, target, easing.getInterpolation(fraction))
+        val end = if (rollingBack) 0f else 1f
+        val t = if (style == "curl") fraction else easing.getInterpolation(fraction)
+        drawFrame(canvas, target, dragProgress + (end - dragProgress) * t)
         if (fraction < 1f) {
             postInvalidateOnAnimation()
         } else if (!posted) {
@@ -118,8 +175,12 @@ internal class ReaderEpubTurnView(
     }
 
     internal fun drawFrame(canvas: Canvas, target: Bitmap?, progress: Float) {
+        if (style == "curl" && (progress <= .001f || progress >= .999f)) {
+            val edge = if (direction > 0) 1 - progress else progress
+            onFold?.invoke(direction > 0, edge, edge)
+        }
         canvas.drawColor(background)
-        if (target == null || progress <= .001f) { drawPage(canvas, before); return }
+        if (progress <= .001f || (target == null && style != "curl")) { drawPage(canvas, before); return }
         if (progress >= .999f) { drawPage(canvas, target); return }
         val w = width.toFloat(); val h = height.toFloat(); val sign = if (direction >= 0) 1 else -1
         when (style) {
@@ -150,14 +211,25 @@ internal class ReaderEpubTurnView(
         close()
     }
 
-    private fun drawCurl(canvas: Canvas, target: Bitmap, progress: Float, w: Float, h: Float) {
-        val tilt = h * .18f * sin(PI * progress).toFloat()
-        val topX = if (direction >= 0) w * (1 - progress) + tilt else w * progress
-        val bottomX = if (direction >= 0) w * (1 - progress) else w * progress - tilt
-        val visible = if (direction >= 0) polygon(0f, 0f, topX, 0f, bottomX, h, 0f, h)
-            else polygon(topX, 0f, w, 0f, w, h, bottomX, h)
-        val flap = if (direction >= 0) polygon(topX, 0f, w, 0f, w, h, bottomX, h)
-            else polygon(0f, 0f, topX, 0f, bottomX, h, 0f, h)
+    private fun drawCurl(canvas: Canvas, target: Bitmap?, progress: Float, w: Float, h: Float) {
+        if (w <= 0 || h <= 0) return
+        val density = resources.displayMetrics.density
+        val fold = ReaderEpubFold(w, h, progress, direction > 0, originY, density)
+        val topX = fold.top
+        val bottomX = fold.bottom
+        // Flutter extends the two ends of this fold into its header and footer.
+        onFold?.invoke(direction > 0, topX / w, bottomX / w)
+        val side = if (direction > 0) w else 0f
+        val flat = w - side
+        val visible = polygon(flat, 0f, topX, 0f, bottomX, h, flat, h)
+        val incoming = polygon(topX, 0f, side, 0f, side, h, bottomX, h)
+        val flap = Path().apply {
+            moveTo(topX, 0f)
+            lineTo(side, 0f)
+            quadTo(side - direction * fold.bend, h / 2, side, h)
+            lineTo(bottomX, h)
+            close()
+        }
         val dx = topX - bottomX; val dy = -h
         val length = hypot(dx, dy).coerceAtLeast(.001f)
         val nx = -dy / length; val ny = dx / length; val dot = nx * bottomX + ny * h
@@ -172,21 +244,42 @@ internal class ReaderEpubTurnView(
             val reflected = Path(flap).apply { transform(reflection) }
             visible.op(reflected, Path.Op.DIFFERENCE)
         }
-        canvas.save(); canvas.clipPath(flap); drawPage(canvas, target); canvas.restore()
+        canvas.save(); canvas.clipPath(incoming); drawPage(canvas, target ?: before); canvas.restore()
         canvas.save(); canvas.clipPath(visible); drawPage(canvas, before); canvas.restore()
         canvas.save(); canvas.concat(reflection); canvas.clipPath(flap)
-        drawPage(canvas, before); canvas.drawColor(0x1f000000); canvas.restore()
-        var normalX = -h / length; var normalY = (bottomX - topX) / length
-        val sideX = if (direction >= 0) w else 0f
-        if ((sideX - (topX + bottomX) / 2) * normalX < 0) { normalX = -normalX; normalY = -normalY }
-        shadow(canvas, topX, bottomX, h, normalX * 30 * resources.displayMetrics.density, normalY * 30 * resources.displayMetrics.density, .32f)
-        shadow(canvas, topX, bottomX, h, -normalX * 30 * resources.displayMetrics.density, -normalY * 30 * resources.displayMetrics.density, .28f)
+        if (Color.alpha(background) < 255) {
+            // Do not lay a solid wash over a custom image or transparent paper.
+            brush.alpha = 76
+            drawPage(canvas, before)
+            brush.alpha = 255
+        } else {
+            drawPage(canvas, before)
+            canvas.drawColor(paperWash)
+        }
+        canvas.restore()
+        val x = nx * direction * fold.shadowWidth
+        val y = ny * direction * fold.shadowWidth
+        shadow(canvas, topX, bottomX, h, x, y, fold.strength, false)
+        shadow(canvas, topX, bottomX, h, -x, -y, fold.strength, true)
     }
 
-    private fun shadow(canvas: Canvas, top: Float, bottom: Float, h: Float, dx: Float, dy: Float, alpha: Float) {
+    private val paperWash = run {
+        val dark = Color.luminance(background) < .25f
+        val tint = if (dark) 255 else 0
+        val weight = if (dark) 15 else 12
+        fun blend(c: Int) = (c * (255 - weight) + tint * weight) / 255
+        Color.argb(201,
+            blend(Color.red(background)), blend(Color.green(background)), blend(Color.blue(background)))
+    }
+
+    private fun shadow(canvas: Canvas, top: Float, bottom: Float, h: Float,
+                       dx: Float, dy: Float, strength: Float, back: Boolean) {
         val middleX = (top + bottom) / 2
+        fun ink(alpha: Float, c: Int = 0) = Color.argb((255 * alpha * strength).toInt(), c, c, c)
+        val colors = if (back) intArrayOf(ink(.22f), ink(.085f, 255), 0x00ffffff)
+            else intArrayOf(ink(.38f), ink(.12f), 0)
         brush.shader = LinearGradient(middleX, h / 2, middleX + dx, h / 2 + dy,
-            Color.argb((255 * alpha).toInt(), 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            colors, floatArrayOf(0f, if (back) .36f else .4f, 1f), Shader.TileMode.CLAMP)
         canvas.drawPath(polygon(top, 0f, bottom, h, bottom + dx, h + dy, top + dx, dy), brush)
         brush.shader = null
     }
