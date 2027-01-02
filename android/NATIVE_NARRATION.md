@@ -92,8 +92,20 @@ The device test `NativeNarrationServiceTest` starts the real service against a
 local silent-WAV fixture, destroys a real FlutterEngine with NativePlayerPlugin
 attached, and checks in-file pause/resume, screen-off advancement, transient
 focus loss/gain, noisy headset events, next-chapter synthesis, the sleep timer,
-and CPU/Wi-Fi lock release after stop. The Android runtime CI job runs it on an
-API 35 x86_64 emulator and retains device logs plus test reports.
+and CPU/Wi-Fi lock release after stop. Automatic Android CI runs host FFI
+and JVM tests and compiles the instrumentation tests. It does not run a device
+or download system images. Successful default-branch runs populate the Gradle
+dependency cache for pull requests.
+
+For device evidence, manually dispatch **Android narration device test** on
+the default branch. It requires a dedicated, isolated Linux x64 runner with
+the `android-narration` label, the project's Flutter and Android toolchains
+(including JDK 17 and adb), and exactly one booted API 35 x86_64 userdebug
+emulator. No image is installed or started. The job fails its preflight if
+the emulator is missing or incompatible. Without a matching runner the job
+stays queued. Restrict the runner to this trusted workflow and use a disposable
+test environment with no personal data. The test clears logcat and uploads
+device logs and reports as artifacts for seven days.
 
 Run `bash scripts/test_native_narration_device.sh` with a connected x86_64
 userdebug emulator supporting `su 0`. Root is used only by the test fixture to
