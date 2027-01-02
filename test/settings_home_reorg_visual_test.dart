@@ -540,6 +540,9 @@ void main() {
     expect(find.text('启动与交互'), findsOneWidget);
     expect(find.text('隐私与安全'), findsOneWidget);
     expect(find.text('截图与录屏保护'), findsOneWidget);
+    await tester.tap(find.text('实体按键翻页'));
+    await tester.pumpAndSettle();
+    expect(find.text('音量键翻屏'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
@@ -555,6 +558,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('应用锁'), findsOneWidget);
     expect(find.text('截图与录屏保护'), findsNothing);
+    expect(find.text('实体按键翻页'), findsNothing);
   });
 
   testWidgets('English locale renders all 8 localized settings titles', (

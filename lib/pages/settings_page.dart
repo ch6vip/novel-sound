@@ -375,25 +375,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
-      if (isAndroidPlatform)
-        SettingsCategory(
-          id: 'physicalKeys',
-          icon: Icons.keyboard_outlined,
-          title: '实体按键翻页',
-          subtitle: '首页、书架列表翻屏与阅读器设置',
-          keywords: const [
-            '音量键',
-            '音量键翻屏',
-            '墨水屏',
-            '翻页键',
-            'PageUp',
-            'PageDown',
-            'Android 键码',
-            '长按',
-            '反转',
-          ],
-          pageBuilder: (_) => const VolumePagingSettingsPage(),
-        ),
       SettingsCategory(
         id: 'reading',
         icon: SettingsCategoryIcons.reading,
@@ -563,6 +544,30 @@ class _SettingsPageState extends State<SettingsPage> {
               _startupDefaultPageItem(),
               _autoOpenLastReadItem(),
               if (HapticPreferences.supported) _hapticsItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.volumePaging,
+                  icon: Icons.keyboard_outlined,
+                  title: '实体按键翻页',
+                  subtitle: '首页、书架列表翻屏与阅读器设置',
+                  keywords: const [
+                    '音量键',
+                    '音量键翻屏',
+                    '墨水屏',
+                    '翻页键',
+                    'PageUp',
+                    'PageDown',
+                    'Android 键码',
+                    '长按',
+                    '反转',
+                  ],
+                  onTap: (context, _) => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const VolumePagingSettingsPage(),
+                    ),
+                  ),
+                ),
             ],
           ),
           SettingsCategorySection(
