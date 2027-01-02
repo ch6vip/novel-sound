@@ -48,6 +48,7 @@ internal class NativeNarrationScripts(
     private val context: Context,
     private val handler: Handler,
     private val manifest: JSONObject?,
+    private val manifestProvider: (() -> JSONObject)? = null,
 ) {
     private val serial = AtomicInteger()
     private class Job(val args: Map<String, Any>, val sourceId: String, val cancelled: () -> Boolean) {
@@ -64,7 +65,7 @@ internal class NativeNarrationScripts(
     fun resolve(recipe: JSONObject, cancelled: () -> Boolean): JSONObject {
         if (!recipe.has("scriptSource")) return recipe
         check(Looper.myLooper() != handler.looper)
-        val plan = requireNotNull(manifest)
+        val plan = manifestProvider?.invoke() ?: requireNotNull(manifest)
         val id = recipe.getString("scriptSource")
         val preferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         fun approved() = NativeNarrationScriptGrant.check(plan, id,
@@ -132,7 +133,7 @@ internal class NativeNarrationScripts(
                         } else {
                             CompletableFuture.supplyAsync {
                                 val preferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                                NativeNarrationScriptGrant.permitsHttp(requireNotNull(manifest), active.sourceId,
+                                NativeNarrationScriptGrant.permitsHttp(manifestProvider?.invoke() ?: requireNotNull(manifest), active.sourceId,
                                     preferences.getString(NativeNarrationScriptGrant.RULES, null),
                                     preferences.getString(NativeNarrationScriptGrant.SELECTED, null),
                                     current = true, closed = closed, cancelled = active.cancelled() || active.result.isDone)

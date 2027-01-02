@@ -146,6 +146,10 @@ internal class NativeNarrationQueue(
         if (boundaries.isEmpty()) return
         val total = player.durationMs.coerceAtLeast(0)
         val timing = speechTiming()
+        val spoken = chapter!!.text.substring(clip.start, clip.end)
+        fun pageTime(boundary: Int, durationMs: Long, timing: NativeNarrationSpeechTiming?) =
+            timing?.pagePositionMs(boundary - clip.start)
+                ?: NativeNarrationSpeechTiming.estimatePagePositionMs(spoken, boundary - clip.start, durationMs)
         if (total <= 0 && timing == null) {
             // An unmarked growing input still needs its actual duration.
             pageBoundary = later(40) { armReadPageBoundary(epoch) }
@@ -154,8 +158,7 @@ internal class NativeNarrationQueue(
         val position = player.positionMs.coerceAtLeast(0)
         val edge = boundaries.asSequence()
             .map { boundary ->
-                boundary to (timing?.positionMs(boundary - clip.start)
-                    ?: (total * (boundary - clip.start) / (clip.end - clip.start)))
+                boundary to pageTime(boundary, total, timing)
             }.firstOrNull { (_, target) -> target > position && (total <= 0 || target < total) } ?: return
         fun watch() {
             if (generation != epoch || !wantPlay || !playing || closed || !readByPage) return
@@ -167,8 +170,7 @@ internal class NativeNarrationQueue(
                 pageBoundary = later(40) { watch() }
                 return
             }
-            val target = currentTiming?.positionMs(edge.first - clip.start)
-                ?: (measured * (edge.first - clip.start) / (clip.end - clip.start))
+            val target = pageTime(edge.first, measured, currentTiming)
             val remaining = target - player.positionMs
             if (remaining > 0) {
                 // Media position advances at the clip's playback speed. The

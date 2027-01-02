@@ -9,7 +9,8 @@ import org.json.JSONObject
  * can atomically replace the recipes of a not-yet-played chapter. */
 internal class NativeNarrationPlan(root: File, path: String) {
     val directory = File(path).canonicalFile
-    val manifest: JSONObject
+    @Volatile var manifest: JSONObject
+        private set
     val count: Int
     private val missingBoards = mutableSetOf<Int>()
     init {
@@ -54,13 +55,57 @@ internal class NativeNarrationPlan(root: File, path: String) {
             replacement.text == previous.text && replacement.title == previous.title &&
             replacement.titleEnd == previous.titleEnd && replacement.clips.isNotEmpty())
         val target = File(directory, "$index.json")
+        // Publish the append-only source catalogue first. A crash between
+        // renames leaves the old chapter playable. A reader which sees the
+        // new clips can always resolve their scripts, including on restart.
+        val staged = File(directory, "$index.$token.sources")
+        if (staged.exists()) {
+            require(staged.canonicalFile.parentFile == directory && staged.length() in 1..(2L * 1024 * 1024))
+            val next = JSONObject(staged.readText())
+            validateSources(next)
+            if (!replace(staged, File(directory, "manifest.json"))) return false
+            manifest = next
+        }
+        if (!replace(file, target)) return false
+        missingBoards.remove(index)
+        return true
+    }
+
+    private fun validateSources(next: JSONObject) {
+        val previous = manifest
+        val dynamic = setOf("httpSources", "httpSourceIds", "scriptSettings")
+        val fixed = previous.keys().asSequence().toSet() - dynamic
+        require(next.keys().asSequence().toSet() - dynamic == fixed)
+        for (key in fixed) require(previous.get(key).toString() == next.get(key).toString() &&
+            previous.get(key).javaClass == next.get(key).javaClass)
+        val sources = next.getJSONObject("httpSources")
+        val ids = next.getJSONArray("httpSourceIds")
+        val settings = next.getJSONObject("scriptSettings")
+        val previousIds = previous.getJSONArray("httpSourceIds")
+        require(ids.length() > previousIds.length() && ids.length() == sources.length())
+        val seen = mutableSetOf<String>()
+        for (i in 0 until ids.length()) {
+            val id = ids.getString(i)
+            val source = sources.getJSONObject(id)
+            require(seen.add(id) && source.getString("id") == id && !source.has("_localScriptConsent"))
+            if (source.optString("script").isNotBlank()) require(settings.optJSONObject(id) != null)
+            if (i < previousIds.length()) {
+                require(id == previousIds.getString(i))
+                require(previous.getJSONObject("httpSources").getJSONObject(id).toString() == source.toString())
+                require(previous.getJSONObject("scriptSettings").optJSONObject(id)?.toString() ==
+                    settings.optJSONObject(id)?.toString())
+            }
+        }
+        require(settings.keys().asSequence().all { it in seen })
+    }
+
+    private fun replace(file: File, target: File): Boolean {
         // Pre-O Android uses POSIX rename. File.renameTo on Windows, unlike
         // POSIX, cannot replace an existing file. Never unlink the fallback.
         if (android.os.Build.VERSION.SDK_INT >= 26 || File.separatorChar == '\\') {
             Files.move(file.toPath(), target.toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } else if (!file.renameTo(target)) return false
-        missingBoards.remove(index)
         return true
     }
 

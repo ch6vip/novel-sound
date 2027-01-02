@@ -398,7 +398,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
     try {
       final rules = LegadoHttpTtsRule.importJson(_editor.text);
       if (rules.length != 1) {
-        throw const FormatException('编辑器一次只验证一条规则；多条规则请使用 JSON 导入');
+        throw const FormatException('编辑器一次只验证一条规则，多条规则请使用导入菜单');
       }
       final rule = rules.single;
       if (rule.script.isNotEmpty && !_allowsScript) {
@@ -507,7 +507,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: Text(url ? '从 URL 导入' : '粘贴 JSON'),
+        title: Text(url ? '从 URL 导入' : '粘贴 JSON / JS'),
         content: TextField(
           key: const ValueKey('http-tts-import-input'),
           autocorrect: false,
@@ -516,8 +516,10 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
           maxLines: url ? 3 : 8,
           keyboardType: url ? TextInputType.url : TextInputType.multiline,
           decoration: InputDecoration(
-            hintText: url ? 'https://…/httpTTS.json' : '粘贴规则对象或数组',
-            helperText: url ? '仅访问公网，来源地址保存在本机供手动刷新。' : '最多 100 条，1 MB',
+            hintText: url ? 'https://…/httpTTS.json' : '粘贴规则对象、数组或 NG JS 脚本',
+            helperText: url
+                ? '支持 JSON 或 NG JS，仅访问公网。来源地址保存在本机供手动刷新。'
+                : 'JSON 最多 100 条、1 MB。JS 最多 512 KB，需含 @name、@uuid、@url。导入后需单独授权执行。',
             helperMaxLines: 4,
           ),
           onChanged: (text) => input = text,
@@ -547,10 +549,11 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
               openFile(
                 acceptedTypeGroups: const [
                   XTypeGroup(
-                    label: 'JSON',
-                    extensions: ['json', 'txt'],
+                    label: 'JSON / NG JS',
+                    extensions: ['json', 'js', 'txt'],
                     uniformTypeIdentifiers: [
                       'public.json',
+                      'com.netscape.javascript-source',
                       'public.plain-text',
                     ],
                   ),
@@ -830,13 +833,16 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
             ),
           PopupMenuButton<_ImportKind>(
             key: const ValueKey('http-tts-import'),
-            tooltip: '导入 JSON',
+            tooltip: '导入 JSON 或 JS',
             enabled: !_busy,
             onSelected: _import,
             icon: const Icon(Icons.file_open_outlined),
             itemBuilder: (_) => const [
               PopupMenuItem(value: _ImportKind.file, child: Text('从文件导入')),
-              PopupMenuItem(value: _ImportKind.paste, child: Text('粘贴 JSON')),
+              PopupMenuItem(
+                value: _ImportKind.paste,
+                child: Text('粘贴 JSON / JS'),
+              ),
               PopupMenuItem(value: _ImportKind.url, child: Text('从 URL 导入')),
             ],
           ),
@@ -957,10 +963,11 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
               autocorrect: false,
               enableSuggestions: false,
               decoration: const InputDecoration(
-                labelText: 'Legado JSON 规则',
+                labelText: 'Legado JSON 规则或 NG JS 脚本',
                 alignLabelWithHint: true,
                 border: OutlineInputBorder(),
-                hintText: '{"name":"...","url":"https://..."}',
+                hintText:
+                    '{"name":"...","url":"https://..."}\n或粘贴含 @name、@uuid、@url 的 NG JS 脚本',
               ),
               onChanged: (_) => setState(() {
                 _cancelScriptOptions();
@@ -971,7 +978,9 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
               }),
             ),
             const SizedBox(height: 8),
-            if (_editor.text.contains('"script"') || _allowsScript)
+            if (_editor.text.contains('"script"') ||
+                _editor.text.trimLeft().startsWith('//') ||
+                _allowsScript)
               CheckboxListTile(
                 key: const ValueKey('http-tts-script-opt-in'),
                 contentPadding: EdgeInsets.zero,
@@ -993,7 +1002,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
               contentPadding: EdgeInsets.zero,
               value: _allowsLocal,
               title: const Text('允许此规则访问本机或内网服务'),
-              subtitle: const Text('手动修改 JSON 后需重新勾选。元数据地址、重定向和跨服务器音频地址始终禁用。'),
+              subtitle: const Text('手动修改规则或脚本后需重新勾选。元数据地址、重定向和跨服务器音频地址始终禁用。'),
               onChanged: _busy ? null : _toggleLocal,
             ),
             if (_message case final message?) ...[
@@ -1232,7 +1241,10 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       return;
     }
     try {
-      final decoded = jsonDecode(_editor.text);
+      final source = _editor.text.trimLeft();
+      final decoded = source.startsWith('//')
+          ? LegadoHttpTtsRule.importJson(source).single.toJson()
+          : jsonDecode(source);
       if (decoded is! Map) {
         return;
       }
@@ -1243,7 +1255,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
         _validated = _validated?.copyWith(allowLocalTarget: value);
       });
     } catch (error) {
-      setState(() => _message = '请先修复 JSON 格式，再设置本地网络权限。');
+      setState(() => _message = '请先修复 JSON 规则或 NG JS 元数据，再设置本地网络权限。');
     }
   }
 

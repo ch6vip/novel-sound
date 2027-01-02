@@ -209,17 +209,20 @@ class TtsFileSynthesizerTest {
         worker.synthesize(spec(), object : TtsFileSynthesizer.Audio {
             override fun begin(sampleRate: Int, encoding: Int, channels: Int) { events.add("$sampleRate/$encoding/$channels") }
             override fun available(bytes: ByteArray) { events.add(bytes.joinToString(",")) }
+            override fun range(start: Int, end: Int, frame: Int) { events.add("$start-$end@$frame") }
         }) { file, error -> replies.add(file to error) }
         ready()
         val old = engines.single().audio!!
         old.begin(16_000, 2, 1)
         old.available(byteArrayOf(1, 2))
-        assertEquals(listOf("16000/2/1", "1,2"), events)
+        old.range(0, 1, 1600)
+        assertEquals(listOf("16000/2/1", "1,2", "0-1@1600"), events)
         assertTrue(replies.isEmpty())
         worker.cancel("a")
         old.begin(8000, 2, 1)
         old.available(byteArrayOf(3, 4))
-        assertEquals(2, events.size)
+        old.range(1, 2, 3200)
+        assertEquals(3, events.size)
         assertEquals("cancelled", replies.single().second?.kind)
     }
 

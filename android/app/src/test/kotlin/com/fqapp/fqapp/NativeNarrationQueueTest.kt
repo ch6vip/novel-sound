@@ -5,6 +5,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationQueueTest {
+    @Test fun pauseDoesNotConsumeTheFinalBoardOrAcceptALateReply() {
+        val audio = Audio(); val player = Player()
+        val timers = mutableListOf<() -> Unit>()
+        val later: (Long, () -> Unit) -> NativeNarrationQueue.Cancel = { _, callback ->
+            timers.add(callback)
+            NativeNarrationQueue.Cancel {}
+        }
+        var actor = false
+        val queue = NativeNarrationQueue(1, { NativeNarrationQueue.Chapter("0", "", "正文",
+            listOf(NativeNarrationQueue.Clip(if (actor) "actor" else "fallback", 0, 2, "{}")))
+        }, audio, player, later, {})
+        val jobs = NativeNarrationBoards(1, { true }, { _, _ -> actor = true; true }, later)
+        queue.boards = jobs
+        queue.open(0)
+        val timeout = timers.last()
+        queue.pause()
+        assertFalse(jobs.complete)
+        assertTrue(jobs.pending(0))
+        queue.resume()
+        timeout()
+        assertEquals(2, jobs.snapshot()["boardToken"])
+        assertFalse(jobs.finish(0, 1, "ready"))
+        assertTrue(audio.requests.isEmpty())
+        assertTrue(jobs.finish(0, 2, "ready"))
+        assertEquals("actor", audio.requests.single().key)
+        assertTrue(jobs.complete)
+        queue.close()
+    }
+
     @Test fun revocationResumesFallbackOnceAndRetiresLaterChapters() {
         val jobs = NativeNarrationBoards(3, { true }, { _, _ -> error("late commit") }) { _, _ ->
             NativeNarrationQueue.Cancel {}
@@ -50,6 +79,12 @@ class NativeNarrationQueueTest {
         queue.pause()
         assertFalse(jobs.finish(2, 3, "ready"))
         assertEquals(setOf(0, 1), processed)
+        assertFalse(jobs.complete)
+        queue.open(2)
+        assertEquals(4, jobs.snapshot()["boardToken"])
+        assertTrue(jobs.finish(2, 4, "ready"))
+        assertEquals("actor-2", audio.requests.last().key)
+        assertTrue(jobs.complete)
         queue.close()
     }
 
@@ -61,7 +96,12 @@ class NativeNarrationQueueTest {
         }
         var resumed = 0
         jobs.request(0) { assertFalse(it); resumed++ }
-        callbacks.single().invoke()
+        jobs.renew(0, 1)
+        jobs.renew(0, 0)
+        assertEquals(2, callbacks.size)
+        callbacks.first().invoke()
+        assertEquals(0, resumed)
+        callbacks.last().invoke()
         assertEquals(1, resumed)
         assertFalse(jobs.pending(0))
         assertFalse(jobs.finish(0, 1, "ready"))

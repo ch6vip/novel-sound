@@ -764,10 +764,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final sourceSnapshots = <String, Object>{};
       final scriptSettings = <String, Object>{};
       final approval = _planStoryboard;
+      var confirmDeferred = confirmStoryboardWindows;
       var hasDeferredChapters = false;
       Future<Map<String, dynamic>> buildChapter(
         int number, {
         Map<String, dynamic>? saved,
+        LiveBoardTask? liveTask,
         String? previousTail,
         bool Function()? active,
       }) async {
@@ -829,13 +831,24 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             script.enabled &&
             script.storyboard == null;
         final boards = deferred ? null : approval;
-        if (deferred) hasDeferredChapters = true;
+        if (deferred) {
+          hasDeferredChapters = true;
+          await approval!.confirmDeferred(
+            roles: script,
+            title: entry.title.isEmpty ? '第 ${number + 1} 章' : entry.title,
+            performanceFields: _performanceFields(script),
+            confirm: confirmDeferred,
+            current: current,
+          );
+        }
         if (boards != null &&
             await boards.prepare(
               roles: script,
               title: entry.title,
               paragraphs: paragraphs,
               previousTail: previousTail,
+              deferred: saved != null,
+              onSend: liveTask?.onSend,
               performanceFields: _performanceFields(script),
               current: current,
               onRequest: () {
@@ -905,6 +918,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             ? pagesWithoutTitle
             : pagesWithTitle;
         final clips = <Map<String, dynamic>>[];
+        final chapterSources = <String>{};
         for (var cursor = 0; cursor < text.length;) {
           final sentence = nextNarrationCue(
             text,
@@ -940,8 +954,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             final rule = _resolveHttpVoice(
               voice,
             ).forExpression(script.expressionAt(sentence.start));
-            if (!usedSources.contains(rule.id)) {
-              if (saved != null) throw StateError('新音源需要重新准备朗读计划');
+            if (!usedSources.contains(rule.id) && chapterSources.add(rule.id)) {
               final url = rule.validate().url.toString();
               final allowed = await NativeNarration.channel.invokeMethod<bool>(
                 'nativeNarrationAllowsUrl',
@@ -952,23 +965,38 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
                   'Android 网络策略不允许此 HTTP 地址独立后台播放，请使用 HTTPS 服务或继续原朗读模式',
                 );
               }
-              final source = _httpSourceSnapshots.firstWhere(
+              if (!current()) throw StateError('准备已取消');
+              final source = httpSources.firstWhere(
                 (source) => source.id == rule.id,
               );
-              if (rule.script.isNotEmpty) {
-                if (!current()) throw StateError('准备已取消');
-                final request = _nativeExportRequest = BackendRequest();
-                scriptSettings[rule.id] =
-                    await LegadoTtsScript.backgroundSettings(
-                      source,
-                      cancellation: request,
-                    );
-                if (!current()) throw StateError('准备已取消');
+              if (source.script.isNotEmpty && !source.scriptAllowed) {
+                throw StateError('朗读脚本未授权');
               }
-              sourceSnapshots[rule.id] = source.toJson();
-              usedSources.add(rule.id);
+              _nativeHttpSources.add(rule.id);
+              final snapshot = source.toJson();
+              if (liveTask == null ||
+                  !await liveTask.containsSource(rule.id, snapshot)) {
+                if (!current()) throw StateError('准备已取消');
+                final settings = source.script.isEmpty
+                    ? null
+                    : await LegadoTtsScript.backgroundSettings(
+                        source,
+                        cancellation:
+                            liveTask?.cancellation ??
+                            (_nativeExportRequest = BackendRequest()),
+                      );
+                if (!current() || !httpSources.contains(source)) {
+                  throw StateError('音源或分镜任务已变化');
+                }
+                if (liveTask != null) {
+                  liveTask.register(rule.id, snapshot, settings);
+                } else {
+                  if (settings != null) scriptSettings[rule.id] = settings;
+                  sourceSnapshots[rule.id] = snapshot;
+                  usedSources.add(rule.id);
+                }
+              }
             }
-            _nativeHttpSources.add(rule.id);
             final rate =
                 (delivery?['roleRate'] as num?)?.toDouble() ?? prefs.safeRate;
             recipe = {
@@ -1103,6 +1131,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         },
         chapter: (number) => buildChapter(number),
       );
+      confirmDeferred = null;
       if (cancelled()) throw StateError('准备已取消');
       _validateNativeSources(
         jsonDecode(await File('${prepared.path}/manifest.json').readAsString())
@@ -1172,8 +1201,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           count: entries.length,
           approval: approval,
           cancelCasting: castSession.cancel,
-          build: (number, data, previous, active) => buildChapter(
+          build: (number, data, previous, active, task) => buildChapter(
             number,
+            liveTask: task,
             saved: data,
             previousTail: previous,
             active: () => active() && !closed && _nativeOwner == owner,

@@ -266,12 +266,25 @@ class LegadoHttpTtsSynthesizer {
       ...headers(descriptor['headers']),
       ...headers(request['headers']),
     };
-    final charsetName = descriptor['charset'] ?? 'UTF-8';
-    if (charsetName is! String) throw const FormatException('脚本请求字符编码无效');
-    final charset = LegadoCharset.byName(charsetName);
-    if (charset == null) throw const FormatException('脚本请求字符编码无效');
     if (descriptor['contentType'] case final String type) {
       literalHeaders['content-type'] = type;
+    }
+    final configuredCharset = descriptor['charset'];
+    if (configuredCharset != null && configuredCharset is! String) {
+      throw const FormatException('脚本请求字符编码无效');
+    }
+    final headerType = literalHeaders['content-type'];
+    final headerCharset = headerType == null
+        ? null
+        : ContentType.parse(headerType).charset;
+    final charsetName =
+        configuredCharset as String? ?? headerCharset ?? 'UTF-8';
+    final charset = HttpTtsRequestTemplate.encodingFor(charsetName);
+    if (configuredCharset != null &&
+        headerCharset != null &&
+        charset.name !=
+            HttpTtsRequestTemplate.encodingFor(headerCharset).name) {
+      throw const FormatException('charset 与请求 Content-Type 的字符集冲突');
     }
     final body = rawBody == null
         ? null

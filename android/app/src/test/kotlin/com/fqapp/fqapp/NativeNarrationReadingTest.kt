@@ -19,6 +19,7 @@ class NativeNarrationReadingTest {
         var useMarks = true
         var marksBeforeComplete = false
         var speechStarts: IntArray? = null
+        var speechWindow: NativeNarrationSpeechWindow? = null
         var waitForComplete = false
         var completeRequests = 0
         var completeCancelled = 0
@@ -51,7 +52,8 @@ class NativeNarrationReadingTest {
             }
             override fun timing(clip: NativeNarrationQueue.Clip, text: String, durationMs: Long) =
                 if (useMarks && (!waitForComplete || marksBeforeComplete)) NativeNarrationSpeechTiming.create(text,
-                    speechStarts ?: IntArray(NativeNarrationSpeechMarks.spokenOffsets(text).size) { it * 100 }, durationMs) else null
+                    speechStarts ?: IntArray(NativeNarrationSpeechMarks.spokenOffsets(text).size) { it * 100 }, durationMs, speechWindow)
+                    else NativeNarrationSpeechTiming.create(text, null, durationMs, speechWindow)
             override fun close() {}
         }
         val queue = NativeNarrationQueue(content.size, content::get, audio, player, { delay, run ->
@@ -165,6 +167,42 @@ class NativeNarrationReadingTest {
         f.runBoundary()
         assertFalse(f.queue.state().playing)
         assertEquals(500L, f.queue.state().positionMs)
+        f.queue.close()
+    }
+
+    @Test fun measuredSilencePausesBeforeTheNextPageAndIsNotRepeatedAfterResume() {
+        val text = "甲乙，丙丁"
+        val f = Fixture(listOf(NativeNarrationQueue.Chapter("silence", "", text,
+            listOf(NativeNarrationQueue.Clip("silence-clip", 0, text.length, "{}")))))
+        f.useMarks = false; f.mediaDuration = 2000
+        f.speechWindow = NativeNarrationSpeechWindow(1000, 80, 920, listOf(NativeNarrationPause(420, 580)))
+        f.queue.updateReadingOptions(true, false, "silence", listOf(0 until 3, 3 until text.length))
+        f.queue.open(0)
+        f.position = 820; f.runBoundary()
+        assertTrue(f.queue.state().playing)
+        f.position = 840; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        assertEquals(840L, f.queue.state().positionMs)
+        f.runTimer(180)
+        assertTrue(f.queue.state().playing)
+        assertEquals(840L, f.position)
+        assertFalse(f.timers.any { !it.cancelled && it.delay in 1..40 })
+        assertEquals(1, f.requests.size)
+        f.queue.close()
+    }
+
+    @Test fun durationOnlyPagesCountSpeechInsteadOfWhitespaceOrUtf16Width() {
+        val text = "甲   ，\uD801\uDC00 乙"
+        val f = Fixture(listOf(NativeNarrationQueue.Chapter("spaced", "", text,
+            listOf(NativeNarrationQueue.Clip("spaced-clip", 0, text.length, "{}")))))
+        f.useMarks = false; f.mediaDuration = 3000
+        f.queue.updateReadingOptions(true, false, "spaced", listOf(0 until 5, 5 until text.length))
+        f.queue.open(0)
+        f.position = 999; f.runBoundary()
+        assertTrue(f.queue.state().playing)
+        f.position = 1000; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        assertEquals(1000L, f.queue.state().positionMs)
         f.queue.close()
     }
 

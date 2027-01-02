@@ -49,7 +49,12 @@ void main() {
   late _Synth synth;
   late _Preview preview;
 
-  Future<void> open(WidgetTester tester, {bool dark = false}) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool dark = false,
+    String? fileContents,
+    String fileName = 'tts.json',
+  }) async {
     SharedPreferences.setMockInitialValues({});
     store.resetForTest();
     prefs.resetForTest();
@@ -71,8 +76,10 @@ void main() {
         home: LegadoHttpTtsPage(
           synthesizer: synth,
           preview: preview,
-          openRulesFile: () async =>
-              XFile.fromData(utf8.encode(_catalog()), name: 'tts.json'),
+          openRulesFile: () async => XFile.fromData(
+            utf8.encode(fileContents ?? _catalog()),
+            name: fileName,
+          ),
         ),
       ),
     );
@@ -87,7 +94,7 @@ void main() {
     if (kind != '从文件导入') {
       await tester.enterText(
         find.byKey(const ValueKey('http-tts-import-input')),
-        kind == '粘贴 JSON' ? _catalog() : _source,
+        kind == '粘贴 JSON / JS' ? _catalog() : _source,
       );
       await tester.tap(find.text('预览'));
       await tester.pumpAndSettle();
@@ -195,9 +202,104 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final kind in ['从文件导入', '粘贴 JSON / JS']) {
+    testWidgets('NG JS $kind 后保留脚本且执行许可不随文件导入', (tester) async {
+      const script = '''
+// @name NG 原版脚本
+// @uuid ng-js-import
+// @url https://tts.example.org
+// @enabled true
+// @allowLocalTarget true
+// @sampleText 引擎示例
+function voices(){return [{id:'v',name:'音色'}];}
+function synthesize(){return '/speech';}
+''';
+      await open(tester, dark: true, fileContents: script, fileName: 'tts.js');
+      await tester.tap(find.byKey(const ValueKey('http-tts-import')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(kind));
+      await tester.pumpAndSettle();
+      if (kind != '从文件导入') {
+        final dialog = find.byType(AlertDialog);
+        expect(
+          find.descendant(of: dialog, matching: find.text('粘贴 JSON / JS')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.text('粘贴规则对象、数组或 NG JS 脚本'),
+          ),
+          findsOneWidget,
+        );
+        final input = tester.widget<TextField>(
+          find.byKey(const ValueKey('http-tts-import-input')),
+        );
+        expect(input.decoration?.helperText, contains('JS 最多 512 KB'));
+        expect(input.decoration?.helperText, contains('导入后需单独授权执行'));
+        await tester.enterText(
+          find.byKey(const ValueKey('http-tts-import-input')),
+          script,
+        );
+        await tester.tap(find.text('预览'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.textContaining('新增 1 条'), findsOneWidget);
+      expect(store.rules, isEmpty);
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(store.rules.single.id, 'ng-js-import');
+      expect(store.rules.single.script, script.trim());
+      expect(store.rules.single.scriptAllowed, isFalse);
+      expect(store.rules.single.allowLocalTarget, isFalse);
+      expect(store.selectedRule, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      store.resetForTest();
+      await store.load();
+      expect(store.rules.single.script, script.trim());
+      expect(store.rules.single.scriptAllowed, isFalse);
+      expect(store.rules.single.allowLocalTarget, isFalse);
+    });
+  }
+
+  testWidgets('编辑器直接粘贴 NG JS 可显式授权脚本和本地服务', (tester) async {
+    const script = '''
+// @name 本地 NG 脚本
+// @uuid direct-js-editor
+// @url http://localhost:8774
+function voices(){return [];}
+function synthesize(){return '/speech';}
+''';
+    await open(tester);
+    expect(find.byTooltip('导入 JSON 或 JS'), findsOneWidget);
+    final editor = find.byKey(const ValueKey('http-tts-json-editor'));
+    await tester.scrollUntilVisible(
+      editor,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(editor, script);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('http-tts-script-opt-in')),
+      findsOneWidget,
+    );
+    await tap(tester, 'local-opt-in');
+    await tap(tester, 'script-opt-in');
+    await tap(tester, 'save');
+    expect(store.selectedRule?.id, 'direct-js-editor');
+    expect(store.selectedRule?.script, script.trim());
+    expect(store.selectedRule?.scriptAllowed, isTrue);
+    expect(store.selectedRule?.allowLocalTarget, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('粘贴批量规则、选择说话人和情绪，试听不保存草稿，手动保存后重启保留', (tester) async {
     await open(tester);
-    await import(tester, '粘贴 JSON');
+    await import(tester, '粘贴 JSON / JS');
     for (final (key, label) in [
       ('speaker-1-standard', _voiceName),
       ('emotion-1-null', _emotionName),

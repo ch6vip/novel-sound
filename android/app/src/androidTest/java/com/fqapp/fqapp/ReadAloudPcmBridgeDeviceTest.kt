@@ -59,8 +59,9 @@ class ReadAloudPcmBridgeDeviceTest {
     @Test fun compressedMp3StartsBeforeEof() = compressedStartsBeforeEof("tone.mp3", "audio/mpeg")
     @Test fun compressedAdtsAacStartsBeforeEof() = compressedStartsBeforeEof("tone.aac", "audio/aac")
     @Test fun compressedOggOpusStartsBeforeEof() = compressedStartsBeforeEof("tone.opus", "audio/ogg")
+    @Test fun progressivePcmWavStartsBeforeEof() = compressedStartsBeforeEof("synthetic.wav", "audio/wav", silentWav(6 * 32_000))
 
-    private fun compressedStartsBeforeEof(asset: String, expectedMime: String) {
+    private fun compressedStartsBeforeEof(asset: String, expectedMime: String, generatedBytes: ByteArray? = null) {
         val context = instrumentation.targetContext
         val plugin = NativePlayerPlugin()
         val engine = main { FlutterEngine(context).also { it.plugins.add(plugin) } }
@@ -86,7 +87,7 @@ class ReadAloudPcmBridgeDeviceTest {
         val path = invoke(plugin, "readAloudOpenEncoded", mapOf(
             "bookId" to "encoded-$asset-${UUID.randomUUID()}", "mimeType" to "video/mp4",
         )) as String
-        val bytes = instrumentation.context.assets.open("read_aloud_encoded/$asset").use { it.readBytes() }
+        val bytes = generatedBytes ?: instrumentation.context.assets.open("read_aloud_encoded/$asset").use { it.readBytes() }
         var player: Int? = null
         try {
             val split = bytes.size * 4 / 5

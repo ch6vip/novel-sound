@@ -15,6 +15,9 @@ import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/legado_http_tts_catalog.dart';
+import 'package:fqapp/services/legado_http_tts_rule.dart';
+import 'package:fqapp/services/legado_http_tts_store.dart';
+import 'package:fqapp/services/legado_http_tts_voice.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/read_aloud_cast_session.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
@@ -134,8 +137,13 @@ class _NativeStoryboardPlan {
               state['boardChapter'] != index) {
             return false;
           }
+          if (args['action'] == 'boardProgress') return true;
           if (args['action'] == 'boardReady') {
             final path = state['plan'];
+            final staged = File('$path/$index.$request.sources');
+            if (await staged.exists()) {
+              await staged.rename('$path/manifest.json');
+            }
             await File(
               '$path/$index.$request.board',
             ).rename('$path/$index.json');
@@ -1069,6 +1077,270 @@ void main() {
             await root.delete(recursive: true);
           }
         }
+      },
+    );
+  }
+
+  Future<String> finishLiveRequest(
+    _NativeStoryboardPlan fixture,
+    int index,
+    int ticket,
+  ) async {
+    final state = fixture._nativeState!;
+    state.addAll({'boardChapter': index, 'boardToken': ticket});
+    for (var i = 0; i < 180 && state['boardToken'] != null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(state['boardToken'], isNull);
+    return fixture.nativeCalls
+            .lastWhere(
+              (call) =>
+                  call.method == 'nativeNarrationCommand' &&
+                  call.arguments['clip'] == ticket,
+            )
+            .arguments['action']
+        as String;
+  }
+
+  for (final accept in [true, false]) {
+    test(
+      'live long chapter confirms during export and sends only at playback $accept',
+      () async {
+        final bookId = 'live-long-$accept';
+        await createRoles(bookId);
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        await features.saveRoute(
+          ReaderAiFeature.characters,
+          route.copyWith(contextWindow: 4096, outputTokenLimit: 512),
+        );
+        final text = [
+          for (var i = 0; i < 80; i++) '林雨说：“第$i次${'台词' * 30}。”',
+        ].join('\n');
+        final fixture = await _NativeStoryboardPlan.create(bookId, [text]);
+        addTearDown(fixture.close);
+        final playback = fixture.playback;
+        var windows = 0;
+        final prepare = playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardOnDemand: true,
+          storyboardDestination: await playback.planStoryboardDestination(),
+          confirmStoryboardWindows: (title, count, max) async {
+            expect(received, isEmpty);
+            expect(title, '第 1 章');
+            expect(count, greaterThan(1));
+            expect(max, 2 * count);
+            expect(windows, 0);
+            windows = count;
+            return accept;
+          },
+        );
+        if (!accept) {
+          await expectLater(prepare, throwsA(isA<AiNetworkException>()));
+          expect(windows, greaterThan(1));
+          expect(received, isEmpty);
+          expect(playback.nativeBackground, isFalse);
+          return;
+        }
+        await prepare;
+        expect(windows, greaterThan(1));
+        expect(received, isEmpty);
+        await playback.resume();
+        expect(await finishLiveRequest(fixture, 0, 1), 'boardReady');
+        expect(received, hasLength(windows));
+        expect(
+          fixture.nativeCalls.where(
+            (e) =>
+                e.method == 'nativeNarrationCommand' &&
+                e.arguments['action'] == 'boardProgress',
+          ),
+          hasLength(windows),
+        );
+        expect(await StoryboardCache.chapters(bookId), hasLength(1));
+        _expectNativePlanHasNoAiCredentials(
+          (await fixture.plan()).contents,
+          server.port,
+        );
+      },
+    );
+  }
+
+  for (final script in [false, true]) {
+    test(
+      'live casting registers a newly selected source only when used $script',
+      () async {
+        final bookId = 'live-new-source-$script';
+        final store = LegadoHttpTtsStore.instance;
+        await store.load();
+        final rule = LegadoHttpTtsRule(
+          id: 'live-provider',
+          name: '角色音源',
+          urlRule: script
+              ? 'https://speech.example.org/'
+              : 'https://speech.example.org/say?text={{speakTextEncoded}}',
+          script: script ? "function synthesize(){return '/speak'}" : '',
+          scriptAllowed: script,
+          speakers: const [HttpTtsOption('v1', '备用女声')],
+        );
+        await store.saveRule(rule);
+        addTearDown(() => store.delete(rule.id));
+        await createRoles(bookId);
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        final fixture = await _NativeStoryboardPlan.create(bookId, ['“一场夜雨。”']);
+        addTearDown(fixture.close);
+        final playback = fixture.playback;
+        final session = playback.castSession;
+        await session.authorize(session.destination);
+        reply = (request, body) async {
+          final data =
+              jsonDecode((body['messages'] as List).last['content'] as String)
+                  as Map;
+          if (data['v'] == null) return respond(request, compactReply(body));
+          final rows = (data['v'] as List).expand((g) => g['voices'] as List);
+          final selected = rows.singleWhere((v) => v[1] == '备用女声');
+          await respond(request, '{"a":[[1,${selected[0]},0.95]]}');
+        };
+        await playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardOnDemand: true,
+          castDestination: await session.planDestination(),
+          storyboardDestination: await playback.planStoryboardDestination(),
+        );
+        expect(received, isEmpty);
+        expect(
+          jsonDecode((await fixture.plan()).contents.first)['httpSourceIds'],
+          isEmpty,
+        );
+        await playback.resume();
+        expect(await finishLiveRequest(fixture, 0, 1), 'boardReady');
+        expect(received, hasLength(2));
+        final plan = await fixture.plan();
+        final metadata = jsonDecode(plan.contents.first);
+        expect(metadata['httpSourceIds'], [rule.id]);
+        expect(metadata['httpSources'][rule.id], rule.toJson());
+        expect(metadata['scriptSettings'].containsKey(rule.id), script);
+        expect(
+          jsonEncode(plan.chapters.first['clips']),
+          contains(script ? 'scriptSource' : 'speech.example.org'),
+        );
+        expect(plan.contents.join(), isNot(contains('_localScriptConsent')));
+        _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+      },
+    );
+  }
+
+  test(
+    'a resumed chapter can introduce a script with actor instructions within the original request limit',
+    () async {
+      const bookId = 'resume-performer';
+      final store = LegadoHttpTtsStore.instance;
+      await store.load();
+      const id = 'actor-script';
+      final rule = LegadoHttpTtsRule(
+        id: id,
+        name: '角色表演',
+        urlRule: 'https://speech.example.org/',
+        script: "function synthesize(){return '/speak'}",
+        scriptAllowed: true,
+      );
+      await store.saveRule(rule);
+      addTearDown(() => store.delete(id));
+      final roles = await createRoles(bookId);
+      roles.bindVoice('林雨', const HttpTtsVoiceBinding(id).encode());
+      await roles.save();
+      await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+      final fixture = await _NativeStoryboardPlan.create(bookId, ['“首章验证。”']);
+      addTearDown(fixture.close);
+      final playback = fixture.playback;
+      await playback.prepareNativeBackground(
+        autoplay: false,
+        storyboardOnDemand: true,
+        storyboardDestination: await playback.planStoryboardDestination(),
+      );
+      expect((await fixture.plan()).contents.join(), isNot(contains(id)));
+      final started = Completer<void>(), release = Completer<void>();
+      Future<void>? responding;
+      reply = (request, _) =>
+          responding = partialReply(request, started, release.future);
+      final state = fixture._nativeState!;
+      await playback.resume();
+      state.addAll({'boardChapter': 0, 'boardToken': 1});
+      try {
+        await started.future.timeout(const Duration(seconds: 8));
+        await playback.pause();
+        state.remove('boardToken');
+        state.remove('boardChapter');
+      } finally {
+        release.complete();
+        await responding;
+      }
+      reply = (request, body) => respond(
+        request,
+        '${compactReply(body).replaceAll('|R1', '|R1|平静地说')}\nS [["P1","正文"]]',
+      );
+      await playback.resume();
+      expect(await finishLiveRequest(fixture, 0, 2), 'boardReady');
+      expect(received, hasLength(2));
+      final plan = await fixture.plan();
+      final manifest = jsonDecode(plan.contents.first);
+      expect(manifest['httpSourceIds'], [id]);
+      expect(manifest['scriptSettings'][id], isNotNull);
+      final clips = plan.chapters.single['clips'] as List;
+      final recipe = clips.single['recipe'];
+      expect(recipe['scriptSource'], id);
+      expect(recipe['expression']['performanceInstruction'], '平静地说');
+      _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+    },
+  );
+
+  for (final attempts in [1, 2]) {
+    test(
+      'paused live storyboard retries within its confirmation after $attempts interrupted sends',
+      () async {
+        final bookId = 'paused-live-board-$attempts';
+        await createRoles(bookId);
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        final fixture = await _NativeStoryboardPlan.create(bookId, ['“第一句。”']);
+        addTearDown(fixture.close);
+        final playback = fixture.playback;
+        await playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardOnDemand: true,
+          storyboardDestination: await playback.planStoryboardDestination(),
+        );
+        final state = fixture._nativeState!;
+        for (var n = 1; n <= attempts; n++) {
+          final started = Completer<void>(), release = Completer<void>();
+          Future<void>? responding;
+          reply = (request, _) =>
+              responding = partialReply(request, started, release.future);
+          await playback.resume();
+          state.addAll({'boardChapter': 0, 'boardToken': n});
+          try {
+            await started.future.timeout(const Duration(seconds: 8));
+            await playback.pause();
+            state.remove('boardToken');
+            state.remove('boardChapter');
+          } finally {
+            release.complete();
+            await responding;
+          }
+          expect(received, hasLength(n));
+          expect(
+            (await fixture.plan()).chapters.single['needsStoryboard'],
+            true,
+          );
+        }
+        reply = (request, body) => respond(request, compactReply(body));
+        await playback.resume();
+        expect(
+          await finishLiveRequest(fixture, 0, attempts + 1),
+          attempts == 1 ? 'boardReady' : 'boardLimit',
+        );
+        expect(received, hasLength(2));
+        expect(
+          await StoryboardCache.chapters(bookId),
+          hasLength(attempts == 1 ? 1 : 0),
+        );
       },
     );
   }

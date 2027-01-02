@@ -35,10 +35,18 @@ export still writes a playable fallback for every chapter. Paused preparation
 sends no deferred requests. The native service can ask for the current
 chapter and, once playing, one successor. If playback catches up, the same
 in-flight request serves both purposes. A pause or jump retires obsolete
-work. A 90-second deadline, a missing approval for a multi-window chapter,
-or a failed request leaves the fallback playable. A successful replacement
-must match the owner, request token, chapter identity and text. Only an
-explicit, separate casting confirmation enables casting of these boards.
+work. Resuming can request an interrupted chapter with a fresh token.
+Long chapters ask for confirmation during preparation. Approval is scoped to
+the chapter, text signature, route and window count. Each dispatched request
+including an interrupted attempt counts towards the session's chapter limit.
+Each new request renews a 90-second deadline. Expiry, absent approval or a
+failed request leaves the fallback playable. A successful replacement must
+match the owner, request token, chapter identity and text. Only an explicit,
+separate casting confirmation enables casting of these boards.
+When a new voice uses a previously unused rule the runtime stages the new
+source and script settings with the chapter token. Android checks the
+manifest extension and publishes it before replacing the chapter. Already
+registered sources keep their original settings.
 
 After adoption `NativeNarrationService` owns the queue, ExoPlayer, file TTS engine,
 HTTP executor, bounded audio cache, focus, noisy receiver, notification, CPU/Wi-Fi
@@ -108,7 +116,8 @@ and a recreated UI reads the active service timer without resetting it.
 
 * The service can play PCM16 during synthesis from Android TTS callbacks and
   explicitly configured SSE or WebSocket sources. The growing WAV is temporary.
-  Both Android players also accept MP3, ADTS AAC and Ogg Opus from incremental
+  Both Android players also accept MP3, ADTS AAC, Ogg Opus and bounded
+  RIFF/WAVE (8/16/24/32-bit PCM or 32-bit float) from incremental
   HTTP, SSE and WebSocket responses. The encoded probe checks actual frames
   before exposing a growing input to Media3. A MIME type alone cannot start
   playback. Unsupported framing falls back to the complete synthesis.
@@ -123,7 +132,16 @@ and a recreated UI reads the active service timer without resetting it.
   if the file was written before the asynchronous budget check completed.
   The native cache remembers a budget overrun while entries are in use and
   retries eviction on release. A retired stream is deleted when the last
-  owner releases it. The two engines still account for each other by snapshot.
+  owner releases it. On Android both directories share a capacity. Dart
+  registers in-flight operations and retained files with the native cache.
+  Trimming waits for publication to finish and rechecks the combined usage
+  after a lease is released. Playing files can temporarily exceed the limit.
+  The persisted budget is read again after restart.
+
+* Android system synthesis can supply frame positions via onRangeStart.
+  Valid anchors refine page boundaries. In gaps without timestamps the
+  player estimates speech progress using spoken characters and pauses.
+  Alignment depends on the engine and the recording.
 
 * Current and next audio are retained; synthesis is on demand. A matching current
   Flutter cache file is copied before handing over its millisecond position.
@@ -187,6 +205,12 @@ separate checks, including separate tests of synthesis and decoding.
 | Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. |
 | Fill missing storyboards during export | Verified | With a local HTTPS provider, the two-chapter fixture with one saved chapter sent zero requests by default and one after confirmation. A separate long chapter sent zero requests after rejection or three windows after approval. Disk checks cover the existing cache, manual corrections and exported voice recipes. An insufficient token budget prevented the first request. Native method channels were simulated. |
 | Generate missing boards during playback | Verified | A MuMu three-chapter fixture made no AI or audio requests while paused. After returning to the launcher, all three HTTPS requests occurred with the activity paused. The third request started after the second chapter began. The fixture verified three cached chapters. The display stayed awake. |
+| Resume an interrupted board with a new JS voice | Verified | On MuMu Android 12 the first loopback HTTPS request was interrupted. A new token completed that chapter. Four requests including the interruption produced three cached boards. Both audio requests used the newly registered JS source and the third chapter was requested only after promotion. All four requests ran with the activity paused and display awake. |
+| Confirm deferred long chapters | Verified | Flutter, simulated native channel and local HTTPS. Rejection prevented transmission. Approved windows used the confirmed request count. Interruptions counted towards the limit. Invalid replies on MuMu exercised the capped fallback. |
+| Import NG JavaScript sources | Partial | Seven pinned scripts cover metadata and opt-in. Local servers exercised Mossland, MiMo and MultiTTS. Fish, StepAudio and Next Edge checks cover request construction. Translator supports catalogue lookup only. The transport keeps its timeout cap and does not implicitly enable cookies. |
+| Play progressive WAV | Verified | The MuMu Media3 bridge played a synthetic PCM16 WAV while the final bytes were withheld. Other supported sample formats have parser coverage only. |
+| Refine page timing | Partial | JVM tests cover range callbacks and estimation. The MuMu pagination fixture exercised playback and pause after Flutter engine destruction. Provider-specific range accuracy still needs measurement. |
+| Coordinate audio storage | Verified | JVM fixtures exercise both directories, simultaneous writes, retained clips, a persisted limit and deferred eviction. Flutter exercises clear during publication. Real low-storage and process-kill tests remain open. |
 | Recover the AI session after process death | Not implemented | The opt-in is session-only. A restart reads committed chapters and uses the fallback for missing boards. A new preparation can request fresh consent. |
 | Run NG MultiTTS on a local provider | Verified | The upstream script read a dynamic catalogue from a loopback server and sent the selected voice to the synthesis endpoint in Flutter tests. The responses were synthetic. |
 | Resolve a dynamic voice in the independent service | Verified | On a freshly started MuMu instance, a new installation fetched the catalogue from a local server through the approved JS bridge. The server checked the selected voice and withheld the last SSE event until the first PCM was readable. Both the dynamic and static cases produced 64,044-byte WAV files. |

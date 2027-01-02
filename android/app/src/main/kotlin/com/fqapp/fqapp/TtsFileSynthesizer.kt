@@ -35,6 +35,7 @@ internal class TtsFileSynthesizer(
     interface Audio {
         fun begin(sampleRate: Int, encoding: Int, channels: Int)
         fun available(bytes: ByteArray)
+        fun range(start: Int, end: Int, frame: Int) {}
     }
     data class Spec(
         val id: String, val text: String, val engine: String?,
@@ -105,6 +106,9 @@ internal class TtsFileSynthesizer(
                 }
                 override fun available(bytes: ByteArray) {
                     if (job.acceptingAudio.get()) target.available(bytes)
+                }
+                override fun range(start: Int, end: Int, frame: Int) {
+                    if (job.acceptingAudio.get()) target.range(start, end, frame)
                 }
             } }
             val rejection = current.synthesizeStreaming(job.spec, job.file, audio) { failure ->
@@ -273,6 +277,9 @@ internal class TtsFileSynthesizer(
                 }
                 override fun onAudioAvailable(id: String?, bytes: ByteArray?) {
                     if (id == spec.id && bytes != null) audio?.available(bytes)
+                }
+                override fun onRangeStart(id: String?, start: Int, end: Int, frame: Int) {
+                    if (id == spec.id) audio?.range(start, end, frame)
                 }
                 override fun onDone(id: String?) { if (id == spec.id) complete(null) }
                 @Deprecated("Legacy Android callback")

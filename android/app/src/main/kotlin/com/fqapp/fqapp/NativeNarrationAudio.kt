@@ -24,7 +24,9 @@ import org.json.JSONTokener
 /** Audio producers belong to the service, not to a Flutter plugin. */
 internal class NativeNarrationAudio(context: Context, private val handler: Handler,
     private var cacheBytes: Long = NativeNarrationOptions.DEFAULT_CACHE_BYTES,
-    bookId: String = "", concurrency: Int = 2, manifest: JSONObject? = null) : NativeNarrationQueue.Audio {
+    bookId: String = "", concurrency: Int = 2, manifest: JSONObject? = null,
+    manifestProvider: (() -> JSONObject)? = null) : NativeNarrationQueue.Audio {
+    private val application = context.applicationContext
     private val root = File(context.cacheDir, "native-narration/audio").apply { mkdirs() }
     private val scope = NativeNarrationCache.scope(bookId)
     private val leaseOwner = UUID.randomUUID().toString()
@@ -36,7 +38,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
         NativeNarrationCache.cleanupOrphanStreams(root)
     }
     private val synth = TtsFileSynthesizer.android(context, handler, "native-narration/staging")
-    private val scripts = NativeNarrationScripts(context.applicationContext, handler, manifest)
+    private val scripts = NativeNarrationScripts(context.applicationContext, handler, manifest, manifestProvider)
     private val streams = mutableMapOf<String, NativeNarrationAudioInput>()
     private val synthesisTasks = ArrayDeque<() -> Unit>()
     private var synthesizing = false
@@ -49,6 +51,12 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
     private val speechWindows = mutableMapOf<String, NativeNarrationSpeechWindow>()
     private val loudness = mutableMapOf<String, Double>()
     @Volatile private var closed = false
+
+    init {
+        // A persisted per-book plan can predate the user's global capacity.
+        cacheBytes = NativeNarrationCacheTasks.configuredCapacity(application, cacheBytes)
+        NativeNarrationCache.configureShared(root, dartCache, cacheBytes)
+    }
 
     override fun obtain(clip: NativeNarrationQueue.Clip, done: (File?, String?) -> Unit): NativeNarrationQueue.Cancel {
         require(clip.key.matches(Regex("[a-f0-9]{64}")))
@@ -148,7 +156,6 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
             }
             NativeNarrationSpeechMarks.sidecar(destination).delete()
             NativeNarrationSpeechMarks.sidecar(file).renameTo(NativeNarrationSpeechMarks.sidecar(destination))
-            if (system) speechMarks.remove(clip.key)
             keepAnalysis()
             destination.setLastModified(System.currentTimeMillis())
             streaming?.let { stream -> completeStreaming(stream, destination, null) }
@@ -202,15 +209,24 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                 val spec = TtsFileSynthesizer.Spec(id, recipe.getString("text"),
                     recipe.optionalString("engine"), recipe.optionalString("voice"),
                     recipe.getDouble("rate").toFloat(), recipe.getDouble("pitch").toFloat())
+                val ranges = NativeNarrationSystemRanges(spec.text)
                 fun synthesize() {
                     val task: () -> Unit = task@{
                         pendingSynthesis = null
                         if (cancelled.get() || closed) { synthesizing = false; drainSynthesis(); return@task }
                         val pcm = newStream() as? NativeNarrationPcmStream
-                        val callback = pcm?.let { value -> object : TtsFileSynthesizer.Audio {
-                            override fun begin(sampleRate: Int, encoding: Int, channels: Int) = value.begin(sampleRate, encoding, channels)
-                            override fun available(bytes: ByteArray) = value.offer(bytes)
-                        } }
+                        updateSpeechMarks(null)
+                        val callback = object : TtsFileSynthesizer.Audio {
+                            override fun begin(sampleRate: Int, encoding: Int, channels: Int) {
+                                ranges.begin(sampleRate)
+                                pcm?.begin(sampleRate, encoding, channels)
+                            }
+                            override fun available(bytes: ByteArray) { pcm?.offer(bytes) }
+                            override fun range(start: Int, end: Int, frame: Int) {
+                                ranges.accept(start, end, frame)
+                                updateSpeechMarks(ranges.complete())
+                            }
+                        }
                         synth.synthesize(spec, callback) { file, failure ->
                             synthesizing = false
                             handler.post { drainSynthesis() }
@@ -220,7 +236,13 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                                 staged = file
                                 workers.execute {
                                     val valid = validNarrationWav(file)
-                                    if (valid) measure(file)
+                                    if (valid) {
+                                        measure(file)
+                                        val marks = if (ranges.hasCompleteRanges()) ranges.complete(
+                                            NativeNarrationWavProbe.duration(file) { cancelled.get() || closed }, measuredSpeech) else null
+                                        NativeNarrationSpeechMarks.publish(file, marks)
+                                        updateSpeechMarks(marks)
+                                    }
                                     handler.post {
                                         staged = null
                                         if (valid) { pcm?.finish(); finish(file, null) }
@@ -240,11 +262,13 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                 if (!destination.isFile) synthesize()
                 else workers.execute {
                     val valid = validNarrationWav(destination)
+                    val marks = if (valid) NativeNarrationSpeechMarks.read(destination) else null
                     if (valid) measure(destination)
                     handler.post {
                         if (!cancelled.get() && !closed) {
                             if (valid && destination.isFile) {
                                 jobs.remove(cancel)
+                                if (marks == null) speechMarks.remove(clip.key) else speechMarks[clip.key] = marks
                                 keepAnalysis()
                                 destination.setLastModified(System.currentTimeMillis())
                                 done(destination, null)
@@ -351,7 +375,11 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
         NativeNarrationCache.retain(root, leaseOwner, scope, keys)
         speechMarks.keys.retainAll(keys); speechWindows.keys.retainAll(keys); loudness.keys.retainAll(keys); prune()
     }
-    fun updateBudget(bytes: Long) { cacheBytes = bytes; prune() }
+    fun updateBudget(bytes: Long) {
+        cacheBytes = NativeNarrationCacheTasks.configuredCapacity(application, bytes)
+        NativeNarrationCache.configureShared(root, dartCache, cacheBytes)
+        prune()
+    }
     fun updateConcurrency(value: Int) {
         val limit = value.coerceIn(1, 16)
         if (limit > workers.maximumPoolSize) workers.maximumPoolSize = limit

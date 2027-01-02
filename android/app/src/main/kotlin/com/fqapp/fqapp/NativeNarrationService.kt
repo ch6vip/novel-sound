@@ -257,7 +257,7 @@ class NativeNarrationService : Service() {
                 override fun close() { stop(); decoder.release() }
             }
             val sources = NativeNarrationAudio(this, handler, options.cacheBytes,
-                next.manifest.optString("bookId"), options.concurrency, manifest = next.manifest).also { audio = it }
+                next.manifest.optString("bookId"), options.concurrency, manifestProvider = { next.manifest }).also { audio = it }
             queue = NativeNarrationQueue(next.count, next::chapter, sources, adapter,
                 { delay, task ->
                     val runnable = Runnable(task); handler.postDelayed(runnable, delay)
@@ -353,10 +353,12 @@ class NativeNarrationService : Service() {
                 active.boards?.revoke()
                 PlaybackRuntimeHost.release(this)
             }
-            "boardReady", "boardWindows", "boardFallback" -> {
+            "boardProgress" -> active.boards?.renew(chapter ?: return, clip)
+            "boardReady", "boardWindows", "boardLimit", "boardFallback" -> {
                 active.boards?.finish(chapter ?: return, clip, when (action) {
                     "boardReady" -> "ready"
                     "boardWindows" -> "windows"
+                    "boardLimit" -> "limit"
                     else -> "fallback"
                 })
             }

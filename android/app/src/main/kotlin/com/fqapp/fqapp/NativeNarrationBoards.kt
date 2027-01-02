@@ -11,11 +11,14 @@ internal class NativeNarrationBoards(
 ) : AutoCloseable {
     private var token = 0
     private var index = -1
-    private val visited = mutableSetOf<Int>()
+    // A pause or seek cancels a token, not the chapter. Only terminal
+    // decisions count towards releasing the retained runtime.
+    private val finished = mutableSetOf<Int>()
     private val total = (0 until count).count(needed)
-    val complete: Boolean get() = closed || index < 0 && visited.size >= total
+    val complete: Boolean get() = closed || index < 0 && finished.size >= total
     private var waiter: ((Boolean) -> Unit)? = null
     private var timeout: NativeNarrationQueue.Cancel? = null
+    private var deadline = 0L
     private var closed = false
     var revision = 0
         private set
@@ -31,7 +34,7 @@ internal class NativeNarrationBoards(
     )
 
     fun pending(chapter: Int): Boolean = !closed && chapter in 0 until count &&
-        (index == chapter || chapter !in visited && needed(chapter))
+        (index == chapter || chapter !in finished && needed(chapter))
 
     fun request(chapter: Int, done: ((Boolean) -> Unit)? = null): Boolean {
         if (!pending(chapter)) return false
@@ -42,20 +45,32 @@ internal class NativeNarrationBoards(
         if (index >= 0 && done == null) return false
         cancel()
         index = chapter
-        visited.add(chapter)
         val expected = ++token
         waiter = done
-        timeout = later(90_000) { finish(chapter, expected, "timeout") }
+        renew(chapter, expected)
         return true
+    }
+
+    // A confirmed chapter can require several model calls. Each active
+    // window gets its own timeout, even after prefetch becomes playback.
+    fun renew(chapter: Int, request: Int) {
+        if (closed || chapter < 0 || chapter != index || request != token) return
+        timeout?.cancel()
+        val epoch = ++deadline
+        timeout = later(90_000) {
+            if (epoch == deadline) finish(chapter, request, "timeout")
+        }
     }
 
     fun finish(chapter: Int, request: Int, status: String): Boolean {
         if (closed || chapter < 0 || chapter != index || request != token) return false
+        finished.add(chapter)
         val applied = status == "ready" && runCatching { commit(chapter, request) }.getOrDefault(false)
         if (applied) revision++
         warning = when {
             applied -> null
             status == "windows" -> "长章需另行确认分段请求，本章沿用原配音"
+            status == "limit" -> "已达到本章确认的分镜请求上限，沿用原配音"
             status == "timeout" -> "分镜生成超时，本章沿用原配音"
             else -> "未能生成分镜，本章沿用原配音"
         }

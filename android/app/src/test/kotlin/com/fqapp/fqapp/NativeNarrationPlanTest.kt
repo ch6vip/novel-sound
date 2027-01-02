@@ -7,6 +7,45 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationPlanTest {
+    @Test fun newVoiceSourcesAreAppendOnlyAndAvailableAfterRestart() = withPlan { root, dir ->
+        val manifest = File(dir, "manifest.json")
+        val before = JSONObject(manifest.readText()).put("bookId", "test")
+            .put("httpSources", JSONObject("""{"old":{"id":"old","url":"one"}}"""))
+            .put("httpSourceIds", org.json.JSONArray().put("old")).put("scriptSettings", JSONObject())
+        manifest.writeText(before.toString())
+        val file = File(dir, "0.json")
+        val data = JSONObject(file.readText()).put("needsStoryboard", true)
+        file.writeText(data.toString())
+        val plan = NativeNarrationPlan(root, dir.path)
+        plan.chapter(0)
+        val original = plan.manifest
+        val staged = File(dir, "0.3.sources")
+        val next = JSONObject(manifest.readText())
+        next.getJSONArray("httpSourceIds").put("new")
+        next.getJSONObject("httpSources").put("new", JSONObject("""{"id":"new","script":"voice"}"""))
+        next.getJSONObject("scriptSettings").put("new", JSONObject().put("options", JSONObject()))
+        val replacement = data.put("needsStoryboard", false)
+        replacement.getJSONArray("clips").getJSONObject(0).put("recipe",
+            JSONObject().put("kind", "http").put("scriptSource", "new"))
+        File(dir, "0.3.board").writeText(replacement.toString())
+        staged.writeText(next.put("owner", "other").toString())
+        assertThrows(IllegalArgumentException::class.java) { plan.commitBoard(0, 3) }
+        next.put("owner", "session")
+        next.getJSONObject("httpSources").getJSONObject("old").put("url", "tampered")
+        staged.writeText(next.toString())
+        assertThrows(IllegalArgumentException::class.java) { plan.commitBoard(0, 3) }
+        assertEquals(before.toString(), manifest.readText())
+        assertTrue(JSONObject(file.readText()).getBoolean("needsStoryboard"))
+        next.getJSONObject("httpSources").getJSONObject("old").put("url", "one")
+        staged.writeText(next.toString())
+        assertTrue(plan.commitBoard(0, 3))
+        assertFalse(original.getJSONObject("httpSources").has("new"))
+        assertTrue(plan.manifest.getJSONObject("httpSources").has("new"))
+        val loaded = NativeNarrationPlan(root, dir.path)
+        assertEquals("new", JSONObject(loaded.chapter(0).clips.single().recipe).getString("scriptSource"))
+        assertEquals(next.toString(), loaded.manifest.toString())
+    }
+
     @Test fun liveBoardCannotChangeBookTextAndOnlyReplacesACompleteChapter() = withPlan { root, dir ->
         val file = File(dir, "0.json")
         val pending = JSONObject(file.readText()).put("needsStoryboard", true)

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'ai_reading/ai_client.dart' show AiNetworkException;
 import 'ai_reading/ai_request_foreground.dart';
+import 'backend_transport.dart';
 import 'native_narration.dart';
 import 'read_aloud_plan_storyboard.dart';
 import 'read_aloud_storyboard.dart';
@@ -14,7 +15,51 @@ typedef LiveChapterBuilder =
       Map<String, dynamic> saved,
       String previousTail,
       bool Function() current,
+      LiveBoardTask task,
     );
+
+/// New voices may use an engine which never occurred in the fallback clips.
+/// Stage a copy of the manifest alongside the chapter, scoped to its token.
+/// An interrupted task must not register its sources for a later request.
+class LiveBoardTask {
+  LiveBoardTask(this.plan, this.onSend);
+  final Directory plan;
+  final void Function() onSend;
+  final cancellation = BackendRequest();
+  Map<String, dynamic>? _metadata;
+  bool _changed = false;
+
+  Future<bool> containsSource(String id, Map<String, dynamic> source) async {
+    final metadata = _metadata ??=
+        jsonDecode(await File('${plan.path}/manifest.json').readAsString())
+            as Map<String, dynamic>;
+    final saved = (metadata['httpSources'] as Map)[id];
+    if (saved == null) return false;
+    if (jsonEncode(saved) != jsonEncode(source)) {
+      throw StateError('音源配置已改变');
+    }
+    return true;
+  }
+
+  void register(
+    String id,
+    Map<String, dynamic> source,
+    Map<String, Object>? settings,
+  ) {
+    final metadata = _metadata!;
+    (metadata['httpSourceIds'] as List).add(id);
+    (metadata['httpSources'] as Map)[id] = source;
+    if (settings != null) (metadata['scriptSettings'] as Map)[id] = settings;
+    _changed = true;
+  }
+
+  Future<void> stage(File destination) async {
+    if (!_changed) return;
+    final bytes = utf8.encode(jsonEncode(_metadata));
+    if (bytes.length > 2 * 1024 * 1024) throw StateError('音源目录过大');
+    await destination.writeAsBytes(bytes, flush: true);
+  }
+}
 
 /// The native queue requests only the chapter about to play or its immediate
 /// successor. No AI settings or grants are serialized with the queue.
@@ -36,6 +81,7 @@ class ReadAloudLiveBoards {
   final void Function() cancelCasting;
   int _last = 0;
   int? _active;
+  LiveBoardTask? _task;
   bool _closed = false;
   bool _stopping = false;
   AiRequestLease? _lease;
@@ -112,6 +158,8 @@ class ReadAloudLiveBoards {
   void interrupt() {
     if (_active == null) return;
     _active = null;
+    _task?.cancellation.cancel();
+    _task = null;
     approval.interrupt();
     cancelCasting();
   }
@@ -138,6 +186,10 @@ class ReadAloudLiveBoards {
   Future<void> _handle(int index, int token) async {
     bool current() => !_closed && _active == token;
     final file = File('${plan.path}/$index.$token.board');
+    final sources = File('${plan.path}/$index.$token.sources');
+    final task = _task = LiveBoardTask(plan, () {
+      if (current()) unawaited(_renewDeadline(index, token));
+    });
     var action = 'boardFallback';
     try {
       try {
@@ -152,7 +204,9 @@ class ReadAloudLiveBoards {
           );
         }
         if (!current()) return;
-        final data = await build(index, saved, previous, current);
+        final data = await build(index, saved, previous, current, task);
+        if (!current()) return;
+        await task.stage(sources);
         if (!current()) return;
         final bytes = utf8.encode(jsonEncode(data));
         if (bytes.length > 8 * 1024 * 1024) throw const FormatException();
@@ -160,6 +214,7 @@ class ReadAloudLiveBoards {
         action = 'boardReady';
       } on AiNetworkException catch (error) {
         if (error.code == 'WINDOW_CONSENT_REQUIRED') action = 'boardWindows';
+        if (error.code == 'STORYBOARD_REQUEST_LIMIT') action = 'boardLimit';
       } catch (_) {
         // A model or file failure must never disable the exported fallback.
         action = 'boardFallback';
@@ -177,13 +232,29 @@ class ReadAloudLiveBoards {
     } finally {
       if (current()) {
         _active = null;
+        _task = null;
         _lease?.update('等待下一章');
       }
-      try {
-        if (await file.exists()) await file.delete();
-      } on FileSystemException {
-        // The service atomically renames accepted plans and removes retired plans.
+      for (final staged in [file, sources]) {
+        try {
+          if (await staged.exists()) await staged.delete();
+        } on FileSystemException {
+          // Accepted files were already renamed. Retired plans are reclaimed on export.
+        }
       }
+    }
+  }
+
+  Future<void> _renewDeadline(int chapter, int token) async {
+    try {
+      await NativeNarration.command(
+        owner,
+        'boardProgress',
+        chapter: chapter,
+        clip: token,
+      );
+    } on Exception {
+      // The service falls back if the original deadline expires.
     }
   }
 }

@@ -22,14 +22,16 @@ internal class NativeNarrationEncodedProbe {
     private var preSkip = 0
     private var granule = 0L
     private var eos = false
+    private var wav: NativeNarrationWavProbe? = null
     private val packet = ByteArrayOutputStream()
     val mimeType: String? get() = selected
-    val ready: Boolean get() = if (selected == "audio/ogg") packets >= 3 else frames >= 2
-    val durationMs: Long get() = if (selected == "audio/ogg")
+    val ready: Boolean get() = wav?.ready ?: if (selected == "audio/ogg") packets >= 3 else frames >= 2
+    val durationMs: Long get() = wav?.durationMs ?: if (selected == "audio/ogg")
         ((granule - preSkip).coerceAtLeast(0) * 1000 / 48_000)
         else if (rate > 0) samples * 1000 / rate else 0
 
     fun offer(bytes: ByteArray) {
+        wav?.let { it.offer(bytes); return }
         val required = pendingSize + bytes.size
         if (required > pending.size) pending = pending.copyOf(maxOf(required, pending.size * 2))
         bytes.copyInto(pending, pendingSize); pendingSize = required
@@ -38,6 +40,13 @@ internal class NativeNarrationEncodedProbe {
             val left = pendingSize - at
             if (selected == null) {
                 if (left < 4) break
+                if (tag(at, "RIFF")) {
+                    if (left < 12) break
+                    val probe = NativeNarrationWavProbe()
+                    probe.offer(pending.copyOfRange(at, pendingSize))
+                    wav = probe; selected = "audio/wav"; pendingSize = 0
+                    return
+                }
                 if (first && tag(at, "ID3")) {
                     if (left < 10) break
                     require((3..4).contains(u(at + 3)) && (6..9).all { u(at + it) < 128 })
@@ -68,6 +77,7 @@ internal class NativeNarrationEncodedProbe {
     }
 
     fun finish() {
+        wav?.let { it.finish(); return }
         require(ready && pendingSize == 0 && packet.size() == 0 &&
             (selected != "audio/ogg" || eos)) { "压缩朗读音频不完整" }
     }

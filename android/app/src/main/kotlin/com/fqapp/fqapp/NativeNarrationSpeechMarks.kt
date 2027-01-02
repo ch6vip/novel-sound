@@ -143,7 +143,8 @@ internal class NativeNarrationSpeechMarks(private val text: String,
 }
 
 internal class NativeNarrationSpeechTiming private constructor(private val offsets: IntArray, private val starts: IntArray,
-    private val measuredDuration: Long = 0, private val mediaDuration: Long = 0) {
+    private val measuredDuration: Long = 0, private val mediaDuration: Long = 0,
+    private val pagePauses: List<Pair<Long, Long>> = emptyList()) {
     fun offset(positionMs: Long): Int {
         val time = if (measuredDuration > 0 && mediaDuration > 0) positionMs.coerceIn(0, mediaDuration) * measuredDuration / mediaDuration else positionMs
         val found = starts.binarySearch(time.coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
@@ -154,18 +155,43 @@ internal class NativeNarrationSpeechTiming private constructor(private val offse
         val time = starts[if (found >= 0) found else (-found - 1).coerceAtMost(starts.lastIndex)].toLong()
         return if (measuredDuration > 0 && mediaDuration > 0) (time * mediaDuration + measuredDuration - 1) / measuredDuration else time
     }
+    /** Stop in the last measured silence before the next page's first voice. */
+    fun pagePositionMs(offset: Int): Long {
+        val found = offsets.binarySearch(offset)
+        val next = if (found >= 0) found else (-found - 1).coerceAtMost(offsets.lastIndex)
+        val target = positionMs(offset)
+        if (next == 0) return target
+        val previous = positionMs(offsets[next - 1])
+        // Energy windows use 10 ms frames and trim 20 ms from a pause's end.
+        // A distant internal silence cannot identify this page boundary.
+        return pagePauses.lastOrNull { (start, end) -> start > previous && target - end in 0L..50L }?.first ?: target
+    }
     companion object {
+        /** Duration-only fallback. Punctuation, whitespace and surrogate pairs
+         * do not consume the same time as additional spoken characters. */
+        fun estimatePagePositionMs(text: String, offset: Int, durationMs: Long): Long {
+            if (durationMs <= 0) return 0
+            val offsets = NativeNarrationSpeechMarks.spokenOffsets(text)
+            if (offsets.isEmpty()) return 0
+            val found = offsets.binarySearch(offset.coerceIn(0, text.length))
+            val count = if (found >= 0) found else -found - 1
+            return durationMs * count / offsets.size
+        }
         fun create(text: String, starts: IntArray?, durationMs: Long, speech: NativeNarrationSpeechWindow? = null): NativeNarrationSpeechTiming? {
             val offsets = NativeNarrationSpeechMarks.spokenOffsets(text)
             if (offsets.isEmpty()) return null
+            val pauses = if (durationMs > 0 && speech != null && speech.durationMs > 0) speech.pauses.map { pause ->
+                fun scale(time: Int) = (time.toLong() * durationMs + speech.durationMs - 1) / speech.durationMs
+                scale(pause.startMs) to scale(pause.endMs)
+            } else emptyList()
             if (starts != null && starts.size == offsets.size && starts.first() >= 0 &&
                 starts.last() <= NativeNarrationSpeechMarks.MAX_TIME && (durationMs <= 0 || starts.last() < durationMs) &&
-                (1 until starts.size).all { starts[it] > starts[it - 1] }) return NativeNarrationSpeechTiming(offsets, starts)
+                (1 until starts.size).all { starts[it] > starts[it - 1] }) return NativeNarrationSpeechTiming(offsets, starts.copyOf(), pagePauses = pauses)
             // Provider marks already use absolute media time. PCM alignment
             // still needs the decoder's final duration before it can rescale.
             if (durationMs <= 0 || speech == null || speech.durationMs < offsets.size) return null
             val aligned = speech.align(text, offsets) ?: return null
-            return NativeNarrationSpeechTiming(offsets, aligned, speech.durationMs.toLong(), durationMs)
+            return NativeNarrationSpeechTiming(offsets, aligned, speech.durationMs.toLong(), durationMs, pauses)
         }
     }
 }

@@ -31,6 +31,27 @@ class NativeNarration {
       ) ??
       const {};
 
+  /// Filesystem work is guarded until the current Dart leases are published.
+  static Future<bool> cacheMaintenance({
+    required bool begin,
+    required String session,
+    required int operation,
+    required String path,
+    required Set<String> pins,
+    required int capacityBytes,
+  }) async =>
+      await channel.invokeMethod<bool>(
+        begin ? 'nativeNarrationCacheBegin' : 'nativeNarrationCacheEnd',
+        {
+          'session': session,
+          'operation': operation,
+          'path': path,
+          'pins': pins.toList(),
+          'capacityBytes': capacityBytes,
+        },
+      ) ==
+      true;
+
   static Future<bool> command(
     String owner,
     String action, {

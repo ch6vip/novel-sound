@@ -389,15 +389,21 @@ class LegadoHttpTtsRule {
         : selectedEmotionTag as String?,
   );
 
-  /// Parses one rule or an array exported by Legado.
+  /// Parses Legado JSON exports or an NG script with a metadata header.
+  /// Importing source code never executes it or grants script/network access.
   static List<LegadoHttpTtsRule> importJson(String source) {
     if (source.length > maxImportBytes ||
         utf8.encode(source).length > maxImportBytes) {
       throw const FormatException('规则文件不能超过 1 MB');
     }
-    final decoded = jsonDecode(
-      source.trim().replaceFirst(RegExp(r'^\uFEFF'), ''),
-    );
+    final normalized = source
+        .trim()
+        .replaceFirst(RegExp(r'^\uFEFF'), '')
+        .trim();
+    if (normalized.startsWith('//')) {
+      return List.unmodifiable([_importNgScript(normalized)]);
+    }
+    final decoded = jsonDecode(normalized);
     final values = decoded is List
         ? decoded
         : decoded is Map && decoded['rules'] is List
@@ -418,6 +424,58 @@ class LegadoHttpTtsRule {
     }
     if (rules.isEmpty) throw const FormatException('没有可导入的朗读规则');
     return List.unmodifiable(rules);
+  }
+
+  static LegadoHttpTtsRule _importNgScript(String source) {
+    final metadata = <String, String>{};
+    final annotation = RegExp(r'^\s*//\s*@([A-Za-z][\w-]*)\s+(.*)$');
+    // Only comments before the first statement form the metadata header.
+    // Annotation-shaped text inside a JS string cannot change the grant origin.
+    for (final line in const LineSplitter().convert(source)) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      if (!trimmed.startsWith('//')) break;
+      final match = annotation.firstMatch(line);
+      if (match != null) {
+        metadata[match[1]!.toLowerCase()] = match[2]!.trim();
+      }
+    }
+    if ([
+      'name',
+      'uuid',
+      'url',
+    ].any((key) => metadata[key]?.isNotEmpty != true)) {
+      throw const FormatException(
+        'NG 脚本头部必须包含 // @name、// @uuid 和 // @url 服务地址',
+      );
+    }
+    final origin = importUri(metadata['url']!).toString();
+    final audioType = metadata['audiotype'] ?? metadata['contenttype'];
+    return LegadoHttpTtsRule.fromJson({
+      'id': metadata['uuid'],
+      'name': metadata['name'],
+      // NG's audioType is the default format. A script can override it after
+      // the user changes outputFormat. The top-level JSON contentType remains
+      // an explicit response constraint for existing imported rules.
+      'url': audioType == null
+          ? origin
+          : '$origin,${jsonEncode({'audioContentType': audioType})}',
+      'script': source,
+      'sample_text': ?metadata['sampletext'],
+      'concurrentRate': metadata['concurrentrate'] ?? '0',
+      'capabilities':
+          metadata['capabilities']
+              ?.toLowerCase()
+              .split(RegExp(r'[,，|\s]+'))
+              .where((value) => value.isNotEmpty)
+              .toSet()
+              .toList() ??
+          const <String>[],
+      for (final key in ['speed', 'volume', 'pitch'])
+        'default_$key': int.tryParse(metadata['default$key'] ?? '') ?? 50,
+      // @enabled and @cookieJar are upstream preferences, never local consent.
+      'allowLocalTarget': false,
+    });
   }
 
   /// Validates the Legado URL/request descriptor before persistence or use.

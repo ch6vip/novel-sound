@@ -115,7 +115,8 @@ showReadAloudNativeBackgroundConfirmation(
                   title: const Text('改为播放时生成，预取下一章'),
                   subtitle: const Text(
                     '本次播放允许在后台发送当前章和下一章，包括熄屏期间。暂停会中止请求。'
-                    '长章需另行确认，跳过或失败时沿用原配音。退出后需重新授权。',
+                    '恢复播放会在已确认的次数内重试，已发送的请求可能收费。'
+                    '长章在准备时确认分段数，播放时才发送。失败时沿用原配音。退出后需重新授权。',
                   ),
                   value: onDemand,
                   onChanged: (value) => update(() => onDemand = value == true),

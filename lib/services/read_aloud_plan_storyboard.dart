@@ -31,6 +31,49 @@ class ReadAloudPlanStoryboard {
   var _token = ReaderAiRequestCancellation();
   late final String _route;
   String _previousTail = '';
+  final _approved = <String, ({String signature, int count})>{};
+  final _spent = <String, int>{};
+
+  // The UI is present only during export. Check the same source and route
+  // again when playback reaches a long chapter. Never retain a UI callback.
+  Future<void> confirmDeferred({
+    required NarrationRoles roles,
+    required String title,
+    required Set<String> performanceFields,
+    required ConfirmStoryboardWindows? confirm,
+    required bool Function() current,
+  }) async {
+    if (confirm == null) return;
+    void verify() {
+      _checkConsent();
+      if (cancelled || !current() || roles.bookId != bookId) {
+        throw const AiNetworkException('STALE_POSITION', '分镜准备已取消或授权已变化');
+      }
+    }
+
+    verify();
+    await NarrationRoles.prepareNames();
+    verify();
+    final source = roles.generationSource;
+    if (source.units.isEmpty) return;
+    final int count;
+    try {
+      count = _service.storyboardWindows(source, performanceFields).length;
+    } on FormatException {
+      // An indivisible turn cannot fit. Keep this chapter's playable fallback.
+      return;
+    }
+    if (count <= 1) return;
+    final accepted = await confirm(title, count, 2 * count);
+    verify();
+    if (!accepted) {
+      throw const AiNetworkException(
+        'WINDOW_CONSENT_REQUIRED',
+        '未确认长章节分段请求，已中止准备',
+      );
+    }
+    _approved[roles.chapterId] = (signature: source.signature, count: count);
+  }
 
   static PortraitDestination? _allowed(String bookId) {
     final settings = AiSettingsStore.instance;
@@ -81,6 +124,8 @@ class ReadAloudPlanStoryboard {
     required Set<String> performanceFields,
     required bool Function() current,
     required void Function() onRequest,
+    bool deferred = false,
+    void Function()? onSend,
     String? previousTail,
   }) async {
     final token = _token;
@@ -107,6 +152,7 @@ class ReadAloudPlanStoryboard {
     if (source.units.isEmpty) return false;
     onRequest();
     final confirm = confirmWindows;
+    var limit = 2;
     final result = await _service.generateStoryboardResult(
       bookId: bookId,
       chapterId: roles.chapterId,
@@ -120,14 +166,38 @@ class ReadAloudPlanStoryboard {
       hints: roles.speakerHints,
       canSend: valid,
       cancellation: token,
-      confirmWindowedRequests: confirm == null
-          ? null
-          : (requests, maximum) async {
+      beforeStoryboardRequest: deferred
+          ? () {
               verify();
-              final approved = await confirm(title, requests, maximum);
-              verify();
-              return approved;
-            },
+              final sent = _spent[roles.chapterId] ?? 0;
+              if (sent >= limit) {
+                throw const AiNetworkException(
+                  'STORYBOARD_REQUEST_LIMIT',
+                  '本章已达到确认的分镜请求上限',
+                );
+              }
+              _spent[roles.chapterId] = sent + 1;
+              onSend?.call();
+            }
+          : null,
+      confirmWindowedRequests: (requests, maximum) async {
+        verify();
+        if (deferred) {
+          final grant = _approved[roles.chapterId];
+          if (grant == null ||
+              grant.signature != source.signature ||
+              grant.count != requests ||
+              maximum > grant.count * 2) {
+            return false;
+          }
+          limit = maximum;
+          return true;
+        }
+        if (confirm == null) return false;
+        final approved = await confirm(title, requests, maximum);
+        verify();
+        return approved;
+      },
     );
     verify();
     await roles.storyboardCache.save(

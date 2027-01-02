@@ -180,6 +180,7 @@ class NativePlayerPlugin internal constructor(
     private val handler = Handler(Looper.getMainLooper())
     private var readAloudLoudness: ReadAloudLoudnessTasks? = null
     private var readAloudPcm: ReadAloudPcmBridge? = null
+    private var narrationCacheClient = java.util.UUID.randomUUID().toString()
 
     private fun pcmBridge(): ReadAloudPcmBridge = readAloudPcm ?: ReadAloudPcmBridge(
         File(flutterBinding.applicationContext.cacheDir, "native-narration/audio"),
@@ -253,6 +254,7 @@ class NativePlayerPlugin internal constructor(
     )
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        narrationCacheClient = java.util.UUID.randomUUID().toString()
         attachedToEngine = true
         instance = this
         flutterBinding = binding
@@ -381,6 +383,7 @@ class NativePlayerPlugin internal constructor(
             it.close()
         }
         readAloudPcm = null
+        NativeNarrationCacheTasks.closeClient(binding.applicationContext, narrationCacheClient)
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
         eventSink = null
@@ -557,6 +560,21 @@ class NativePlayerPlugin internal constructor(
             }
             "nativeNarrationCacheRoot" -> result.success(java.io.File(flutterBinding.applicationContext.cacheDir,
                 "native-narration/audio").apply { mkdirs() }.path)
+            "nativeNarrationCacheBegin", "nativeNarrationCacheEnd" -> {
+                val session = call.argument<String>("session")
+                val operation = call.argument<Number>("operation")?.toLong()
+                val path = call.argument<String>("path")
+                val pins = call.argument<List<String>>("pins")
+                val budget = call.argument<Number>("capacityBytes")?.toLong()
+                if (session == null || operation == null || path == null || pins == null || budget == null) {
+                    result.error("NATIVE_NARRATION_CACHE", "共享缓存参数无效", null)
+                    return
+                }
+                NativeNarrationCacheTasks.shared(flutterBinding.applicationContext, narrationCacheClient,
+                    session, operation, path, pins, budget, call.method == "nativeNarrationCacheBegin") { value, error ->
+                    if (error == null) result.success(value) else result.error("NATIVE_NARRATION_CACHE", error, null)
+                }
+            }
             "nativeNarrationCacheUsage", "nativeNarrationCacheClearBook" -> {
                 val bookId = call.argument<String>("bookId")
                 val clear = call.method == "nativeNarrationCacheClearBook"

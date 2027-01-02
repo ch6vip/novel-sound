@@ -563,6 +563,42 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     cancellation: cancellation,
   )).parts;
 
+  /// Compute the same request boundaries during foreground confirmation and
+  /// later playback, without reserving budget or accessing a provider.
+  List<StoryboardWindow> storyboardWindows(
+    StoryboardSource chapter,
+    Set<String>? performanceFields,
+  ) {
+    final budget = route(ReaderAiFeature.characters).contextBudget;
+    final instruction = compactStoryboardSystemPrompt(performanceFields);
+    bool fits(StoryboardSource part) {
+      final output = budget.output(
+        part.compactCandidateIndices.length > 40 ? 16384 : 8192,
+      );
+      return estimateAiMessagesTokens([
+            {'role': 'system', 'content': instruction},
+            {'role': 'system', 'content': _storyboardRepairInstruction},
+            {
+              'role': 'user',
+              'content': jsonEncode({
+                '紧凑分镜正文': part.compactPrompt(const {}),
+                '已知身体阶段': <String, String>{},
+                '原声参考阶段': <String, String>{},
+                '前序主线变化待复核人物': <String>[],
+              }),
+            },
+          ]) <=
+          budget.input(output);
+    }
+
+    var input = chapter;
+    if (!fits(chapter)) {
+      final compressed = chapter.compactWindow;
+      if (fits(compressed)) input = compressed;
+    }
+    return planStoryboardWindows(input, fits);
+  }
+
   Future<StoryboardResult> generateStoryboardResult({
     bool automatic = false,
     required String bookId,
@@ -578,6 +614,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     StoryPosition position = const (chapter: 0, base: 0),
     Future<bool> Function(int requests, int maximumRequests)?
     confirmWindowedRequests,
+    void Function()? beforeStoryboardRequest,
   }) async {
     await load();
     cancellation.throwIfCancelled();
@@ -619,40 +656,14 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     }
 
     if (automatic) verify();
-    final budget = selectedRoute.contextBudget;
-    final instruction = compactStoryboardSystemPrompt(performanceFields);
-    bool fits(StoryboardSource part) {
-      final output = budget.output(
-        part.compactCandidateIndices.length > 40 ? 16384 : 8192,
-      );
-      return estimateAiMessagesTokens([
-            {'role': 'system', 'content': instruction},
-            {'role': 'system', 'content': _storyboardRepairInstruction},
-            {
-              'role': 'user',
-              'content': jsonEncode({
-                '紧凑分镜正文': part.compactPrompt(const {}),
-                '已知身体阶段': <String, String>{},
-                '原声参考阶段': <String, String>{},
-                '前序主线变化待复核人物': <String>[],
-              }),
-            },
-          ]) <=
-          budget.input(output);
-    }
-
-    var input = chapter;
-    if (!fits(chapter)) {
-      final compressed = chapter.compactWindow;
-      if (fits(compressed)) input = compressed;
-    }
-    final windows = planStoryboardWindows(input, fits);
+    final windows = storyboardWindows(chapter, performanceFields);
     if (windows.length == 1) {
       final result = await _generateStoryboardSingleResult(
+        beforeStoryboardRequest: beforeStoryboardRequest,
         automatic: automatic,
         bookId: bookId,
         chapterId: chapterId,
-        chapter: input,
+        chapter: windows.single.source,
         previousTail: previousTail,
         performanceFields: performanceFields,
         allowStructuralRepair: allowStructuralRepair,
@@ -692,6 +703,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
     for (final window in windows) {
       verify();
       final result = await _generateStoryboardSingleResult(
+        beforeStoryboardRequest: beforeStoryboardRequest,
         automatic: automatic,
         bookId: bookId,
         chapterId: chapterId,
@@ -746,6 +758,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       '上一次分镜未通过结构校验。重新返回完整R/A分区及要求的S分区，检查编号、场景覆盖和证据格式，不要解释。';
 
   Future<StoryboardResult> _generateStoryboardSingleResult({
+    void Function()? beforeStoryboardRequest,
     bool automatic = false,
     required String bookId,
     required String chapterId,
@@ -827,6 +840,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
             baseUrl: profile.baseUrl,
             modelId: model,
           ));
+          beforeStoryboardRequest?.call();
           final response = await _chatClient.complete(
             profile: profile,
             apiKey: key,

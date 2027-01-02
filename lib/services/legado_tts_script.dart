@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show ContentType;
 import 'dart:isolate';
 import 'dart:math' as math;
 
@@ -696,14 +697,35 @@ return JSON.stringify(__value);
         data['request_content_type'] ??
         parsed.options['contentType'];
     if (requestType != null) {
-      headers['content-type'] = requestType.toString();
+      if (requestType is! String) {
+        throw const FormatException('脚本请求 Content-Type 无效');
+      }
+      headers['content-type'] = requestType;
     }
+    final charsetValue = data['charset'];
+    if (charsetValue != null && charsetValue is! String) {
+      throw const FormatException('脚本请求字符编码无效');
+    }
+    final headerType = headers['content-type'];
+    final headerCharset = headerType == null
+        ? null
+        : ContentType.parse(headerType).charset;
+    final encoding = HttpTtsRequestTemplate.encodingFor(
+      charsetValue as String? ?? headerCharset ?? 'UTF-8',
+    );
+    if (charsetValue != null &&
+        headerCharset != null &&
+        encoding.name !=
+            HttpTtsRequestTemplate.encodingFor(headerCharset).name) {
+      throw const FormatException('charset 与请求 Content-Type 的字符集冲突');
+    }
+    final charsetName = charsetValue ?? headerCharset ?? 'UTF-8';
     if (body != null) {
       headers.putIfAbsent(
         'content-type',
         () => body is String
-            ? 'text/plain; charset=utf-8'
-            : 'application/json; charset=utf-8',
+            ? 'text/plain; charset=$charsetName'
+            : 'application/json; charset=$charsetName',
       );
     }
     final method = (data['method'] ?? (body == null ? 'GET' : 'POST'))
@@ -742,9 +764,6 @@ return JSON.stringify(__value);
         transport == 'sse' && !const {'http', 'https'}.contains(uri.scheme)) {
       throw const FormatException('脚本传输类型与请求地址不匹配');
     }
-    final charsetValue = data['charset'] ?? 'UTF-8';
-    if (charsetValue is! String) throw const FormatException('脚本请求字符编码无效');
-    final encoding = HttpTtsRequestTemplate.encodingFor(charsetValue);
     final bodyBytes = body == null
         ? null
         : LegadoCharset.encode(
@@ -771,14 +790,20 @@ return JSON.stringify(__value);
         'stream': <String, dynamic>{},
       for (final key in ['stream', 'websocket'])
         if (data[key] != null) key: data[key],
-      'audioContentType': ?firstString([
-        'audioContentType',
-        'audio_content_type',
-        'audioType',
-        'audio_type',
-        'contentType',
-        'content_type',
-      ]),
+      'audioContentType':
+          ?(firstString([
+            'audioContentType',
+            'audio_content_type',
+            'audioType',
+            'audio_type',
+          ]) ??
+          // A URL descriptor's contentType describes its request body.
+          // Keep legacy top-level synthesis aliases as audio MIME hints.
+          (rawData['contentType'] is String
+              ? rawData['contentType'] as String
+              : rawData['content_type'] is String
+              ? rawData['content_type'] as String
+              : null)),
       'responseType': ?(responseType ?? (extract == null ? null : 'json')),
       'audioExtract': ?extract,
       'audioEncoding': ?firstString(['audioEncoding', 'audio_encoding']),

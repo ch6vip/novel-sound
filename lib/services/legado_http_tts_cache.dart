@@ -8,10 +8,12 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'app_log.dart';
 import 'backend_transport.dart';
 import 'legado_http_tts_rule.dart';
 import 'legado_http_tts_synthesizer.dart';
 import 'legado_tts_speech_marks.dart';
+import 'read_aloud_shared_cache.dart';
 
 /// A leased file cannot be evicted while queued, playing or paused.
 class HttpTtsCachedClip {
@@ -142,13 +144,15 @@ class LegadoHttpTtsCache {
     required this.directory,
     this._maxBytes = 40 * 1024 * 1024,
     this.externalBytes,
-  });
+    ReadAloudSharedCache? sharedCache,
+  }) : sharedCache = sharedCache ?? ReadAloudSharedCache.platform;
 
   final Future<Directory> Function() directory;
 
   /// Another cache owner may trim its own files before reporting its usage.
   /// Files leased by that owner never need to be deleted from this cache.
   final Future<int> Function()? externalBytes;
+  final ReadAloudSharedCache? sharedCache;
   int _maxBytes;
   int get maxBytes => _maxBytes;
   // Players and settings screens can open the same cache independently.
@@ -161,7 +165,9 @@ class LegadoHttpTtsCache {
   static final _io = <String, Future<void>>{};
   static int _serial = 0;
   static final _bookEpochs = <String, int>{};
+  static final _clearing = <String, Set<Future<void>>>{};
   static final _pending = <(String, String, int), Completer<void>>{};
+  static final _sharedOperations = <String>{};
 
   static const _audioExtensions = {
     '.mp3',
@@ -262,8 +268,22 @@ class LegadoHttpTtsCache {
     }
   }
 
-  Future<Directory> _root() async =>
-      Directory(p.normalize((await directory()).absolute.path));
+  Future<Directory> _root() async {
+    final root = Directory(p.normalize((await directory()).absolute.path));
+    var existing = root;
+    final missing = <String>[];
+    while (!await existing.exists()) {
+      final parent = existing.parent;
+      if (parent.path == existing.path) return root;
+      missing.add(p.basename(existing.path));
+      existing = parent;
+    }
+    // Aliases of Android's cache directory must share the same IO queue and
+    // pin keys, even before this particular cache directory has been created.
+    return Directory(
+      p.joinAll([await existing.resolveSymbolicLinks(), ...missing.reversed]),
+    );
+  }
 
   static String _bookScope(String bookId) =>
       'book-${sha256.convert(utf8.encode(bookId))}';
@@ -326,11 +346,31 @@ class LegadoHttpTtsCache {
     String bookId, {
     Set<BackendRequest> preserveRequests = const {},
   }) async {
-    final root = await _root();
-    final dir = _bookDirectory(root, bookId);
-    final scope = dir.path;
-    _preserved[scope] = {...preserveRequests};
-    _bookEpochs.update(scope, (value) => value + 1, ifAbsent: () => 1);
+    // Register before resolving the directory. A publication can finish its
+    // platform transaction while path_provider or canonicalization is pending.
+    final ready = Completer<void>();
+    final pending = _clearing.putIfAbsent(bookId, () => {});
+    pending.add(ready.future);
+    final epoch = ++_serial;
+    late Directory root;
+    late Directory dir;
+    try {
+      root = await _root();
+      dir = _bookDirectory(root, bookId);
+      final scope = dir.path;
+      if (epoch > (_bookEpochs[scope] ?? 0)) {
+        _preserved[scope] = {...preserveRequests};
+        _bookEpochs[scope] = epoch;
+      }
+    } finally {
+      pending.remove(ready.future);
+      if (pending.isEmpty && identical(_clearing[bookId], pending)) {
+        _clearing.remove(bookId);
+      }
+      // Publication waits only for the generation change, never for the
+      // filesystem cleanup that must join its own IO queue afterwards.
+      ready.complete();
+    }
     return _locked(root, () async {
       var removedFiles = 0, removedBytes = 0, deferredFiles = 0;
       if (await dir.exists()) {
@@ -356,6 +396,19 @@ class LegadoHttpTtsCache {
         deferredFiles: deferredFiles,
       );
     });
+  }
+
+  static Future<void> _awaitPendingClears(
+    String? bookId,
+    BackendRequest cancellation,
+  ) async {
+    if (bookId == null) return;
+    while (true) {
+      final pending = _clearing[bookId]?.toList();
+      if (pending == null || pending.isEmpty) return;
+      await Future.any([Future.wait(pending), cancellation.whenCancelled]);
+      if (cancellation.isCancelled) throw BackendRequestAborted('朗读请求已取消');
+    }
   }
 
   static String key(LegadoHttpTtsRule rule, String text, double rate) {
@@ -387,13 +440,65 @@ class LegadoHttpTtsCache {
     final previous = _io[root.path];
     final done = Completer<void>();
     _io[root.path] = done.future;
+    final operation = ++_serial;
+    final coordinator = sharedCache;
+    var coordinated = false;
+    T? value;
+    Object? error;
+    StackTrace? stack;
+    Set<String> pins() => {
+      for (final path in _pins.keys)
+        if (p.isWithin(root.path, path)) path,
+    };
     try {
       if (previous != null) await previous;
-      return await action();
+      if (coordinator != null) {
+        coordinated = await coordinator.begin(
+          root: root,
+          operation: operation,
+          capacityBytes: maxBytes,
+          pins: pins(),
+        );
+      }
+      if (coordinated) _sharedOperations.add(root.path);
+      value = await action();
+    } catch (caught, trace) {
+      error = caught;
+      stack = trace;
     } finally {
+      if (coordinated) {
+        try {
+          await coordinator!.end(
+            root: root,
+            operation: operation,
+            capacityBytes: maxBytes,
+            pins: pins(),
+          );
+        } catch (caught, trace) {
+          // A publication whose maintenance failed never hands a hidden pin
+          // to the caller. Publish the corrected snapshot in one bounded retry.
+          if (value case final HttpTtsCachedClip clip) clip.release();
+          error ??= caught;
+          stack ??= trace;
+          try {
+            await coordinator!.end(
+              root: root,
+              operation: operation,
+              capacityBytes: maxBytes,
+              pins: pins(),
+            );
+          } catch (_) {
+            // The original failure reaches the caller. Engine disposal also
+            // releases its native protection if the channel has detached.
+          }
+        }
+        _sharedOperations.remove(root.path);
+      }
       if (identical(_io[root.path], done.future)) _io.remove(root.path);
       done.complete();
     }
+    if (error != null) Error.throwWithStackTrace(error, stack!);
+    return value as T;
   }
 
   HttpTtsCachedClip _lease(File file, [LegadoTtsSpeechMarks? speechMarks]) {
@@ -402,12 +507,22 @@ class LegadoHttpTtsCache {
       file,
       () {
         _unpin(file);
-        unawaited(trim());
+        unawaited(_trimAfterRelease());
       },
       () => _lease(file, speechMarks),
       () => !_invalid.contains(file.path),
       speechMarks,
     );
+  }
+
+  Future<void> _trimAfterRelease() async {
+    try {
+      await trim();
+    } catch (error) {
+      // Release is synchronous. Keep maintenance failures visible without
+      // sending an unhandled channel error into the playback event loop.
+      AppLog.w('read-aloud-cache', '释放音频后的缓存维护失败（${error.runtimeType}）');
+    }
   }
 
   static void _unpin(File file) {
@@ -467,13 +582,18 @@ class LegadoHttpTtsCache {
     }
 
     if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
+    final requested = ++_serial;
     final root = await _root();
+    while (_clearing[bookId]?.isNotEmpty == true) {
+      await _awaitPendingClears(bookId, cancellation);
+    }
     final dir = bookId == null ? root : _bookDirectory(root, bookId);
     final scope = dir.path;
     final epoch = _bookEpochs[scope] ?? 0;
     void requireCurrent() {
       if (cancellation.isCancelled ||
-          ((_bookEpochs[scope] ?? 0) != epoch &&
+          (((_bookEpochs[scope] ?? 0) != epoch ||
+                  (_bookEpochs[scope] ?? 0) > requested) &&
               !(_preserved[scope]?.contains(cancellation) ?? false))) {
         throw BackendRequestAborted('音频任务已取消或缓存已清理');
       }
@@ -510,6 +630,9 @@ class LegadoHttpTtsCache {
       try {
         // Clear may advance this book while publication awaits filesystem
         // maintenance. No stale result may acquire a playback owner afterwards.
+        while (_clearing[bookId]?.isNotEmpty == true) {
+          await _awaitPendingClears(bookId, cancellation);
+        }
         requireCurrent();
         return clip;
       } catch (_) {
@@ -666,7 +789,8 @@ class LegadoHttpTtsCache {
   Future<void> _trim(Directory dir) async {
     try {
       if (!await dir.exists()) return;
-      final external = await externalBytes?.call() ?? 0;
+      final coordinated = _sharedOperations.contains(dir.path);
+      final external = coordinated ? 0 : await externalBytes?.call() ?? 0;
       final available = (maxBytes - external).clamp(0, maxBytes);
       await _removeOrphanTiming(dir);
       final entries = <({File file, FileStat stat, int size})>[];
@@ -693,6 +817,9 @@ class LegadoHttpTtsCache {
       // Eviction may remove a retired file before its last lease ends.
       _invalid.removeAll(missing);
       _retired.removeAll(missing);
+      // Android ends this transaction with one fresh LRU pass over both
+      // trees. A per-owner remainder would reintroduce the snapshot race.
+      if (coordinated) return;
       if (total <= available) return;
       entries.sort((a, b) => a.stat.modified.compareTo(b.stat.modified));
       for (final entry in entries) {

@@ -54,11 +54,29 @@ class NativeNarrationSpeechMarksTest {
         assertEquals(1, timing.offset(1000))
         assertEquals(3, timing.offset(1160))
         assertEquals(1160L, timing.positionMs(2))
+        assertEquals(840L, timing.pagePositionMs(2))
+        assertEquals(840L, timing.pagePositionMs(3))
+        assertEquals(1500L, timing.pagePositionMs(4))
         val rounded = NativeNarrationSpeechTiming.create(text, null, 1001, window)!!
         assertEquals(251L, rounded.positionMs(1))
         assertEquals(1, rounded.offset(251))
+        assertEquals(421L, rounded.pagePositionMs(3))
         val provider = NativeNarrationSpeechTiming.create(text, intArrayOf(100, 200, 300, 400), 2000, window)!!
         assertEquals(200L, provider.positionMs(1))
+        assertEquals(300L, provider.pagePositionMs(3))
+    }
+    @Test fun pageFallbackCountsSpokenCodePointsAndActualPausesUseMediaTime() {
+        val text = "甲   ，\uD801\uDC00 乙。"
+        assertEquals(1000L, NativeNarrationSpeechTiming.estimatePagePositionMs(text, 5, 3000))
+        assertEquals(2000L, NativeNarrationSpeechTiming.estimatePagePositionMs(text, 8, 3000))
+        assertEquals(3000L, NativeNarrationSpeechTiming.estimatePagePositionMs(text, text.length, 3000))
+        assertEquals(0L, NativeNarrationSpeechTiming.estimatePagePositionMs(" ，。", 2, 3000))
+        val window = NativeNarrationSpeechWindow(1000, 80, 920, listOf(NativeNarrationPause(420, 580)))
+        val timing = NativeNarrationSpeechTiming.create("甲乙，丙丁", intArrayOf(160, 500, 1160, 1500), 2000, window)!!
+        assertEquals(1160L, timing.positionMs(3))
+        assertEquals(840L, timing.pagePositionMs(3))
+        assertEquals(1160L, NativeNarrationSpeechTiming.create("甲乙，丙丁", intArrayOf(160, 500, 1160, 1500), 0, window)!!.pagePositionMs(3))
+        assertEquals(1800L, NativeNarrationSpeechTiming.create("甲乙，丙丁", intArrayOf(100, 300, 1800, 2000), 3000, window)!!.pagePositionMs(3))
     }
     @Test fun silentIncompleteAndOversizedPcmHaveNoTrustworthyWindow() {
         val silent = NativeNarrationSpeechMeter(8000, 1)
