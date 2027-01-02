@@ -39,6 +39,7 @@ import '../widgets/shelf/shelf_folder_preview.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
+import '../services/drama_browse_preferences.dart';
 import '../services/drama_cache_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
@@ -127,6 +128,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     unawaited(DramaMutePreferences.instance.load());
+    unawaited(DramaBrowsePreferences.instance.load());
     unawaited(AudioToneCatalog.instance.load());
     unawaited(ClassicShelfHeaderPreferences.instance.load());
     if (isWindowsDesktop) DesktopShellState.enterSettings();
@@ -506,6 +508,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   _dramaFeatureItem(),
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
+                    _dramaRecommendGridItem(),
                     _dramaPlaybackQualityItem(),
                     _muteWhenColdStartItem(),
                     if (isMediaDesktop) _videoGainItem(),
@@ -1710,6 +1713,34 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
+
+  SettingsItem _dramaRecommendGridItem() => SettingsItem(
+    id: SettingsItemId.dramaRecommendGrid,
+    icon: Icons.grid_view_rounded,
+    title: '推荐频道双列浏览',
+    subtitle: '竖屏双列，横屏自适应，点选海报后播放',
+    keywords: const ['短剧', '推荐', '双列', '列表', '全屏', '浏览模式'],
+    rowBuilder: (_) => ValueListenableBuilder<bool>(
+      valueListenable: DramaBrowsePreferences.instance.recommendGrid,
+      builder: (context, value, _) => SettingsToggleRow(
+        key: const ValueKey('settings-drama-recommend-grid'),
+        title: '推荐频道双列浏览',
+        description: '竖屏双列，横屏自适应，点选海报后播放',
+        icon: Icons.grid_view_rounded,
+        value: value,
+        onChanged: (next) async {
+          final saved = await DramaBrowsePreferences.instance.setRecommendGrid(
+            next,
+          );
+          if (!saved && context.mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('浏览模式本次已生效，但未能保存')));
+          }
+        },
+      ),
+    ),
+  );
 
   SettingsItem _dramaPlaybackQualityItem() {
     const title = '默认清晰度';

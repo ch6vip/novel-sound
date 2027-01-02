@@ -19,6 +19,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
+import 'package:fqapp/services/drama_browse_preferences.dart';
 import 'package:fqapp/services/drama_orientation.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
@@ -64,6 +65,8 @@ class _Session {
   /// Items per tab the fake backend answers with. Mutable on purpose: a test
   /// flips it to 0 and re-loads to drive the feed empty mid-playback.
   int itemsPerTab = 4;
+  int? nextOffset;
+  final feedOffsets = <int>[];
 
   /// 热评加载缝的返回值，键为剧 id。未预置的剧回空（行不显示）。
   final Map<String, List<PlayletComment>> hotComments = {};
@@ -92,16 +95,17 @@ class _Session {
     initialTabIndex: dramaTabIndex,
     homepageLoader:
         ({int tabType = 2, int offset = 0, String? sessionId}) async {
+          session.feedOffsets.add(offset);
           return HomepagePage(
             items: [
               for (var index = 0; index < session.itemsPerTab; index++)
                 _item(
-                  '$tabType-$index',
+                  '$tabType-${offset + index}',
                   aiGenerated: session.aiGeneratedItems,
                   intro: session.itemIntro,
                 ),
             ],
-            nextOffset: null,
+            nextOffset: offset == 0 ? session.nextOffset : null,
             sessionId: null,
           );
         },
@@ -211,6 +215,7 @@ void main() {
     resetShellVisibility();
     // 频道选择是进程级静态态：别的用例切过频道会带进本页的冷启动恢复。
     DramaChannelPreferences.reset();
+    DramaBrowsePreferences.instance.resetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/native_player'),
@@ -232,6 +237,7 @@ void main() {
   // `setSurfaceSize` asserts that the test is still running.
   tearDown(() async {
     QualityMemory.clearForTesting();
+    DramaBrowsePreferences.instance.resetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/native_player'),
@@ -704,6 +710,111 @@ void main() {
     await _flush(tester);
     expect(player.isPlaying, isTrue);
     expect(session.players, hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('推荐双列冷启动不创建播放器，切回全屏后播放并恢复双列', (tester) async {
+    await DramaBrowsePreferences.instance.setRecommendGrid(true);
+    final session = _Session();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    await _mount(tester, session);
+    final grid = find.byKey(const Key('drama_recommend_grid'));
+    expect(grid, findsOneWidget);
+    expect(session.players, isEmpty);
+    expect(session.directoryCalls, isEmpty);
+    expect(session.contentCalls, isEmpty);
+    expect(dramaLightPageNotifier.value, isTrue);
+    final delegate =
+        tester.widget<GridView>(grid).gridDelegate
+            as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(delegate.crossAxisCount, 2);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _flush(tester);
+    expect(session.players, isEmpty);
+    await DramaBrowsePreferences.instance.setRecommendGrid(false);
+    await _flush(tester);
+    expect(find.byKey(const Key('drama_feed')), findsOneWidget);
+    expect(session.players.single.isPlaying, isTrue);
+    expect(dramaLightPageNotifier.value, isFalse);
+    final player = session.players.single;
+    await DramaBrowsePreferences.instance.setRecommendGrid(true);
+    await _flush(tester);
+    expect(player.isPlaying, isFalse);
+    expect(player.disposed, isTrue);
+    expect(grid, findsOneWidget);
+    expect(dramaLightPageNotifier.value, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('推荐滑到下一部再往返双列，播放内容与可见卡片一致', (tester) async {
+    final session = _Session();
+    await _mount(tester, session);
+    await _swipeUp(tester);
+    expect(find.text('16-1 作品'), findsOneWidget);
+    await DramaBrowsePreferences.instance.setRecommendGrid(true);
+    await _flush(tester);
+    await DramaBrowsePreferences.instance.setRecommendGrid(false);
+    await _flush(tester);
+    final feed = tester.widget<PageView>(find.byKey(const Key('drama_feed')));
+    final visible = feed.controller!.page!.round();
+    expect(find.text('16-$visible 作品'), findsOneWidget);
+    expect(
+      session.players.last.calls,
+      contains('create:https://example.invalid/16-$visible-1.mp4'),
+    );
+    expect(session.players.last.isPlaying, isTrue);
+  });
+
+  testWidgets('推荐双列支持触底分页和下拉刷新，仍不预加载视频', (tester) async {
+    await DramaBrowsePreferences.instance.setRecommendGrid(true);
+    final session = _Session()
+      ..itemsPerTab = 12
+      ..nextOffset = 12;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    await _mount(tester, session);
+    final grid = find.byKey(const Key('drama_recommend_grid'));
+    final controller = tester.widget<GridView>(grid).controller!;
+    expect(session.feedOffsets, [0]);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await _flush(tester);
+    expect(session.feedOffsets, [0, 12]);
+    expect(find.byKey(const Key('drama_recommend_grid')), findsOneWidget);
+    controller.jumpTo(0);
+    await _flush(tester);
+    await tester.dragFrom(const Offset(180, 220), const Offset(0, 350));
+    await _flush(tester);
+    expect(session.feedOffsets.where((offset) => offset == 0).length, 2);
+    expect(session.players, isEmpty);
+    expect(session.contentCalls, isEmpty);
+    expect(session.directoryCalls, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('推荐双列点击才进入播放，返回列表不恢复内联视频', (tester) async {
+    await DramaBrowsePreferences.instance.setRecommendGrid(true);
+    final session = _Session();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    await _mount(tester, session);
+    await tester.tap(find.byKey(const ValueKey('drama_recommend_grid.16-0')));
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(find.byType(PlayerPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 350));
+    await _flush(tester);
+    expect(find.byKey(const Key('drama_recommend_grid')), findsOneWidget);
+    final before = session.contentCalls.length;
+    await tester.pump(const Duration(seconds: 1));
+    await _flush(tester);
+    expect(session.contentCalls.length, before);
+    expect(session.players.where((player) => player.isPlaying), isEmpty);
     expect(tester.takeException(), isNull);
   });
 

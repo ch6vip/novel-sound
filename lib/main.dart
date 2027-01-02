@@ -92,6 +92,7 @@ import 'services/vps_fallback_preferences.dart';
 import 'services/digg_store.dart';
 import 'services/legacy_encrypted_hive_migration.dart';
 import 'services/drama_channel_preferences.dart';
+import 'services/drama_browse_preferences.dart';
 import 'services/drama_download_store.dart';
 import 'services/drama_downloader.dart';
 import 'services/fair_memory.dart';
@@ -468,6 +469,7 @@ Future<void> _loadLocalData() async {
     DramaFeaturePreferences.instance.load(sp);
     NovelHomePreferences.load(sp);
     DramaMutePreferences.instance.loadFrom(sp);
+    DramaBrowsePreferences.instance.loadFrom(sp);
     if (isMediaDesktop) DesktopVideoGain.instance.loadFrom(sp);
     DramaOrientation.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden

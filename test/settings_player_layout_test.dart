@@ -14,6 +14,7 @@ import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/desktop_volume_boost.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
+import 'package:fqapp/services/drama_browse_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/services/quality_memory.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
@@ -29,6 +30,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     DramaMutePreferences.instance.resetForTest();
+    DramaBrowsePreferences.instance.resetForTest();
     AudioPreferences.instance.resetForTest();
     PlayerLayoutPreferences.mode.value = PlayerLayoutMode.immersive;
     themeModeNotifier.value = ThemeMode.light;
@@ -73,6 +75,27 @@ void main() {
     await tester.tapAt(tester.getCenter(entry));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('短剧推荐双列设置可切换并持久化', (tester) async {
+    final flag = DramaFeaturePreferences.instance.enabled;
+    final previous = flag.value;
+    flag.value = true;
+    addTearDown(() {
+      flag.value = previous;
+      DramaBrowsePreferences.instance.resetForTest();
+    });
+    await mountSettings(tester);
+    await openCategory(tester, '听书与短剧');
+    final row = find.byKey(const ValueKey('settings-drama-recommend-grid'));
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsToggleRow>(row).value, isFalse);
+    await tester.tap(find.text('推荐频道双列浏览'));
+    await tester.pumpAndSettle();
+    expect(DramaBrowsePreferences.instance.recommendGrid.value, isTrue);
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool(DramaBrowsePreferences.key), isTrue);
+  });
 
   testWidgets('外观与显示可预览和选择书架文件夹样式', (tester) async {
     final view = ShelfViewStore.instance..resetForTest();

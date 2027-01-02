@@ -28,6 +28,7 @@ import '../services/app_log.dart';
 import 'drama_calendar_page.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_channel_preferences.dart';
+import '../services/drama_browse_preferences.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../services/frame_stats.dart';
@@ -711,6 +712,38 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   DramaChannel get _current => _channels[_channel];
 
+  bool _recommendGrid(DramaChannel channel) =>
+      channel.isFeed &&
+      channel.serverType == kChannelVideoFeed &&
+      DramaBrowsePreferences.instance.recommendGrid.value;
+
+  bool _playsInline(DramaChannel channel) =>
+      channel.playsInline && !_recommendGrid(channel);
+
+  void _browseModeChanged() {
+    if (!mounted) return;
+    // 双列会卸载推荐的 PageView。切回时新视图从第一页开始，播放索引也要
+    // 同步复位，即使此时正在浏览其他频道。
+    for (final channel in _channels) {
+      if (channel.serverType == kChannelVideoFeed &&
+          _feedControllers[channel.tabIndex]?.hasClients != true) {
+        _screenIndices.remove(channel.tabIndex);
+      }
+    }
+    setState(() {});
+    if (_current.serverType != kChannelVideoFeed) return;
+    _paging = false;
+    _screenChanged = false;
+    _pullDistance.value = 0;
+    _hideGuide();
+    dramaLightPageNotifier.value = !_playsInline(_current);
+    if (!_playsInline(_current)) {
+      unawaited(_inline.releaseAll());
+    } else {
+      _scheduleInlineSync();
+    }
+  }
+
   /// 冷启动回到上次看的频道（官方 SP `last_tab_type`）。类型不认识或该
   /// 频道已从服务端表里消失时留在「推荐」。
   int _restoredChannelIndex() {
@@ -726,11 +759,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
     DramaCalendarPage.registerPlayback(context, _pushOverFeed);
     // 频道必须在首帧前定下来：顶栏高亮、dock 肤色和首屏加载都读 `_current`。
     _channel = _restoredChannelIndex();
+    DramaBrowsePreferences.instance.recommendGrid.addListener(
+      _browseModeChanged,
+    );
+    unawaited(DramaBrowsePreferences.instance.load());
     // 重进页面时先把壳层的 dock 肤色对齐到当前频道（默认是推荐，黑）。
     // 放到帧后：initState 发生在壳层 build 期间，直接改 notifier 会触发
     // 壳层的 setState-in-build。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) dramaLightPageNotifier.value = !_current.playsInline;
+      if (mounted) dramaLightPageNotifier.value = !_playsInline(_current);
     });
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.addListener(_desktopFullscreenChanged);
@@ -823,6 +860,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
   @override
   void dispose() {
     DramaCalendarPage.unregisterPlayback(context);
+    DramaBrowsePreferences.instance.recommendGrid.removeListener(
+      _browseModeChanged,
+    );
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.removeListener(_desktopFullscreenChanged);
       DesktopPlatform.miniWindowMode.removeListener(_desktopFullscreenChanged);
@@ -952,11 +992,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 下面的 feed 还是旧的，两边对不上。这里复用 `_selectChannel` 的同一条
     // 规则，不另开分支。
     final current = _channels[_channel];
-    dramaLightPageNotifier.value = !current.playsInline;
+    dramaLightPageNotifier.value = !_playsInline(current);
     if (current.isFeed) {
       ref.read(dramaProvider.notifier).selectTab(current.tabIndex);
     }
-    if (!current.playsInline) {
+    if (!_playsInline(current)) {
       unawaited(_inline.releaseAll());
     }
     if (_pages.hasClients) _pages.jumpToPage(0);
@@ -967,7 +1007,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// `onShow()` 一触发就写回标记，之后再也不弹。
   void _showGuide() {
     if (!mounted || _guideMounted) return;
-    if (!_current.isFeed) return;
+    if (!_playsInline(_current)) return;
     if (SwipeGuideStore.instance.shown) return;
     unawaited(SwipeGuideStore.instance.markShown());
     setState(() {
@@ -1086,7 +1126,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// makes [_syncInline] release the inline player instead of leaving it
   /// decoding behind a list.
   MediaItem? _currentItem() {
-    if (!_current.playsInline) return null;
+    if (!_playsInline(_current)) return null;
     final items = _visibleItems(_readChannelState(_current));
     if (items.isEmpty) return null;
     final item = items[_screenIndex.clamp(0, items.length - 1)];
@@ -1162,7 +1202,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (scrolling) {
       _hideGuide();
       unawaited(_inline.pause());
-    } else if (!_current.playsInline) {
+    } else if (!_playsInline(_current)) {
       unawaited(_inline.releaseAll());
     } else if (_tickerEnabled) {
       _resumeInline();
@@ -1209,8 +1249,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
       if (_channelScrolling && !_pages.hasClients) {
         setState(() => _channelScrolling = false);
       }
-      dramaLightPageNotifier.value = !channel.playsInline;
-      if (!channel.playsInline && !_channelScrolling) {
+      dramaLightPageNotifier.value = !_playsInline(channel);
+      if (!_playsInline(channel) && !_channelScrolling) {
         unawaited(_inline.releaseAll());
       }
     });
@@ -1384,6 +1424,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 走到这里的续播都不是生命周期可见性恢复（滚动落定、路由返回、tab
     // 回到本页）：可见性记账就此作废，免得陈旧标记日后放行一次假恢复。
     _inlineVisibilityPaused = false;
+    if (!_playsInline(_current)) return;
     if (_modalOpen || _paging || _channelScrolling || _openingId != null) {
       return;
     }
@@ -1910,7 +1951,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // [_gridShape]），所以这里两种频道都只是浅色海报瀑布格（StaggeredFeedTab）。
     // 最近/收藏列表也是浅色页；只有推荐(16)等视频流频道是黑底竖滑播放。状态栏
     // 图标亮度跟着页面走。
-    final isVideoFlow = channel.playsInline;
+    final isVideoFlow = _playsInline(channel);
     final lightPage = !isVideoFlow;
     final content = AnnotatedRegion<SystemUiOverlayStyle>(
       // 深色外观下浅色页也是深色画布，状态栏图标要跟着换成浅色。
@@ -1990,7 +2031,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                                       tabIndex: targetChannel.tabIndex,
                                     ));
                     return ColoredBox(
-                      color: targetChannel.playsInline
+                      color: _playsInline(targetChannel)
                           ? Colors.black
                           : HomePalette.of(context).canvas,
                       child: _channelBody(
@@ -2142,6 +2183,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
     DramaChannel channel,
   ) {
     if (channel.source != DramaChannelSource.feed) return null;
+    if (_recommendGrid(channel)) {
+      return (columns: 2, gridKey: 'drama_recommend_grid', titleMaxLines: 2);
+    }
     if (channel.kind == 'manju') {
       return (columns: 3, gridKey: 'drama_manju_grid', titleMaxLines: 1);
     }
@@ -2285,7 +2329,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
         isWindowsDesktop ||
         TabletLayout.activeOf(context, minWidth: 720) ||
         MediaQuery.sizeOf(context).width >= 840;
-    if (wide) {
+    if (wide && gridKey != 'drama_recommend_grid') {
       columns = dramaDesktopColumns(context);
     }
     final bottomInset = _effectiveBottomInset(context);
