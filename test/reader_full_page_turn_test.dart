@@ -77,6 +77,7 @@ void main() {
   Future<void> pumpFullPageReader(
     WidgetTester tester, {
     required ReaderPageTurnStyle style,
+    Size size = screenSize,
     int chapterCount = 2,
     int paragraphsPerChapter = 60,
     Map<String, Object> preferences = const {},
@@ -105,7 +106,7 @@ void main() {
     if (rules.isNotEmpty) {
       await replacements.save(enabled: true, rules: rules);
     }
-    await tester.binding.setSurfaceSize(screenSize);
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final chapters = [
       for (var i = 0; i < chapterCount; i++)
@@ -154,6 +155,53 @@ void main() {
     ReaderPageTurnStyle.cover,
     ReaderPageTurnStyle.curl,
   ]) {
+    testWidgets('${style.label}自定义页眉与状态栏共存时双向跨章保持安全区', (tester) async {
+      await pumpFullPageReader(
+        tester,
+        style: style,
+        size: const Size(800, 400),
+        paragraphsPerChapter: 2,
+        preferences: {
+          'reader_show_system_status_bar': true,
+          'reader_style_v1': jsonEncode(readerChapterTipsPreset),
+        },
+      );
+      final body = tester.getRect(surfaceFinder);
+      final header = find.byWidgetPredicate(
+        (w) => w is ReaderConfigurableTips && w.header,
+      );
+      for (final direction in [1, -1]) {
+        final turn = tester
+            .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+            .turnPage(direction);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        for (final chapter in [0, 1]) {
+          final sheet = find
+              .descendant(
+                of: overlayFinder,
+                matching: find.byWidgetPredicate(
+                  (w) =>
+                      w is ReaderConfigurableTips &&
+                      w.header &&
+                      w.chapterIndex == chapter,
+                ),
+              )
+              .first;
+          expect(tester.getRect(sheet).top, safePadding.top);
+          expect(tester.getRect(sheet).bottom, body.top);
+        }
+        await pumpReaderAndSettle(tester);
+        await turn;
+        expect(overlayFinder, findsNothing);
+        expect(
+          tester.widget<ReaderConfigurableTips>(header).chapterIndex,
+          direction == 1 ? 1 : 0,
+        );
+        expect(tester.getRect(surfaceFinder), body);
+      }
+    });
+
     testWidgets('${style.label}翻页前后和动画中自定义页眉都在状态栏下方', (tester) async {
       await pumpFullPageReader(
         tester,
@@ -193,8 +241,22 @@ void main() {
         expect(tester.getRect(sheet).top, safePadding.top);
         expect(tester.getRect(sheet).bottom, body.top);
       }
-      await gesture.moveBy(const Offset(-150, 0));
-      await gesture.up();
+      await gesture.cancel();
+      await pumpReaderAndSettle(tester);
+      expect(overlayFinder, findsNothing);
+      expect(
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
+        0,
+      );
+      expect(tester.getRect(header).top, safePadding.top);
+      expect(tester.getRect(surfaceFinder), body);
+      final retry = await tester.startGesture(
+        body.centerRight - const Offset(20, 0),
+      );
+      await retry.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await retry.moveBy(const Offset(-270, 0));
+      await retry.up();
       await pumpReaderAndSettle(tester);
       expect(overlayFinder, findsNothing);
       expect(tester.getRect(surfaceFinder), body);

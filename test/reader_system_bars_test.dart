@@ -981,6 +981,101 @@ void main() {
   }
 
   for (final mode in ReaderPageMode.values) {
+    testWidgets('$mode 自定义页眉下切换状态栏、旋转和重进保持正文位置', (tester) async {
+      await ReaderPreferences(
+        pageMode: mode,
+        scrollChapterMode: ReaderScrollChapterMode.replace,
+        showSystemStatusBar: true,
+        style: const ReaderConfigValues(readerChapterTipsPreset),
+      ).save();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 800);
+      addTearDown(tester.view.reset);
+      final store = MemoryReaderStore();
+      void setInset(double top) {
+        tester.view.viewPadding = FakeViewPadding(top: top);
+        tester.view.padding = FakeViewPadding(top: top);
+      }
+
+      setInset(32);
+      Future<void> open() async {
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(home: _reader(store: store)),
+        );
+        await pumpReaderAndSettle(tester);
+      }
+
+      await open();
+      final paged = mode == ReaderPageMode.paged;
+      final paragraph = find.byKey(const ValueKey('reader-paragraph-12'));
+      if (paged) {
+        await tester.tapAt(Offset(330, tester.getRect(_surface).center.dy));
+      } else {
+        tester
+            .widget<ListView>(
+              find.byKey(const ValueKey('reader-paragraph-list')),
+            )
+            .controller!
+            // Start inside a known line, not in the gap between paragraphs.
+            .jumpTo(
+              tester.getRect(paragraph).top - tester.getRect(_surface).top + 4,
+            );
+      }
+      await pumpReaderAndSettle(tester);
+      await tester.pump(const Duration(milliseconds: 600));
+      await pumpReaderAndSettle(tester);
+      final anchor = store.entry!['textOffset'] as int;
+      expect(anchor, greaterThan(0));
+      void checkPosition() {
+        expect(store.entry!['textOffset'], anchor);
+        if (paged) {
+          final view = tester.widget<ReaderPagedView>(
+            find.byType(ReaderPagedView),
+          );
+          expect(view.layout.pages[view.pageIndex].start, anchor);
+        } else {
+          final line = tester.getRect(paragraph);
+          final top = tester.getRect(_surface).top;
+          expect(line.top, lessThanOrEqualTo(top + 0.01));
+          expect(line.bottom, greaterThan(top));
+        }
+      }
+
+      final original = tester.getRect(_surface);
+      await tester.tapAt(original.center);
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('reader-more-settings-entry')),
+      );
+      await pumpReaderAndSettle(tester);
+      for (final (label, top) in [('仅导航栏', 0.0), ('全部显示', 32.0)]) {
+        await tester.tap(find.text(label));
+        await pumpReaderAndSettle(tester);
+        expect(
+          calls
+              .lastWhere((c) => c.method == 'setImmersive')
+              .arguments['showStatusBar'],
+          top > 0,
+        );
+        setInset(top);
+        await pumpReaderAndSettle(tester);
+        expect(tester.getRect(_surface).top, original.top - 32 + top);
+        checkPosition();
+      }
+      await tester.tap(find.byTooltip('关闭更多设置'));
+      await pumpReaderAndSettle(tester);
+      tester.view.physicalSize = const Size(800, 390);
+      await pumpReaderAndSettle(tester);
+      expect(tester.getRect(_surface).width, greaterThan(original.width));
+      checkPosition();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderAndSettle(tester);
+      await open();
+      checkPosition();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets('$mode 自定义页眉与系统状态栏共存，横竖屏安全区只扣一次', (tester) async {
       await ReaderPreferences(
         pageMode: mode,
@@ -1418,6 +1513,7 @@ class _DelayedDirectoryCache extends MemoryChapterCache {
 }
 
 ReaderPage _reader({
+  MemoryReaderStore? store,
   MemoryChapterCache? cache,
   bool empty = false,
   TextReplacementStore? replacementStore,
@@ -1426,7 +1522,7 @@ ReaderPage _reader({
   title: '安全区测试',
   chapters: empty ? [] : [Chapter(itemId: 'c1', title: '第一章', volumeName: '')],
   startIndex: 0,
-  readerStore: MemoryReaderStore(),
+  readerStore: store ?? MemoryReaderStore(),
   chapterCache: cache ?? MemoryChapterCache(),
   replacementStore: replacementStore,
   chapterLoader: (_) async =>
