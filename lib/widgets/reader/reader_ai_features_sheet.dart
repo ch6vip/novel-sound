@@ -222,6 +222,9 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
       while (true) {
         try {
           switch (feature) {
+            case ReaderAiFeature.translation:
+              setState(() => _message = '请在正文中选中文字后点击「翻译」');
+              return;
             case ReaderAiFeature.purify:
               await _store.preparePurify(widget.bookId);
               if (!mounted) return;
@@ -952,6 +955,7 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
       _heading('全局 · ${_feature.label}'),
       Text(switch (_feature) {
         ReaderAiFeature.purify => '使用现有正文校对链路；可为净化单独选择聊天模型。',
+        ReaderAiFeature.translation => '默认使用全局聊天模型。选中文字并确认翻译后，仅发送这段选文。',
         ReaderAiFeature.characters =>
           '使用 chat/completions 提取人物候选，逐条审阅保存到本书人物库。',
         ReaderAiFeature.scene =>

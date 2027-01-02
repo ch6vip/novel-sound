@@ -102,6 +102,7 @@ class ReaderMenuSettings {
       'highlight',
       'read_aloud',
       'search',
+      'translate',
       'ai_purify',
       'scene_illustration',
       'character_card',

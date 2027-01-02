@@ -11,11 +11,17 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/models/related_series.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/book_adaptations.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/video_catalogue.dart';
 import 'package:fqapp/services/player_history.dart';
 import 'package:fqapp/widgets/home/home_design.dart' show HomePalette;
+import 'package:fqapp/widgets/book_adaptations.dart';
 
 import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
@@ -79,6 +85,172 @@ void main() {
     await directory.delete(recursive: true);
   });
   setUp(() async => ShelfStore.instance.clear());
+
+  testWidgets('深色窄屏大字号从本书改编列表选择漫剧，隐藏禁播作品', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final opened = <RelatedSeries>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.8)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BookAdaptationsSection(
+              bookId: '101',
+              loader: (_) async => const BookAdaptationsResult(
+                items: [
+                  RelatedSeries(
+                    id: '201',
+                    title: '长标题的真人改编作品',
+                    episodeCount: 60,
+                  ),
+                  RelatedSeries(
+                    id: '202',
+                    title: '漫剧版本第二季',
+                    kind: 'manju',
+                    season: 2,
+                    episodeCount: 80,
+                  ),
+                  RelatedSeries(id: '203', title: '禁播作品', unavailable: true),
+                ],
+              ),
+              onOpen: opened.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('book-adaptation-203')), findsNothing);
+    await tester.tap(find.text('查看 2 部 ›'));
+    await tester.pumpAndSettle();
+    final comic = find.byKey(const ValueKey('choose-adaptation-202'));
+    await tester.ensureVisible(comic);
+    await tester.pumpAndSettle();
+    await tester.tap(comic);
+    await tester.pumpAndSettle();
+    expect(opened.single.id, '202');
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('剧详情同原著改编沿用宿主选剧回调 $platform', (tester) async {
+      final previous = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = previous);
+      await tester.binding.setSurfaceSize(
+        platform == TargetPlatform.windows
+            ? const Size(1280, 900)
+            : const Size(390, 844),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final requested = <String>[];
+      final opened = <RelatedSeries>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.classic,
+          ),
+          home: SeriesDetailPage(
+            seriesId: '201',
+            initialDetail: const SeriesDetail(
+              seriesId: '201',
+              title: '真人版',
+              originalBook: SeriesRelateBook(id: '101', title: '原著'),
+            ),
+            episodes: [chapterAt(0)],
+            historyStore: MemoryReaderStore(),
+            commentLoader: (_) async => const PlayletCommentPage(),
+            adaptationLoader: (id) async {
+              requested.add(id);
+              return const BookAdaptationsResult(
+                items: [
+                  RelatedSeries(id: '201', title: '真人版'),
+                  RelatedSeries(id: '202', title: '漫剧版', kind: 'manju'),
+                ],
+              );
+            },
+            onOpenRelatedSeries: opened.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byKey(const ValueKey('book-adaptation-202'));
+      if (platform == TargetPlatform.windows) {
+        await tester.ensureVisible(card);
+      } else {
+        await scrollToWidget(tester, card);
+      }
+      await tester.pumpAndSettle();
+      final section = tester.widget<BookAdaptationsSection>(
+        find.byKey(const ValueKey('series-book-adaptations')),
+      );
+      expect(section.bookId, '101');
+      expect(section.currentSeriesId, '201');
+      expect(requested, ['101']);
+      expect(find.byKey(const ValueKey('book-adaptation-201')), findsNothing);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(opened.map((entry) => entry.id), ['202']);
+      expect(opened.single.kind, 'manju');
+      expect(find.byType(SeriesDetailPage), findsOneWidget);
+
+      final enabled = DramaFeaturePreferences.instance.enabled;
+      final previousEnabled = enabled.value;
+      addTearDown(() => enabled.value = previousEnabled);
+      enabled.value = false;
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      section.onOpen(const RelatedSeries(id: '203', title: '迟到点击'));
+      expect(opened.length, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('剧详情无原著不请求，已注入详情默认不联网补改编', (tester) async {
+    var requests = 0;
+    for (var index = 0; index < 2; index++) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SeriesDetailPage(
+            key: ValueKey(index),
+            seriesId: '201',
+            initialDetail: SeriesDetail(
+              seriesId: '201',
+              title: '测试剧集',
+              originalBook: index == 0
+                  ? null
+                  : const SeriesRelateBook(id: '101', title: '原著'),
+            ),
+            episodes: [chapterAt(0)],
+            historyStore: MemoryReaderStore(),
+            commentLoader: (_) async => const PlayletCommentPage(),
+            adaptationLoader: index == 1
+                ? null
+                : (_) async {
+                    requests++;
+                    return const BookAdaptationsResult(items: []);
+                  },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(BookAdaptationsSection), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    expect(requests, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('选季续播仅在新季目录和历史就绪后触发一次', (tester) async {
     final previous = debugDefaultTargetPlatformOverride;

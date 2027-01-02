@@ -40,6 +40,9 @@ import 'author_page.dart';
 import '../models/shuqi_book.dart';
 import 'shuqi_detail_page.dart';
 import '../models/reader_video_match.dart';
+import '../models/related_series.dart';
+import '../services/book_adaptations.dart';
+import '../widgets/book_adaptations.dart';
 import '../models/media_id.dart';
 import '../services/backend_transport.dart' show BackendRequest;
 import '../services/platform_capabilities.dart';
@@ -68,6 +71,7 @@ import '../services/ai_reading/ai_controller.dart';
 import '../services/ai_reading/ai_coordinator.dart';
 import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
+import '../services/ai_reading/ai_settings.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/book_replacement_context.dart';
 import '../services/text_replacement_engine.dart';
@@ -165,6 +169,7 @@ import '../widgets/reader/reader_paged_view.dart';
 import '../widgets/reader/reader_auto_read_sheet.dart';
 import '../services/reader_auto_read_speed.dart';
 import '../widgets/reader/reader_paragraph_menu.dart';
+import '../widgets/reader/reader_translation_sheet.dart';
 import 'ai_reading/ai_edit_detail_sheet.dart';
 import 'ai_reading/feedback/ai_missed_sheet.dart';
 import 'ai_reading/ai_reader_sheet.dart';
@@ -639,6 +644,11 @@ class _ReaderPageState extends State<ReaderPage>
       nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
     }
     if (oldWidget.bookId != widget.bookId) {
+      _videoMatchRequest?.cancel();
+      _videoMatchRequest = null;
+      _videoMatch = null;
+      _videoMatchAttempt = null;
+      _cancelVideoOpen();
       if (oldWidget.chapters.isNotEmpty) {
         unawaited(_legadoBookEvent(LegadoBookEvent.endRead, book: oldWidget));
       }

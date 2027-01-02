@@ -243,6 +243,7 @@ extension _DetailPageClassic on _DetailPageState {
           key: contentAnchorKey('synopsis'),
           child: _classicIntroSection(expressiveBook),
         ),
+        _bookAdaptationsSection(),
         KeyedSubtree(
           key: contentAnchorKey('directory'),
           child: _classicDirectorySection(expressiveBook),

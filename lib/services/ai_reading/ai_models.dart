@@ -128,6 +128,7 @@ enum AiRunKind {
   promptOptimize,
   probe,
   readerCharacters,
+  readerTranslation,
   readerScene,
   readerReadAloud,
   recovered;
@@ -139,6 +140,7 @@ enum AiRunKind {
     'promptOptimize' => AiRunKind.promptOptimize,
     'probe' => AiRunKind.probe,
     'readerCharacters' => AiRunKind.readerCharacters,
+    'readerTranslation' => AiRunKind.readerTranslation,
     'readerScene' => AiRunKind.readerScene,
     'readerReadAloud' => AiRunKind.readerReadAloud,
     'recovered' => AiRunKind.recovered,

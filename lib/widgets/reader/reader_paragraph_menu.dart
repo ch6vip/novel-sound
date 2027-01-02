@@ -30,6 +30,7 @@ enum ReaderParagraphAction {
   missedChange,
   replace,
   search,
+  translate,
   aiPurify,
   sceneIllustration,
   characterCard,
@@ -201,6 +202,7 @@ class ReaderParagraphMenu extends StatelessWidget {
     ReaderParagraphAction.ideas => 'ideas',
     ReaderParagraphAction.replace => 'replace',
     ReaderParagraphAction.search => 'search',
+    ReaderParagraphAction.translate => 'translate',
     ReaderParagraphAction.aiPurify => 'ai_purify',
     ReaderParagraphAction.sceneIllustration => 'scene_illustration',
     ReaderParagraphAction.characterCard => 'character_card',
@@ -323,6 +325,11 @@ class ReaderParagraphMenu extends StatelessWidget {
     ReaderParagraphAction.ideas => ('段评', LucideIcons.message_square, 'ideas'),
     ReaderParagraphAction.replace => ('替换', LucideIcons.replace, 'replace'),
     ReaderParagraphAction.search => ('搜索', LucideIcons.search, 'search'),
+    ReaderParagraphAction.translate => (
+      '翻译',
+      LucideIcons.languages,
+      'translate',
+    ),
     ReaderParagraphAction.aiPurify => (
       'AI 校对',
       LucideIcons.sparkles,

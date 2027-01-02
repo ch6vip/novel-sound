@@ -76,7 +76,18 @@ void main() {
       () => ApiClient.instance,
       () => MockClient((request) {
         apiPaths.add(request.url.path);
-        return _apiHandler(request, playableVideo: playableVideo);
+        if (request.url.path == '/api/v1/series/9001' &&
+            apiPaths.contains('/api/v1/books/22702/related') &&
+            !apiPaths.contains('/api/v1/books/9001/directory')) {
+          return Future.value(http.Response('{"code":500}', 200));
+        }
+        return _apiHandler(
+          request,
+          playableVideo: playableVideo,
+          originalBookId: apiPaths.contains('/api/v1/books/22702/related')
+              ? '22702'
+              : '22701',
+        );
       }),
     );
   });
@@ -2068,8 +2079,19 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final canPlay in [false, true]) {
-    testWidgets('Android 在线阅读菜单匹配改编剧（目录可用：$canPlay）', (tester) async {
+  for (final (canPlay, bookId) in [
+    (false, 'reader-classic-chrome'),
+    (true, 'reader-classic-chrome'),
+    (true, '22701'),
+    (true, '22702'),
+  ]) {
+    final chooseOther = bookId == '22701';
+    final description = switch (bookId) {
+      '22701' => 'Android 改编剧选版可取消，另一个版本按自身历史续播',
+      '22702' => 'Android 改编剧默认剧核验临时失败时保留原章节播放入口',
+      _ => 'Android 在线阅读菜单匹配改编剧（目录可用：$canPlay）',
+    };
+    testWidgets(description, (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       playableVideo = canPlay;
@@ -2103,12 +2125,14 @@ void main() {
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _mountReader(tester, store);
-      await _openControls(tester);
-      expect(
-        apiPaths,
-        contains('/api/v1/books/reader-classic-chrome/video-match'),
+      await _mountReader(
+        tester,
+        store,
+        bookId: bookId,
+        readerStore: chooseOther ? _VersionHistory() : null,
       );
+      await _openControls(tester);
+      expect(apiPaths, contains('/api/v1/books/$bookId/video-match'));
       final video = find.byType(ReaderVideoButton);
       expect(video, findsOneWidget);
       final listen = find.byType(ReaderListenButton);
@@ -2118,6 +2142,27 @@ void main() {
       expect(listenRect.right, closeTo(videoRect.right, 0.5));
       expect(listenRect.top - videoRect.bottom, closeTo(11, 0.5));
       await tester.tap(video);
+      if (chooseOther) {
+        final other = find.byKey(const ValueKey('choose-adaptation-9002'));
+        Future<void> waitForPicker() async {
+          for (var i = 0; i < 100 && other.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(other, findsOneWidget);
+        }
+
+        await waitForPicker();
+        await tester.tap(find.byType(CloseButton).last);
+        await pumpReaderAndSettle(tester);
+        expect(apiPaths.where((path) => path.endsWith('/directory')), isEmpty);
+        await tester.tap(video);
+        await waitForPicker();
+        await tester.tap(other);
+      }
 
       if (canPlay) {
         // Directory parsing and series detail use real isolates.
@@ -2127,13 +2172,27 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 20));
         }
-        expect(apiPaths, contains('/api/v1/videos/1098'));
+        final seriesId = chooseOther ? '9002' : '9001';
+        if (bookId == '22702') {
+          expect(apiPaths, contains('/api/v1/series/9002'));
+          expect(
+            apiPaths.where((p) => p == '/api/v1/series/9001'),
+            hasLength(2),
+          );
+          expect(apiPaths, isNot(contains('/api/v1/books/9002/directory')));
+        }
         expect(
-          apiPaths.where((path) => path == '/api/v1/books/9001/directory'),
+          apiPaths,
+          contains(chooseOther ? '/api/v1/videos/1002' : '/api/v1/videos/1098'),
+        );
+        expect(
+          apiPaths.where((path) => path == '/api/v1/books/$seriesId/directory'),
           hasLength(1),
         );
         final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
-        expect(page.startIndex, 98);
+        expect(page.bookId, seriesId);
+        if (chooseOther) expect(page.kind, 'manju');
+        expect(page.startIndex, chooseOther ? 2 : 98);
         expect(page.eps[98].itemId, '1098');
         expect(page.eps[98].title, '第99集');
         expect(page.eps[16].title, '第17集');
@@ -2268,9 +2327,18 @@ void main() {
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
+class _VersionHistory extends MemoryReaderStore {
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) async {
+    if (id == '9002') return {'episodeId': '1002'};
+    return super.historyEntry(id);
+  }
+}
+
 Future<http.Response> _apiHandler(
   http.Request request, {
   required bool playableVideo,
+  required String originalBookId,
 }) async {
   final path = request.url.path;
   if ((!playableVideo && path.endsWith('/directory')) ||
@@ -2282,7 +2350,33 @@ Future<http.Response> _apiHandler(
     );
   }
   Object data = const <String, Object>{};
-  if (path == '/api/v1/books/9001/directory') {
+  if (path == '/api/v1/books/22701/related' ||
+      path == '/api/v1/books/22702/related') {
+    data = const {
+      'cell_data': [
+        {
+          'show_type': 376,
+          'video_data': [
+            {'series_id': '9001', 'content_type': 1},
+            {'series_id': '9002', 'content_type': 1004},
+          ],
+        },
+      ],
+    };
+  } else if (path == '/api/v1/series/9001' || path == '/api/v1/series/9002') {
+    final id = request.url.pathSegments.last;
+    data = {
+      'video_data': {
+        'series_id': id,
+        'series_title': '改编剧$id',
+        'content_type': id == '9002' ? 1004 : 1,
+      },
+      'video_relate_book': {
+        'book_info': {'book_id': originalBookId, 'book_name': '原著'},
+      },
+    };
+  } else if (path == '/api/v1/books/9001/directory' ||
+      path == '/api/v1/books/9002/directory') {
     final entries = (gappedVideoDirectory()['data'] as Map)['episodes'] as List;
     data = {
       'episodes': [

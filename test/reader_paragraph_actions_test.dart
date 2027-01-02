@@ -14,6 +14,7 @@ import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
+import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart'
     show readerVerticalGlyphRect;
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -193,6 +194,91 @@ void main() {
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
+  });
+
+  testWidgets('本地阅读长按翻译仅显示选文，存为笔记先确认且保留已有备注', (tester) async {
+    final store = _MemoryUnderlines();
+    await pumpReaderWidget(
+      tester,
+      _app(store, localOnly: true, html: _longHtml),
+    );
+    await pumpReaderAndSettle(tester);
+    for (final translation in ['第一条译文', '第二条译文']) {
+      await _longPressParagraph(tester, 0);
+      final action = find.byKey(const ValueKey('reader-action-translate'));
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await pumpReaderAndSettle(tester);
+      expect(
+        find.byKey(const ValueKey('reader-translation-close')),
+        findsOneWidget,
+      );
+      final text = tester
+          .widgetList<SelectableText>(find.byType(SelectableText))
+          .map((w) => w.data)
+          .whereType<String>()
+          .join();
+      expect(text, contains('叶望川'));
+      expect(text, isNot(contains('系统和金手指')));
+      // The sheet tests exercise the AI button. Here the returned draft is
+      // supplied locally so the real reader never needs a provider.
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('reader-translation-close'))),
+      ).pop(translation);
+      await pumpReaderAndSettle(tester);
+      final editor = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-underline-note')),
+      );
+      expect(editor.controller!.text, endsWith(translation));
+      await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+      await pumpReaderAndSettle(tester);
+    }
+    expect(store.entries.values.single['note'], '第一条译文\n\n第二条译文');
+    expect(store.entries.values.single['text'], contains('叶望川'));
+  });
+
+  testWidgets('超长译文必须缩短后才能保存笔记，编辑时保留尾部', (tester) async {
+    final store = _MemoryUnderlines();
+    await pumpReaderWidget(
+      tester,
+      _app(store, localOnly: true, html: _longHtml),
+    );
+    await pumpReaderAndSettle(tester);
+    await _longPressParagraph(tester, 0);
+    final action = find.byKey(const ValueKey('reader-action-translate'));
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await pumpReaderAndSettle(tester);
+    final translation = '${'文' * 2001}末尾';
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('reader-translation-close'))),
+    ).pop(translation);
+    await pumpReaderAndSettle(tester);
+    final note = find.byKey(const ValueKey('reader-underline-note'));
+    final save = find.byKey(const ValueKey('reader-underline-save'));
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await tester.enterText(note, translation.substring(1));
+    await pumpReaderAndSettle(tester);
+    expect(tester.widget<TextField>(note).controller!.text, endsWith('末尾'));
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await tester.enterText(note, '缩短后的译文末尾');
+    await pumpReaderAndSettle(tester);
+    await tester.tap(save);
+    await pumpReaderAndSettle(tester);
+    expect(store.entries.values.single['note'], '缩短后的译文末尾');
+  });
+
+  testWidgets('禁用选词翻译后隐藏入口', (tester) async {
+    setSingleChapterPrefs({
+      'reader_page_mode': 'scroll',
+      ReaderMenuSettings.preferenceKey:
+          '{"textSelectionDisabledActions":["translate"]}',
+    });
+    await pumpReaderWidget(tester, _app(_MemoryUnderlines()));
+    await pumpReaderAndSettle(tester);
+    await _longPressParagraph(tester, 0);
+    expect(find.byKey(const ValueKey('reader-action-copy')), findsOneWidget);
+    expect(find.byKey(const ValueKey('reader-action-translate')), findsNothing);
   });
 
   group('desktop mouse', () {
@@ -407,6 +493,26 @@ void main() {
         },
       );
     }
+    testWidgets('桌面右键翻译只带鼠标选区', (tester) async {
+      await open(tester);
+      await select(tester, at(tester, 0, 2), at(tester, 0, 6));
+      await menu(tester, at(tester, 0, 3), 'translate');
+      expect(
+        find.byKey(const ValueKey('reader-translation-close')),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<SelectableText>(find.byType(SelectableText)).data,
+        '微风吹过',
+      );
+      expect(
+        find.byKey(const ValueKey('reader-translation-system')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-translation-close')));
+      await pumpReaderAndSettle(tester);
+    });
+
     testWidgets('quick underline, edit note in place and remove', (
       tester,
     ) async {

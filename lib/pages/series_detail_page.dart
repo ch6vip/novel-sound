@@ -14,6 +14,8 @@ import '../models/series_detail.dart' show SeriesDetail, SeriesRelateBook;
 import '../models/related_series.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
+import '../services/book_adaptations.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/backend_transport.dart';
 import '../services/library_store.dart';
 import '../services/player_history.dart';
@@ -22,6 +24,7 @@ import '../services/video_catalogue.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
 import '../widgets/app_ui/app_ui_scope.dart';
+import '../widgets/book_adaptations.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/story_player_panel.dart' show SeriesStatus;
@@ -68,11 +71,13 @@ class SeriesDetailPage extends StatefulWidget {
     this.directoryLoader,
     this.onPlayEpisode,
     this.onOpenRelatedSeries,
+    this.adaptationLoader,
   });
 
   final String seriesId;
   final String kind;
   final ValueChanged<RelatedSeries>? onOpenRelatedSeries;
+  final Future<BookAdaptationsResult> Function(String bookId)? adaptationLoader;
 
   /// 详情接口回来前的兜底标题/封面（宿主播放页已拉过一次 seriesDetail）。
   final String title;
@@ -435,6 +440,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   Future<void> _openRelatedSeries() async {
     final entry = await RelatedSeriesSheet.show(context, widget.seriesId);
     if (!mounted || entry == null) return;
+    _openRelatedSeriesEntry(entry);
+  }
+
+  void _openRelatedSeriesEntry(RelatedSeries entry) {
     final open = widget.onOpenRelatedSeries;
     if (open != null) {
       open(entry);
@@ -452,9 +461,38 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             seriesLoader: widget.seriesLoader,
             directoryLoader: widget.directoryLoader,
             commentLoader: widget.commentLoader,
+            adaptationLoader: widget.adaptationLoader,
           ),
         ),
       ),
+    );
+  }
+
+  Widget _bookAdaptationsSection() {
+    final bookId = _detail.originalBook?.id;
+    final numericId = RegExp(r'^[1-9][0-9]{0,19}$');
+    if (bookId == null ||
+        !numericId.hasMatch(bookId) ||
+        !numericId.hasMatch(widget.seriesId) ||
+        (widget.adaptationLoader == null &&
+            (widget.seriesLoader != null ||
+                widget.directoryLoader != null ||
+                widget.commentLoader != null))) {
+      return const SizedBox.shrink();
+    }
+    return BookAdaptationsSection(
+      key: const ValueKey('series-book-adaptations'),
+      bookId: bookId,
+      currentSeriesId: widget.seriesId,
+      loader: widget.adaptationLoader,
+      onOpen: (entry) {
+        if (mounted &&
+            DramaFeaturePreferences.visible &&
+            supportsVideoPlayback &&
+            !entry.unavailable) {
+          _openRelatedSeriesEntry(entry);
+        }
+      },
     );
   }
 
@@ -499,9 +537,15 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 : null,
             originalBook: _detail.originalBook == null
                 ? null
-                : SeriesDetailBookSection(
-                    book: _detail.originalBook!,
-                    onOpen: () => _openOriginalBook(_detail.originalBook!),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SeriesDetailBookSection(
+                        book: _detail.originalBook!,
+                        onOpen: () => _openOriginalBook(_detail.originalBook!),
+                      ),
+                      _bookAdaptationsSection(),
+                    ],
                   ),
           ),
         ),
@@ -557,6 +601,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                                     ),
                                   ),
                                 ),
+                              SliverToBoxAdapter(
+                                child: _bookAdaptationsSection(),
+                              ),
                               const SliverToBoxAdapter(
                                 child: SizedBox(height: 24),
                               ),

@@ -1,6 +1,6 @@
 part of '../reader_page.dart';
 
-enum _MouseTextAction { copy, underline, remove, note, search }
+enum _MouseTextAction { copy, underline, remove, note, search, translate }
 
 /// Paragraph selection, the action bar and underlines.
 extension _ReaderPageSelection on _ReaderPageState {
@@ -143,6 +143,10 @@ extension _ReaderPageSelection on _ReaderPageState {
             LucideIcons.notebook_pen,
           ),
           item(_MouseTextAction.search, '全书搜索', LucideIcons.search),
+          if (!_menuSettings
+              .strings('textSelectionDisabledActions')
+              .contains('translate'))
+            item(_MouseTextAction.translate, '翻译', LucideIcons.languages),
         ],
       );
     } finally {
@@ -161,6 +165,8 @@ extension _ReaderPageSelection on _ReaderPageState {
         return;
       case _MouseTextAction.search:
         await _applySelectionAction(ReaderParagraphAction.search);
+      case _MouseTextAction.translate:
+        await _applySelectionAction(ReaderParagraphAction.translate);
       case _MouseTextAction.underline:
         await _toggleSelectionUnderline(
           add: true,
@@ -169,17 +175,18 @@ extension _ReaderPageSelection on _ReaderPageState {
       case _MouseTextAction.remove:
         await _toggleSelectionUnderline(add: false);
       case _MouseTextAction.note:
-        await _editMouseNote(selection, underlined);
+        await _editSelectionNote(selection, underlined);
     }
     if (mounted && identical(_selection, selection)) {
       _closeSelectionBar(clearSelection: true);
     }
   }
 
-  Future<void> _editMouseNote(
+  Future<void> _editSelectionNote(
     ReaderTextSelection selection,
-    bool underlined,
-  ) async {
+    bool underlined, {
+    String? translation,
+  }) async {
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     final generation = _loadGeneration;
     final revision = _replacementGeneration;
@@ -204,13 +211,16 @@ extension _ReaderPageSelection on _ReaderPageState {
         }
       }
       if (!mounted) return;
+      final note = range?.note ?? paragraph?.note ?? '';
       final ReaderUnderlineDraft? draft;
       _readerPanelOpen = true;
       try {
         draft = await showReaderUnderlineEditor(
           context,
           color: range?.color ?? paragraph?.color,
-          note: range?.note ?? paragraph?.note ?? '',
+          note: translation == null
+              ? note
+              : [if (note.isNotEmpty) note, translation].join('\n\n'),
           focusNote: true,
         );
       } finally {
@@ -624,6 +634,7 @@ extension _ReaderPageSelection on _ReaderPageState {
           _selectionReplacementSource(selection, layout) != null)
         ReaderParagraphAction.replace,
       if (_chapters.isNotEmpty) ReaderParagraphAction.search,
+      ReaderParagraphAction.translate,
       if (_currentAiView != null) ReaderParagraphAction.aiPurify,
       ReaderParagraphAction.sceneIllustration,
       ReaderParagraphAction.characterCard,
@@ -702,6 +713,8 @@ extension _ReaderPageSelection on _ReaderPageState {
         await _replaceSelectionText(selection, layout);
       case ReaderParagraphAction.search:
         await _showFullSearch(initialQuery: selectedText.trim());
+      case ReaderParagraphAction.translate:
+        await _translateSelection(selection, selectedText);
       case ReaderParagraphAction.aiPurify:
       case ReaderParagraphAction.sceneIllustration:
       case ReaderParagraphAction.characterCard:
@@ -726,6 +739,83 @@ extension _ReaderPageSelection on _ReaderPageState {
         }
       case ReaderParagraphAction.edit:
         await _editReaderContent();
+    }
+  }
+
+  Future<void> _translateSelection(
+    ReaderTextSelection selection,
+    String text,
+  ) async {
+    // A desktop popup has just popped. Its route notification resets
+    // _readerPanelOpen on the next frame, after this action is dispatched.
+    if (_translatingSelection || text.trim().isEmpty) return;
+    final chapterId = _chapter.itemId;
+    final generation = _loadGeneration;
+    final revision = _replacementGeneration;
+    bool current() =>
+        mounted &&
+        identical(selection, _selection) &&
+        generation == _loadGeneration &&
+        revision == _replacementGeneration &&
+        chapterId == _chapter.itemId;
+    final ai = ReaderAiFeaturesStore.instance;
+    final settings = AiSettingsStore.instance;
+    _translatingSelection = true;
+    _readerPanelOpen = true;
+    String? note;
+    try {
+      // Android text actions also work when AI storage is unavailable.
+      bool loaded;
+      try {
+        await ai.load();
+        loaded = true;
+      } catch (_) {
+        loaded = false;
+      }
+      if (!mounted ||
+          !current() ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      final route = ai.route(ReaderAiFeature.translation);
+      final provider = settings.provider(route.providerId);
+      final ready =
+          loaded &&
+          !settings.device.deviceDisabled &&
+          settings.device.hasCloudConsent &&
+          provider != null &&
+          route.modelId.trim().isNotEmpty;
+      note = await showReaderTranslationSheet(
+        context,
+        selectedText: text,
+        aiProvider: ready ? '${provider.host} · ${route.modelId}' : null,
+        translate: (mode, cancellation, confirmedOverBudget) =>
+            ai.translateSelection(
+              bookId: widget.bookId,
+              chapterId: chapterId,
+              text: text,
+              mode: mode,
+              confirmedOverBudget: confirmedOverBudget,
+              cancellation: cancellation,
+              canSend: () {
+                final latest = ai.route(ReaderAiFeature.translation);
+                return current() &&
+                    ready &&
+                    latest.modelId == route.modelId &&
+                    identical(settings.provider(latest.providerId), provider);
+              },
+            ),
+      );
+    } finally {
+      _translatingSelection = false;
+      _releaseReaderPanelIfCurrent();
+    }
+    if (note != null && current()) {
+      await _editSelectionNote(
+        selection,
+        _selectionUnderlined,
+        translation: note,
+      );
     }
   }
 

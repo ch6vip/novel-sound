@@ -9,16 +9,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/models/related_series.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/book_adaptations.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
+import 'package:fqapp/widgets/book_adaptations.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
@@ -26,6 +30,92 @@ import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart' show gappedVideoDirectory;
 
 void main() {
+  for (final variant in [
+    (AppThemeStyle.classic, TargetPlatform.android, const Size(390, 844)),
+    (AppThemeStyle.archive, TargetPlatform.android, const Size(390, 844)),
+    (AppThemeStyle.classic, TargetPlatform.windows, const Size(1280, 900)),
+  ]) {
+    testWidgets('小说详情同原著改编入口使用小说 ID $variant', (tester) async {
+      final previous = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = variant.$2;
+      addTearDown(() => debugDefaultTargetPlatformOverride = previous);
+      await tester.binding.setSurfaceSize(variant.$3);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      final requested = <String>[];
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          theme: AppTheme.createTheme(Brightness.light, style: variant.$1),
+          home: DetailPage(
+            // Book cards may also carry an adapted series ID. Query the book.
+            item: _book.copyWith(id: '101', seriesId: '999'),
+            readerStore: MemoryReaderStore(),
+            detailLoader: (id, {String tab = '小说'}) async => {},
+            directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
+            extrasLoader: (_) async => const DetailExtras(),
+            adaptationLoader: (id) async {
+              requested.add(id);
+              return const BookAdaptationsResult(
+                items: [
+                  RelatedSeries(id: '201', title: '真人版', episodeCount: 60),
+                  RelatedSeries(id: '202', title: '漫剧版', kind: 'manju'),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final finder = find.byKey(const ValueKey('detail-book-adaptations'));
+      expect(finder, findsOneWidget);
+      final section = tester.widget<BookAdaptationsSection>(finder);
+      expect(section.bookId, '101');
+      expect(section.currentSeriesId, isNull);
+      expect(requested, ['101']);
+      expect(tester.takeException(), isNull);
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('本地和第三方书籍不请求同原著改编，注入详情默认保持离线', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var requested = 0;
+    final cases = [
+      _book.copyWith(id: 'local:101'),
+      _book.copyWith(id: '101', source: 'shuqi'),
+      _book.copyWith(id: '101', source: 'legado:test'),
+      _book.copyWith(id: '101', source: 'plugin-test'),
+      _book.copyWith(id: '101'),
+    ];
+    for (var i = 0; i < cases.length; i++) {
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: DetailPage(
+            key: ValueKey(i),
+            item: cases[i],
+            readerStore: MemoryReaderStore(),
+            detailLoader: (id, {String tab = '小说'}) async => {},
+            directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
+            extrasLoader: (_) async => const DetailExtras(),
+            adaptationLoader: i == cases.length - 1
+                ? null
+                : (_) async {
+                    requested++;
+                    return const BookAdaptationsResult(items: []);
+                  },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.byType(BookAdaptationsSection), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    expect(requested, 0);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
+
   setUp(() {
     const nativeChannel = MethodChannel('fqapp/native_player');
     final messenger =

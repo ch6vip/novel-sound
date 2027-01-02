@@ -465,6 +465,7 @@ class _SelectionActionsEditor extends StatelessWidget {
     'highlight': '划线',
     'read_aloud': '朗读',
     'search': '搜索',
+    'translate': '翻译',
     'ai_purify': 'AI 净化',
     'scene_illustration': '场景插图',
     'character_card': '人物卡',

@@ -27,10 +27,24 @@ extension _ReaderPageVideo on _ReaderPageState {
     _videoMatchAttempt = now;
     final request = _videoMatchRequest = BackendRequest();
     try {
-      final match = await ApiClient.instance.withCancellation(
+      var match = await ApiClient.instance.withCancellation(
         request,
         () => ApiClient.instance.readerVideoMatch(_shelfEntry.id),
       );
+      // Books can have confirmed adaptations without any timed chapters.
+      if (!match.available && mounted && !request.isCancelled) {
+        final result = await _readerAdaptations(match);
+        final items = result.items.where((item) => !item.unavailable);
+        if (items.isNotEmpty) {
+          match = ReaderVideoMatch(
+            seriesId: items.first.id,
+            chapters: match.chapters,
+            bySeries: match.bySeries,
+            lastMatchedChapterId: match.lastMatchedChapterId,
+            covers: {for (final item in items) item.id: item.cover},
+          );
+        }
+      }
       if (mounted && !request.isCancelled) {
         _setState(() => _videoMatch = match);
       }
@@ -39,6 +53,17 @@ extension _ReaderPageVideo on _ReaderPageState {
     } finally {
       if (identical(_videoMatchRequest, request)) _videoMatchRequest = null;
     }
+  }
+
+  Future<BookAdaptationsResult> _readerAdaptations(
+    ReaderVideoMatch match,
+  ) async {
+    final id = _shelfEntry.id;
+    if (_shelfEntry.source != 'fanqie' ||
+        !RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(id)) {
+      return const BookAdaptationsResult(items: []);
+    }
+    return BookAdaptationsService.instance.load(id, match: match);
   }
 
   Future<void> _openReaderVideo() async {
@@ -57,21 +82,81 @@ extension _ReaderPageVideo on _ReaderPageState {
     }
     final chapterId = _chapter.itemId;
     final sync = _preferences.videoChapterSync;
-    final mapped = sync ? match.chapters[chapterId] : null;
-    final seriesId = mapped?.seriesId ?? match.seriesId;
-    final request = BackendRequest();
+    final defaultId =
+        (sync ? match.chapters[chapterId]?.seriesId : null) ?? match.seriesId;
+    var request = BackendRequest();
     _setState(() => _videoOpenRequest = request);
+    bool current() =>
+        mounted &&
+        !request.isCancelled &&
+        identical(match, _videoMatch) &&
+        DramaFeaturePreferences.visible &&
+        _controlsVisible &&
+        _preferences.showVideoButton &&
+        chapterId == _chapter.itemId &&
+        ModalRoute.of(context)?.isCurrent == true;
     try {
+      BookAdaptationsResult result;
+      try {
+        result = await _readerAdaptations(
+          match,
+        ).timeout(const Duration(seconds: 5));
+      } on Exception {
+        // A failed optional list must not block the existing video-match entry.
+        result = const BookAdaptationsResult(items: []);
+      }
+      if (!mounted || !current()) return;
+      // A transient failure for the original video-match entry must not
+      // force a switch to a different adaptation that happened to load.
+      final choices = result.failedSeriesIds.contains(defaultId)
+          ? const <RelatedSeries>[]
+          : result.items.where((item) => !item.unavailable).toList();
+      if (choices.isEmpty &&
+          result.items.any(
+            (item) => item.id == defaultId && item.unavailable,
+          )) {
+        _showMessage('该改编剧暂不可播放');
+        return;
+      }
+      RelatedSeries? chosen;
+      if (choices.length > 1 ||
+          (choices.length == 1 && choices.single.id != defaultId)) {
+        // The reader cancels in-flight navigation when another route opens.
+        // Hand off to the picker before starting the directory request.
+        _videoOpenRequest = null;
+        _readerPanelOpen = true;
+        try {
+          chosen = await showBookAdaptations(
+            context,
+            choices,
+            matchedSeriesIds: {
+              if (sync)
+                for (final item in choices)
+                  if (match.chapterFor(chapterId, item.id) != null) item.id,
+            },
+          );
+        } finally {
+          _releaseReaderPanelIfCurrent();
+        }
+        if (chosen == null || !current()) return;
+        request = BackendRequest();
+        _setState(() => _videoOpenRequest = request);
+      } else if (choices.length == 1 && choices.single.id == defaultId) {
+        chosen = choices.single;
+      }
+      final seriesId = chosen?.id ?? defaultId;
+      final mapped = sync ? match.chapterFor(chapterId, seriesId) : null;
+      final tab = chosen?.kind == 'manju' ? '漫剧' : '短剧';
       final api = ApiClient.instance;
       final (directory, detail) = await api.withCancellation(request, () async {
         return (
-          await api.directory(seriesId, tab: '短剧'),
+          await api.directory(seriesId, tab: tab),
           await api.seriesDetail(seriesId),
         );
       });
       final episodes = await loadVideoCatalogue(
         seriesId: seriesId,
-        tab: '短剧',
+        tab: tab,
         loader: () => parseDirectoryAsync(directory),
       );
       if (episodes.isEmpty) throw const ApiException('暂无可播放的改编剧集');
@@ -132,13 +217,17 @@ extension _ReaderPageVideo on _ReaderPageState {
           MaterialPageRoute(
             builder: (_) => PlayerPage(
               bookId: seriesId,
-              kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
-                  ? 'manju'
-                  : 'video',
-              title: detail.title.isEmpty ? widget.title : detail.title,
+              kind:
+                  chosen?.kind ??
+                  (parseMediaIdResult(directory, seriesId)?.kind == 'manju'
+                      ? 'manju'
+                      : 'video'),
+              title: detail.title.isEmpty
+                  ? chosen?.title ?? widget.title
+                  : detail.title,
               cover: detail.cover.isNotEmpty
                   ? detail.cover
-                  : match.covers[seriesId] ?? '',
+                  : chosen?.cover ?? match.covers[seriesId] ?? '',
               eps: episodes,
               startIndex: index,
               shortSeries: true,

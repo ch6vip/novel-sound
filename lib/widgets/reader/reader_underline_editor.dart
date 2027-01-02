@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show MaxLengthEnforcement;
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_underline_store.dart';
@@ -75,6 +76,7 @@ class _ReaderUnderlineEditor extends StatefulWidget {
 }
 
 class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
+  static const _noteLimit = 2000;
   static const _colors = <(String, int)>[
     ('红色', 0xffe53935),
     ('橙色', 0xfffb8c00),
@@ -86,6 +88,13 @@ class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
 
   late int? _color = widget.color;
   late final _noteController = TextEditingController(text: widget.note);
+
+  void _save() {
+    // Input can change between the last build and this click.
+    final note = _noteController.text;
+    if (note.characters.length > _noteLimit) return;
+    Navigator.pop(context, ReaderUnderlineDraft(color: _color, note: note));
+  }
 
   @override
   void dispose() {
@@ -172,7 +181,12 @@ class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
               controller: _noteController,
               minLines: 3,
               maxLines: 6,
-              maxLength: 2000,
+              maxLength: _noteLimit,
+              // A translation may extend an existing note beyond the limit.
+              // Let the reader shorten it without silently dropping its tail.
+              maxLengthEnforcement: widget.note.characters.length > _noteLimit
+                  ? MaxLengthEnforcement.none
+                  : null,
               decoration: const InputDecoration(
                 labelText: '备注',
                 hintText: '写下这条划线的想法',
@@ -187,13 +201,13 @@ class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
-        FilledButton(
-          key: const ValueKey('reader-underline-save'),
-          onPressed: () => Navigator.pop(
-            context,
-            ReaderUnderlineDraft(color: _color, note: _noteController.text),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _noteController,
+          builder: (context, value, _) => FilledButton(
+            key: const ValueKey('reader-underline-save'),
+            onPressed: value.text.characters.length > _noteLimit ? null : _save,
+            child: const Text('保存'),
           ),
-          child: const Text('保存'),
         ),
       ],
     );

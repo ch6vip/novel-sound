@@ -882,6 +882,26 @@ class ApiClient {
     );
   }
 
+  /// Raw association data for strict same-original adaptation verification.
+  Future<Map<String, dynamic>> bookAdaptationCandidatesPayload(
+    String bookId,
+  ) async {
+    final response = await _get(
+      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/related', {}),
+    );
+    return _decodeAsync(response);
+  }
+
+  /// Raw series data, preserving which record owns the original-book link.
+  Future<Map<String, dynamic>> bookAdaptationSeriesPayload(
+    String seriesId,
+  ) async {
+    final response = await _get(
+      _url('/api/v1/series/${Uri.encodeComponent(seriesId)}', {}),
+    );
+    return _decodeAsync(response);
+  }
+
   /// Companion works: the original novel and any short-drama adaptation.
   Future<List<RelatedWork>> relatedWorks(String bookId) async {
     final response = await _get(

@@ -19,6 +19,7 @@ import '../models/book_detail.dart';
 import '../models/media_item.dart';
 import '../models/media_description.dart';
 import '../models/series_detail.dart';
+import '../models/related_series.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
 import '../services/app_theme_style.dart';
@@ -26,6 +27,7 @@ import '../services/audio_history.dart';
 import '../services/audio_source_preferences.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_resume.dart';
+import '../services/book_adaptations.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
@@ -50,6 +52,7 @@ import '../services/video_catalogue.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/app_ui/content_anchor.dart';
 import '../widgets/book_export_dialog.dart';
+import '../widgets/book_adaptations.dart';
 import '../widgets/detail/classic_detail_directory_section.dart';
 import '../widgets/detail/classic_detail_read_bar.dart';
 import '../widgets/detail/detail_archive.dart';
@@ -86,6 +89,7 @@ import 'drama_download_sheet.dart';
 import 'player_page.dart';
 import 'plugin_novel_pages.dart';
 import 'reader_page.dart';
+import 'series_detail_page.dart';
 import 'shuqi_detail_page.dart';
 import 'ai_reading/settings/ai_book_settings_page.dart';
 
@@ -136,6 +140,9 @@ class DetailPage extends StatefulWidget {
   directoryLoader;
   final DetailExtrasLoader? extrasLoader;
 
+  /// Optional adaptations loader for offline hosts and widget tests.
+  final Future<BookAdaptationsResult> Function(String bookId)? adaptationLoader;
+
   /// Series detail (cast list) for short dramas and manju. Only consulted for
   /// video kinds; other content has no cast.
   final Future<SeriesDetail> Function(String seriesId)? seriesLoader;
@@ -159,6 +166,7 @@ class DetailPage extends StatefulWidget {
     this.detailLoader,
     this.directoryLoader,
     this.extrasLoader,
+    this.adaptationLoader,
     this.seriesLoader,
     this.readerStore,
     this.chapterCache,
@@ -268,6 +276,49 @@ class _DetailPageState extends State<DetailPage> {
   bool get _isAudio => widget.item.kind == 'audio';
   bool get _isManga => widget.item.kind == 'manga';
   bool get _isBook => widget.item.kind == 'book';
+  bool get _supportsBookAdaptations =>
+      _isBook &&
+      widget.item.source == 'fanqie' &&
+      RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(widget.item.id) &&
+      (widget.adaptationLoader != null ||
+          (widget.detailLoader == null &&
+              widget.directoryLoader == null &&
+              widget.extrasLoader == null &&
+              widget.seriesLoader == null &&
+              widget.chapterLoader == null));
+
+  Widget _bookAdaptationsSection() => _supportsBookAdaptations
+      ? BookAdaptationsSection(
+          key: const ValueKey('detail-book-adaptations'),
+          bookId: widget.item.id,
+          loader: widget.adaptationLoader,
+          onOpen: _openBookAdaptation,
+        )
+      : const SizedBox.shrink();
+
+  void _openBookAdaptation(RelatedSeries entry) {
+    if (!mounted ||
+        !DramaFeaturePreferences.visible ||
+        !supportsVideoPlayback ||
+        entry.unavailable) {
+      return;
+    }
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => SeriesDetailPage(
+            seriesId: entry.id,
+            kind: entry.kind,
+            title: entry.title,
+            cover: entry.cover,
+            historyStore: widget.readerStore,
+            adaptationLoader: widget.adaptationLoader,
+          ),
+        ),
+      ),
+    );
+  }
+
   String get _contentId => widget.item.seriesId ?? widget.item.id;
   String get _readerId => _isBook
       ? historyStorageKeyFor(_contentId, 'book', source: widget.item.source)
@@ -1226,6 +1277,7 @@ class _DetailPageState extends State<DetailPage> {
             const SizedBox(height: 18),
             DetailCastRow(cast: _series.cast),
           ],
+          _bookAdaptationsSection(),
           if (hasReviews || _reviewsError != null) ...[
             const SizedBox(height: 30),
             KeyedSubtree(
@@ -1771,6 +1823,7 @@ class _DetailPageState extends State<DetailPage> {
               padding: const EdgeInsets.fromLTRB(homeGutter, 18, homeGutter, 0),
               child: DetailCastRow(cast: _series.cast),
             ),
+          _bookAdaptationsSection(),
           const SizedBox(height: 18),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
