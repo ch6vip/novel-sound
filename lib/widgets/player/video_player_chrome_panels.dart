@@ -787,12 +787,16 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
   }
 
   Future<void> _selectEpisode(int index) async {
-    IosAudioSession.cancelInterruption(_iosMediaOwner);
     if (index < 0 ||
         index >= widget.episodes.length ||
         index == widget.currentIndex) {
       return;
     }
+    if (widget.shortSeries && widget.episodes[index].disabled) {
+      PlayerToast.show(context, '该选集暂时无法播放');
+      return;
+    }
+    IosAudioSession.cancelInterruption(_iosMediaOwner);
     _endBoost();
     _cancelSeek(resume: false);
     await widget.onSelectEpisode(index);

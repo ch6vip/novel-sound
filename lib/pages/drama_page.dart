@@ -2857,9 +2857,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// fetched here and the player is pushed with the resume episode selected.
   ///
   /// [startEpisodeIndex] 非空时跳过续播推断（详情页点选集进来指定目标集）。
+  /// 推荐流可能只有单集兜底，重取目录后用 [startEpisodeId] 定位，不沿用临时下标。
   Future<void> _openPlayer(
     MediaItem item, {
     int? startEpisodeIndex,
+    String? startEpisodeId,
     List<Chapter>? loadedEpisodes,
     SeriesDetail? initialDetail,
 
@@ -2895,7 +2897,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           await loadVideoCatalogue(
             seriesId: contentId,
             tab: tab,
-            episodeId: item.episodeId,
+            episodeId: startEpisodeId ?? item.episodeId,
             title: item.title,
             loader: loader == null ? null : () => loader(contentId, tab),
           );
@@ -2903,8 +2905,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
       final saved = await PlayerHistory(
         widget.historyStore ?? LibraryStore.instance,
       ).load(contentId);
-      final index = (startEpisodeIndex ?? resumeEpisodeIndex(saved, eps) ?? 0)
-          .clamp(0, eps.length - 1);
+      final matchedIndex = startEpisodeId == null
+          ? -1
+          : eps.indexWhere((episode) => episode.itemId == startEpisodeId);
+      final index = matchedIndex >= 0
+          ? matchedIndex
+          : (startEpisodeIndex ?? resumeEpisodeIndex(saved, eps) ?? 0).clamp(
+              0,
+              eps.length - 1,
+            );
       if (!mounted) return;
       await Navigator.push(
         context,

@@ -133,14 +133,14 @@ extension _TabletDramaFeed on _DramaPageState {
                 tooltip: '全屏观看',
                 onPressed: () {
                   final active = _inline.activeId.value == item.id;
+                  final complete =
+                      active && hasCompleteEpisodeCatalogue(episodes);
                   _openPlayer(
                     item,
                     openFullScreen: true,
-                    startEpisodeIndex: active
-                        ? _inline.activeEpisodeIndex
-                        : null,
-                    loadedEpisodes: active && episodes.isNotEmpty
-                        ? episodes
+                    loadedEpisodes: complete ? episodes : null,
+                    startEpisodeId: active
+                        ? _inline.activeEpisode?.itemId
                         : null,
                   );
                 },
@@ -495,6 +495,7 @@ class _TabletFeedSidebarState extends State<_TabletFeedSidebar> {
               ),
       );
     }
+    final complete = hasCompleteEpisodeCatalogue(widget.episodes);
     return Column(
       children: [
         Padding(
@@ -503,21 +504,22 @@ class _TabletFeedSidebarState extends State<_TabletFeedSidebar> {
             children: [
               Expanded(
                 child: Text(
-                  '共 ${widget.episodes.length} 集',
+                  complete ? '共 ${widget.episodes.length} 集' : '完整目录暂不可用',
                   style: const TextStyle(color: Colors.white60, fontSize: 12),
                 ),
               ),
-              TextButton(
-                key: const Key('tablet-drama-sort'),
-                onPressed: () {
-                  setState(() => _descending = !_descending);
-                  _revealCurrentEpisode();
-                },
-                child: Text(
-                  _descending ? '正序' : '倒序',
-                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+              if (complete)
+                TextButton(
+                  key: const Key('tablet-drama-sort'),
+                  onPressed: () {
+                    setState(() => _descending = !_descending);
+                    _revealCurrentEpisode();
+                  },
+                  child: Text(
+                    _descending ? '正序' : '倒序',
+                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -555,7 +557,8 @@ class _TabletFeedSidebarState extends State<_TabletFeedSidebar> {
                           message: episode.title,
                           child: TextButton(
                             key: ValueKey('tablet-drama-episode-$index'),
-                            onPressed: episode.disabled
+                            onPressed:
+                                episode.disabled || !episode.hasKnownIndex
                                 ? null
                                 : () => widget.onSelectEpisode(index),
                             style: TextButton.styleFrom(
@@ -575,7 +578,10 @@ class _TabletFeedSidebarState extends State<_TabletFeedSidebar> {
                                 ),
                               ),
                             ),
-                            child: Text('${index + 1}', maxLines: 1),
+                            child: Text(
+                              episode.hasKnownIndex ? '${index + 1}' : '当前',
+                              maxLines: 1,
+                            ),
                           ),
                         );
                       },

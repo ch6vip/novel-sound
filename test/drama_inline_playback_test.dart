@@ -84,6 +84,8 @@ class _Session {
 
   /// 每部剧的目录集数（缺省单集）。续播到第 N 集的用例调大它。
   int episodeCount = 1;
+  String? fallbackEpisodeId;
+  bool directoryUnavailable = false;
   Future<SeriesDetail> Function(String)? detailLoader;
   int commentLoads = 0;
 
@@ -103,7 +105,7 @@ class _Session {
                   '$tabType-$index',
                   aiGenerated: session.aiGeneratedItems,
                   intro: session.itemIntro,
-                ),
+                ).copyWith(episodeId: session.fallbackEpisodeId),
             ],
             nextOffset: null,
             sessionId: null,
@@ -131,6 +133,7 @@ class _Session {
           directoryLoader: (id, tab) async {
             if (directoryGate != null) await directoryGate!.future;
             directoryCalls.add('$id:$tab');
+            if (directoryUnavailable) throw const ApiException('目录暂不可用');
             return [
               [
                 for (var n = 1; n <= episodeCount; n++)
@@ -324,6 +327,47 @@ void main() {
     expect(session.contentCalls.length, before);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('平板推荐单集兜底不显示虚假集号和总数', (tester) async {
+    final session = _Session()
+      ..directoryUnavailable = true
+      ..fallbackEpisodeId = '16-0-5';
+    await _mount(tester, session, size: const Size(1280, 800));
+    expect(session.contentCalls, contains('16-0-5:短剧'));
+    expect(find.text('完整目录暂不可用'), findsOneWidget);
+    expect(find.text('共 1 集'), findsNothing);
+    expect(find.byKey(const Key('tablet-drama-sort')), findsNothing);
+    final tile = find.byKey(const ValueKey('tablet-drama-episode-0'));
+    expect(
+      find.descendant(of: tile, matching: find.text('当前')),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextButton>(tile).onPressed, isNull);
+  });
+
+  for (final recovered in [true, false]) {
+    testWidgets('平板单集兜底进全屏重新取目录并保留第5集 recovered=$recovered', (tester) async {
+      final session = _Session()
+        ..episodeCount = 12
+        ..fallbackEpisodeId = '16-0-5'
+        ..directoryUnavailable = true;
+      await _mount(tester, session, size: const Size(1280, 800));
+      final calls = session.directoryCalls.where((id) => id == '16-0:短剧');
+      final before = calls.length;
+      expect(before, greaterThan(0));
+      session.directoryUnavailable = !recovered;
+      await tester.tap(find.byKey(const Key('tablet-drama-fullscreen')));
+      await _flush(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      await _flush(tester);
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(calls.length, before + 1);
+      expect(page.eps.length, recovered ? 12 : 1);
+      expect(page.startIndex, recovered ? 4 : 0);
+      expect(page.eps[page.startIndex].itemId, '16-0-5');
+      expect(page.eps[page.startIndex].hasKnownIndex, recovered);
+    });
+  }
 
   testWidgets('平板推荐切集后全屏直接沿用当前目录与集号', (tester) async {
     final session = _Session(width: 1080, height: 1920)..episodeCount = 36;

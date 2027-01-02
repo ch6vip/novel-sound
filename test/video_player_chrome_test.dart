@@ -442,6 +442,54 @@ void main() {
     });
   }
 
+  testWidgets('平板分栏和全屏拦截不可播的上一集，保持播放且下一集可用', (tester) async {
+    final player = FakeNativePlayer()..isPlaying = true;
+    final selected = <int>[];
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        currentIndex: 2,
+        episodes: List.generate(
+          4,
+          (i) => Chapter(
+            itemId: 'v$i',
+            title: '第${i + 1}集',
+            volumeName: '',
+            disabled: i == 1,
+          ),
+        ),
+        selected: selected,
+        layoutMode: PlayerLayoutMode.auto,
+        splitPanel: const Text('剧集侧栏'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final prefix in ['compact', 'landscape']) {
+      if (prefix == 'landscape') {
+        await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+        await tester.pumpAndSettle();
+      }
+      player.calls.clear();
+      await tester.tap(find.byKey(ValueKey('$prefix-previous')));
+      await tester.pump();
+      expect(selected, isEmpty);
+      expect(find.text('该选集暂时无法播放'), findsOneWidget);
+      expect(player.playing, isTrue);
+      expect(player.calls, isNot(contains('pause')));
+      PlayerToast.hide();
+      await tester.pump();
+    }
+    await tester.tap(find.byKey(const ValueKey('landscape-next')));
+    await tester.pump();
+    expect(selected, [3]);
+  });
+
   testWidgets('平板自动收栏和全屏共用大触区，选集、拖动和退出保持可用', (tester) async {
     final player = FakeNativePlayer()..isPlaying = true;
     final selected = <int>[];
