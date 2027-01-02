@@ -15,6 +15,7 @@ import '../services/app_theme.dart';
 import '../services/renderer_capabilities.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
+import 'audio_page.dart';
 import '../services/audio_preferences.dart';
 import '../services/audio_tone_catalog.dart';
 import '../services/backend_service.dart';
@@ -1638,6 +1639,7 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.backgroundAudio,
     icon: CupertinoIcons.headphones,
     title: '后台听书与保活',
+    keywords: const ['首页听书悬浮条', '继续上次听书'],
     subtitle: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
     rowBuilder: (context) => Column(
       children: [
@@ -1651,6 +1653,22 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: (v) =>
                 AudioPreferences.instance.setBackgroundPlayback(v),
           ),
+        ),
+        ValueListenableBuilder<bool>(
+          valueListenable: AudioPreferences.instance.showHomeCapsule,
+          builder: (context, value, _) => SettingsToggleRow(
+            icon: CupertinoIcons.play_circle,
+            title: '首页听书悬浮条',
+            description: '听书或暂停时在首页显示，关闭此选项不影响后台播放',
+            value: value,
+            onChanged: AudioPreferences.instance.setShowHomeCapsule,
+          ),
+        ),
+        SettingsRow(
+          title: '继续上次听书',
+          subtitle: '打开当前播放器，或从上次保存的位置继续收听',
+          trailing: const Icon(Icons.play_circle_outline),
+          onTap: () => AudioPlaybackScope.resumeListening(context),
         ),
         if (BackgroundPlaybackDiagnostics.supported)
           SettingsRow(

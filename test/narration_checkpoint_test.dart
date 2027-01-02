@@ -1,5 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/narration_checkpoint.dart';
@@ -20,11 +24,78 @@ void main() {
       {'id': 'c', 'title': '', 'volume': ''},
     ],
   };
+  test(
+    'only a matching running owner can restore, including paused background sessions',
+    () {
+      final saved = {
+        ...snapshot('a'),
+        'nativeOwner': 'o',
+        'nativeActive': true,
+        'nativePlan': 'plan',
+      };
+      final state = {
+        'bookId': 'a',
+        'owner': 'o',
+        'plan': 'plan',
+        'wantPlay': false,
+      };
+      final matches = NarrationCheckpointStore.matchesLiveSession;
+      expect(matches(saved, state), isTrue);
+      expect(matches(saved, null), isFalse);
+      expect(matches({...saved, 'nativeActive': false}, state), isFalse);
+      for (final key in ['bookId', 'owner', 'plan']) {
+        expect(matches(saved, {...state, key: 'changed'}), isFalse);
+      }
+    },
+  );
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('narration-checkpoint-');
     store = NarrationCheckpointStore(directory: () async => directory);
   });
   tearDown(() async => directory.delete(recursive: true));
+
+  test(
+    'Android only reads the saved plan while a matching service is live',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const channel = MethodChannel('fqapp/native_player');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      String? owner;
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'nativeNarrationSnapshot') {
+          return owner == null
+              ? null
+              : {'owner': owner, 'bookId': 'a', 'plan': 'p', 'wantPlay': false};
+        }
+        if (call.method == 'nativeNarrationSaved') {
+          reads++;
+          return jsonEncode({
+            ...snapshot('a'),
+            'nativeActive': true,
+            'nativeOwner': 'current',
+            'nativePlan': 'p',
+          });
+        }
+        throw StateError(call.method);
+      });
+      await store.save(store.claim(), snapshot('old'));
+      expect(await store.liveSession(), isNull);
+      expect(reads, 0);
+      owner = 'current';
+      expect((await store.liveSession())?['bookId'], 'a');
+      owner = 'replacement';
+      expect(await store.liveSession(), isNull);
+      owner = null;
+      expect(await store.liveSession(), isNull);
+      expect(reads, 2);
+    },
+  );
 
   test(
     'newer audio for the same book and deleted history do not revive old narration',
@@ -48,7 +119,7 @@ void main() {
           {'bookId': 'other', 'kind': 'book', 'time': 3},
           {'bookId': 'book', 'kind': 'book', 'time': 1},
         ]),
-        isFalse,
+        isTrue,
       );
     },
   );

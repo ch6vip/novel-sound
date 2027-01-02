@@ -1,22 +1,9 @@
 part of '../../pages/audio_page.dart';
 
-/// The last-listened book offered by the idle capsule after a cold start.
+/// A manual resume request. Never creates an idle player at startup.
 class RecentListen {
-  const RecentListen({
-    required this.bookId,
-    required this.title,
-    required this.cover,
-    required this.progress,
-    this.request,
-    this.narration,
-  }) : assert(request != null || narration != null);
-
-  final String bookId;
-  final String title;
-  final String cover;
-
-  /// Whole-book listened fraction, 0..1.
-  final double progress;
+  const RecentListen({this.request, this.narration})
+    : assert((request == null) != (narration == null));
 
   /// Builds the listening request; loading the directory may fail.
   final Future<AudioPage> Function()? request;
@@ -25,37 +12,22 @@ class RecentListen {
 
 typedef RecentListenLoader = Future<RecentListen?> Function();
 
-/// Official cold start (`recentread/j0.java` `m0`): when the newest reading
-/// record is a listen-type book, the home shell shows the idle capsule with
-/// its saved progress. Returns null otherwise.
 Future<RecentListen?> loadRecentListen() async {
   final history = await LibraryStore.instance.history();
   final saved = await NarrationCheckpointStore.instance.load();
+  // An unrelated reading/video record must not hide the last listening
+  // position. Only use a checkpoint while its book remains in history.
+  final audio = history.where((entry) => entry['kind'] == 'audio').firstOrNull;
   if (saved != null && NarrationCheckpointStore.shouldOffer(saved, history)) {
-    return RecentListen(
-      bookId: saved['bookId'] as String,
-      title: saved['title'] as String? ?? '',
-      cover: saved['cover'] as String? ?? '',
-      progress: 0,
-      narration: saved,
-    );
+    return RecentListen(narration: saved);
   }
-  if (history.isEmpty) return null;
-  final entry = history.first;
-  if (entry['kind'] != 'audio') return null;
+  if (audio == null) return null;
+  final entry = audio;
   final bookId = historyContentId(entry);
   if (bookId.isEmpty) return null;
-  final chapter = (entry['progress'] as num?)?.toDouble() ?? 0;
-  final episode = (entry['episode'] as num?)?.toDouble() ?? 0;
-  final count = (entry['chapterCount'] as num?)?.toDouble() ?? 0;
-  final progress = count > 0 ? (episode + chapter) / count : chapter;
   final title = entry['title']?.toString() ?? '';
   final cover = entry['cover']?.toString() ?? '';
   return RecentListen(
-    bookId: bookId,
-    title: title,
-    cover: cover,
-    progress: progress.isFinite ? progress.clamp(0.0, 1.0) : 0,
     request: () async {
       final volumes = await ApiClient.instance.directoryChapters(
         bookId,
@@ -86,32 +58,38 @@ Future<RecentListen?> loadRecentListen() async {
 /// The capsule half of [_AudioPlaybackScopeState]: it lives in the
 /// Navigator's Overlay, while the state owns sessions and their queue.
 extension _AudioCapsule on _AudioPlaybackScopeState {
-  Future<void> _resumeRecent(RecentListen recent, {required bool open}) async {
+  Future<void> _resumeRecent() async {
     if (_resuming) return;
+    if (_session case final session?) return _openAudio(session);
+    if (_tts case final tts?) return _openTts(tts);
     _resuming = true;
-    _changed();
+    final revision = ++_revision;
     try {
-      final checkpoint = recent.narration;
-      if (checkpoint != null) {
-        await _restoreNarration(checkpoint, paused: false);
-        if (open && _tts != null) _openTts(_tts!);
+      final recent = await widget.recentListen();
+      if (!_available(revision)) return;
+      if (recent == null) {
+        _toast('暂无可恢复的听书记录');
         return;
       }
-      final request = await recent.request!();
-      if (!mounted || !identical(_recent, recent)) return;
-      final navigator = widget.navigatorKey.currentState;
-      if (open && navigator != null) {
-        unawaited(
-          navigator.push<void>(MaterialPageRoute(builder: (_) => request)),
-        );
+      if (recent.narration case final checkpoint?) {
+        if (await _restoreNarration(checkpoint, revision, paused: false) &&
+            mounted &&
+            _tts != null &&
+            _revision == revision + 1) {
+          _openTts(_tts!);
+        }
       } else {
-        await acquire(request);
+        final request = await recent.request!();
+        if (!_available(revision)) return;
+        final session = await acquire(request, expectedRevision: revision);
+        if (mounted && session != null && _revision == revision + 1) {
+          _openAudio(session);
+        }
       }
     } catch (_) {
-      _toast('暂时无法继续收听，请稍后重试');
+      if (_available(revision)) _toast('暂时无法继续收听，请稍后重试');
     } finally {
       _resuming = false;
-      _changed();
     }
   }
 
@@ -507,7 +485,11 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
       builder: (context, _) {
         final session = _session;
         final tts = _tts;
-        final recent = _recent;
+        if (!inReaderMenu &&
+            routes?.atRoot == true &&
+            !AudioPreferences.instance.showHomeCapsule.value) {
+          return const SizedBox.shrink();
+        }
         // The reader's menu/route owns visibility; popup sheets cover it.
         final visible = inReaderMenu || (routes?.visible ?? false);
         Widget? player;
@@ -571,35 +553,6 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
                 ? () => unawaited(_showTtsMore(context, tts))
                 : null,
             onClose: () => unawaited(stopTts(tts)),
-          );
-        } else if (recent != null) {
-          player = AudioFloatingPlayer(
-            key: ObjectKey(recent),
-            inReaderMenu: inReaderMenu,
-            monochrome: monochrome,
-            keyPrefix: inReaderMenu ? 'reader-menu' : 'audio-floating',
-            title: recent.title,
-            cover: recent.cover,
-            progress: _tick,
-            readProgress: () => recent.progress,
-            playing: false,
-            loading: _resuming,
-            canToggle: !_resuming,
-            // The reader can borrow the home shell's recoverable idle player.
-            visible: visible && (inReaderMenu || (routes?.atRoot ?? false)),
-            bottomInset: routes?.bottomInset ?? 0,
-            onOpen: () => unawaited(_resumeRecent(recent, open: true)),
-            onToggle: () => unawaited(_resumeRecent(recent, open: false)),
-            // 没有会话＝没在播：三点给「选择播放引擎」，不摆音色。
-            onMore: inReaderMenu
-                ? () => unawaited(_showListenEngineSheet(context))
-                : null,
-            onClose: () {
-              if (identical(_recent, recent)) {
-                _recent = null;
-                _changed();
-              }
-            },
           );
         }
         if (player == null) return const SizedBox.shrink();

@@ -503,19 +503,13 @@ void main() {
     expect(find.byKey(toggle), findsNothing);
   });
 
-  testWidgets('home resume yields to the cold-start listening controls', (
+  testWidgets('history leaves the normal home resume card available', (
     tester,
   ) async {
     ResumeOverlay.resetForTest();
     await _mount(
       tester,
-      recent: (app) => RecentListen(
-        bookId: 'book',
-        title: 'book',
-        cover: '',
-        progress: .5,
-        request: () async => app.page(),
-      ),
+      recent: (app) => RecentListen(request: () async => app.page()),
       home: ResumeOverlay(
         now: ReadingNow.fromHistory({
           'kind': 'audio',
@@ -530,12 +524,12 @@ void main() {
       ),
     );
     await _flush(tester);
-    expect(find.byKey(toggle), findsOneWidget);
-    expect(find.byType(ResumeCard), findsNothing);
+    expect(find.byKey(toggle), findsNothing);
+    expect(find.byType(ResumeCard), findsOneWidget);
   });
 
   testWidgets(
-    'cold narration restores a paused capsule without starting a service or synthesis',
+    'historical narration does not create a paused session or start synthesis',
     (tester) async {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -555,10 +549,6 @@ void main() {
       await _mount(
         tester,
         recent: (_) => RecentListen(
-          bookId: 'book',
-          title: 'book',
-          cover: '',
-          progress: 0,
           narration: {
             'bookId': 'book',
             'title': 'book',
@@ -574,8 +564,8 @@ void main() {
         ),
       );
       await _flush(tester);
-      expect(find.byKey(toggle), findsOneWidget);
-      expect(ListeningSession.instance.bookId, 'book');
+      expect(find.byKey(toggle), findsNothing);
+      expect(ListeningSession.instance.bookId, isNot('book'));
       expect(ListeningSession.instance.playing, isFalse);
       expect(
         calls.where(
@@ -591,56 +581,130 @@ void main() {
     },
   );
 
-  testWidgets('a cold start offers the last listened book on the home shell', (
+  testWidgets(
+    'explicit resume starts audio, closing and remounting stays silent',
+    (tester) async {
+      var reads = 0;
+      RecentListen load(_Harness app) {
+        reads++;
+        return RecentListen(request: () async => app.page());
+      }
+
+      final app = await _mount(tester, recent: load);
+      await _flush(tester);
+      expect(reads, 0);
+      await AudioPlaybackScope.resumeListening(app.navigator.currentContext!);
+      await _flush(tester);
+      expect(reads, 1);
+      expect(app.players.single.isPlaying, isTrue);
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      await tester.tap(find.byKey(close));
+      await _flush(tester);
+      expect(find.byKey(toggle), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final restarted = await _mount(tester, recent: load);
+      await _flush(tester);
+      expect(reads, 1);
+      expect(restarted.players, isEmpty);
+      expect(find.byKey(toggle), findsNothing);
+    },
+  );
+
+  for (final closeNew in [true, false]) {
+    testWidgets(
+      'late manual resume cannot replace a newer book (closed=$closeNew)',
+      (tester) async {
+        final pending = Completer<AudioPage>();
+        final app = await _mount(
+          tester,
+          recent: (_) => RecentListen(request: () => pending.future),
+        );
+        final resume = AudioPlaybackScope.resumeListening(
+          app.navigator.currentContext!,
+        );
+        await tester.pump();
+        app.open();
+        await _flush(tester);
+        app.navigator.currentState!.pop();
+        await _flush(tester);
+        if (closeNew) {
+          await tester.tap(find.byKey(close));
+          await _flush(tester);
+        }
+        pending.complete(app.page(id: 'old'));
+        await resume;
+        await _flush(tester);
+        expect(app.players, hasLength(1));
+        expect(find.byType(AudioPage), findsNothing);
+        expect(find.byKey(toggle), closeNew ? findsNothing : findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('home preference persists and does not stop active playback', (
     tester,
   ) async {
-    final app = await _mount(
-      tester,
-      recent: (app) => RecentListen(
-        bookId: 'book',
-        title: 'book',
-        cover: '',
-        progress: .5,
-        request: () async => app.page(),
-      ),
-    );
+    final app = await _mount(tester);
+    app.open();
     await _flush(tester);
-    expect(find.byKey(toggle), findsOneWidget);
-    expect(app.players, isEmpty);
-
-    // Only the home shell attaches the idle ball (`recentread/j0.java`).
-    app.push(const Scaffold(body: Text('详情')));
-    await _flush(tester);
-    expect(find.byKey(toggle), findsNothing);
     app.navigator.currentState!.pop();
     await _flush(tester);
-
-    await tester.tap(find.byKey(toggle));
-    await _flush(tester);
-    expect(app.players, hasLength(1));
-    expect(app.players.single.isPlaying, isTrue);
-    expect(find.byType(AudioPage), findsNothing);
-    expect(find.byKey(toggle), findsOneWidget);
-  });
-
-  testWidgets('closing the idle capsule keeps it closed', (tester) async {
-    final app = await _mount(
-      tester,
-      recent: (app) => RecentListen(
-        bookId: 'book',
-        title: 'book',
-        cover: '',
-        progress: 0,
-        request: () async => app.page(),
-      ),
-    );
-    await _flush(tester);
-    await tester.tap(find.byKey(close));
-    await tester.pump(const Duration(milliseconds: 350));
+    final prefs = AudioPreferences.instance;
+    await prefs.setShowHomeCapsule(false);
     await _flush(tester);
     expect(find.byKey(toggle), findsNothing);
-    expect(app.players, isEmpty);
+    expect(app.players.single.isPlaying, isTrue);
+    prefs.resetForTest();
+    await prefs.reload();
+    expect(prefs.showHomeCapsule.value, isFalse);
+    await prefs.setShowHomeCapsule(true);
+    await _flush(tester);
+    expect(find.byKey(toggle), findsOneWidget);
+    expect(app.players.single.isPlaying, isTrue);
   });
+
+  testWidgets(
+    'native service disappearing during attachment never revives history',
+    (tester) async {
+      const native = MethodChannel('fqapp/native_player');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var snapshots = 0;
+      final commands = <String>[];
+      messenger.setMockMethodCallHandler(native, (call) async {
+        if (call.method == 'nativeNarrationSnapshot') {
+          snapshots++;
+          return null;
+        }
+        commands.add(call.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+      final app = await _mount(
+        tester,
+        live: () async => {
+          'nativeActive': true,
+          'nativeOwner': 'owner',
+          'nativePlan': 'plan',
+          'bookId': 'book',
+          'chapterId': 'c',
+          'chapters': [
+            {'id': 'c', 'title': 'Chapter'},
+          ],
+          'content': '内容',
+          'offset': 0,
+          'time': 1,
+        },
+      );
+      await _flush(tester);
+      expect(snapshots, 1);
+      expect(find.byKey(toggle), findsNothing);
+      expect(app.players, isEmpty);
+      expect(commands, isNot(contains('nativeNarrationCommand')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('the play/pause glyph is the official 16dp size', (tester) async {
     final app = await _mount(tester);
@@ -661,6 +725,7 @@ void main() {
 Future<_Harness> _mount(
   WidgetTester tester, {
   RecentListen Function(_Harness app)? recent,
+  Future<Map<String, dynamic>?> Function()? live,
   ThemeData? theme,
   Widget? home,
 }) async {
@@ -683,7 +748,8 @@ Future<_Harness> _mount(
         routes: routes,
         child: AudioPlaybackScope(
           navigatorKey: app.navigator,
-          recentListen: recent == null ? null : () async => recent(app),
+          recentListen: () async => recent?.call(app),
+          liveNarration: live,
           child: child!,
         ),
       ),
@@ -716,8 +782,8 @@ class _Harness {
 
   void open() => push(page());
 
-  AudioPage page() => AudioPage(
-    bookId: 'book',
+  AudioPage page({String id = 'book'}) => AudioPage(
+    bookId: id,
     title: 'book',
     chapters: [
       for (var i = 1; i <= 2; i++)
