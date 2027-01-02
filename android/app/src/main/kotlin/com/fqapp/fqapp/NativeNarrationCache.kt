@@ -13,7 +13,8 @@ internal object NativeNarrationCache {
     private val leases = mutableMapOf<String, Set<String>>()
     private val activeStreams = mutableSetOf<String>()
     private val retired = mutableSetOf<String>()
-    private val deferredBudgets = mutableMapOf<String, Long>()
+    private data class Budget(val bytes: Long, val externalRoot: File?)
+    private val deferredBudgets = mutableMapOf<String, Budget>()
     data class Entry(val id: String, val scope: String?, val file: File, val bytes: Long,
         val temporary: Boolean = false)
     data class Usage(val totalBytes: Long, val bookBytes: Long, val files: Int, val bookFiles: Int, val pinnedBytes: Long) {
@@ -48,7 +49,7 @@ internal object NativeNarrationCache {
                     if (file.exists()) delete(Entry("${directory.name}/${file.name}", directory.name, file, file.length(), true))
                     else retired.remove(path)
                 }
-                deferredBudgets[root.canonicalPath]?.let { prune(root, it) }
+                deferredBudgets[root.canonicalPath]?.let { prune(root, it.bytes, externalRoot = it.externalRoot) }
             }
         }
     }
@@ -104,7 +105,9 @@ internal object NativeNarrationCache {
         files(root).filter { it.file.canonicalPath in retired && it.file.canonicalPath !in pinned }.forEach { delete(it) }
         // An in-flight clip may have been cancelled before it had a file.
         retired.removeAll { it !in pinned && !File(it).exists() }
-        if (previous.any { it !in pinned }) deferredBudgets[root.canonicalPath]?.let { prune(root, it) }
+        if (previous.any { it !in pinned }) deferredBudgets[root.canonicalPath]?.let {
+            prune(root, it.bytes, externalRoot = it.externalRoot)
+        }
     }
 
     fun usage(root: File, scope: String? = null): Usage = synchronized(lock) {
@@ -132,8 +135,12 @@ internal object NativeNarrationCache {
         Cleared(count, bytes, deferred)
     }
 
-    fun prune(root: File, budget: Long, pins: Set<String> = emptySet()): Set<String> = synchronized(lock) {
-        val limit = budget.coerceAtLeast(0)
+    fun prune(root: File, budget: Long, pins: Set<String> = emptySet(), externalRoot: File? = null): Set<String> = synchronized(lock) {
+        // The other engine may publish or evict files before our leases end.
+        // Remember the shared limit, then take a fresh external snapshot on
+        // deferred maintenance instead of retaining an obsolete remainder.
+        val shared = Budget(budget.coerceAtLeast(0), externalRoot)
+        val limit = (shared.bytes - (externalRoot?.let(::dartBytes) ?: 0L)).coerceAtLeast(0)
         val entries = files(root)
         val pinned = pins + leases.values.flatten()
         val removed = mutableSetOf<String>()
@@ -155,7 +162,7 @@ internal object NativeNarrationCache {
         val protected = entries.any {
             it.file.canonicalPath in activeStreams || it.id in pins || it.file.canonicalPath in pinned
         }
-        if (total > limit && protected) deferredBudgets[root.canonicalPath] = limit
+        if (total > limit && protected) deferredBudgets[root.canonicalPath] = shared
         else deferredBudgets.remove(root.canonicalPath)
         removed
     }

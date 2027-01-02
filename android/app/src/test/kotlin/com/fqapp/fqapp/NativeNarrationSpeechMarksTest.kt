@@ -6,6 +6,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationSpeechMarksTest {
+    @Test fun completeMarksRemainUsableBeforeTheDecoderKnowsItsDuration() {
+        val text = "甲，乙丙。"
+        val starts = intArrayOf(100, 1400, 1900)
+        val timing = NativeNarrationSpeechTiming.create(text, starts, 0)!!
+        assertEquals(1400L, timing.positionMs(1))
+        assertEquals(2, timing.offset(1800))
+        assertEquals(1900L, timing.positionMs(3))
+        assertNull(NativeNarrationSpeechTiming.create(text, starts, 1800))
+        assertNull(NativeNarrationSpeechTiming.create(text, intArrayOf(100, 100, 300), 0))
+        assertNull(NativeNarrationSpeechTiming.create(text, intArrayOf(100, 200, NativeNarrationSpeechMarks.MAX_TIME + 1), 0))
+        assertNull(NativeNarrationSpeechTiming.create(text, null, 0,
+            NativeNarrationSpeechWindow(1000, 100, 900, emptyList())))
+    }
+
+    @Test fun onlyCompleteValidatedMarkVersionsArePublishedAndResetRetiresThem() {
+        val versions = mutableListOf<List<Int>?>()
+        val marks = NativeNarrationSpeechMarks("甲乙") { versions.add(it?.toList()); it?.fill(0) }
+        marks.accept(JSONObject("""{"chars":["甲"],"charStartTimesMs":[100]}"""))
+        assertTrue(versions.isEmpty())
+        marks.accept(JSONObject("""{"chars":["乙"],"charStartTimesMs":[1400]}"""))
+        assertEquals(listOf(listOf(100, 1400)), versions)
+        assertArrayEquals(intArrayOf(100, 1400), marks.complete())
+        marks.reset()
+        assertEquals(listOf(listOf(100, 1400), null), versions)
+        marks.accept(JSONObject("""{"chars":["甲","乙"],"charStartTimesMs":[200,1800]}"""))
+        assertEquals(listOf(listOf(100, 1400), null, listOf(200, 1800)), versions)
+        marks.accept(JSONObject("""{"words":[{"word":"丙","start_ms":1900}]}"""))
+        assertNull(versions.last())
+        assertNull(marks.complete())
+    }
     @Test fun pcmWindowsRetainLeadingSilencePauseAndTrailingSilence() {
         val meter = NativeNarrationSpeechMeter(8000, 1)
         repeat(100) { frame -> repeat(80) {

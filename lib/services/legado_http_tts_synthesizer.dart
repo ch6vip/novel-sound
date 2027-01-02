@@ -130,6 +130,11 @@ class LegadoHttpTtsException implements Exception {
   String toString() => message;
 }
 
+/// A recoverable transport failure, with no response, URL or credentials.
+class LegadoTtsScriptNetworkException implements Exception {
+  const LegadoTtsScriptNetworkException();
+}
+
 @immutable
 class LegadoHttpTtsAudio {
   const LegadoHttpTtsAudio({
@@ -193,6 +198,149 @@ class LegadoHttpTtsSynthesizer {
 
   final http.Client Function()? clientFactory;
   static final _streamingZone = Object();
+
+  /// Text helpers for approved NG scripts share the synthesis transport's
+  /// origin, DNS pinning, cancellation and local-network restrictions.
+  Future<Map<String, dynamic>> scriptTextRequest({
+    required LegadoHttpTtsRule rule,
+    required Map request,
+    required BackendRequest cancellation,
+    required Future<void> Function() beforeSend,
+  }) async {
+    if (!rule.scriptAllowed ||
+        rule.script.isEmpty ||
+        request['url'] is! String) {
+      throw const FormatException('朗读脚本请求无效');
+    }
+    final template = rule.validate();
+    final parsed = LegadoHttpTtsRule.parseScriptRequestUrl(
+      request['url'] as String,
+    );
+    if (parsed.url.length > 32768) throw const FormatException('脚本请求地址过长');
+    final uri = template.url.resolve(parsed.url);
+    _requireSameOrigin(template.url, uri);
+    if (!const {'http', 'https'}.contains(uri.scheme)) {
+      throw const FormatException('脚本联网只支持 HTTP 和 HTTPS');
+    }
+    final descriptor = parsed.options;
+    final rawBody = request['body'] ?? descriptor['body'];
+    if (rawBody != null &&
+        rawBody is! String &&
+        rawBody is! Map &&
+        rawBody is! List) {
+      throw const FormatException('脚本请求正文无效');
+    }
+    final specifiedMethod = request['method'];
+    final method =
+        (specifiedMethod == null || specifiedMethod == 'AUTO'
+                ? descriptor['method'] ?? (rawBody == null ? 'GET' : 'POST')
+                : specifiedMethod)
+            .toString()
+            .toUpperCase();
+    if (!const {'GET', 'POST', 'HEAD'}.contains(method) ||
+        method == 'HEAD' && rawBody != null) {
+      throw const FormatException('脚本联网只支持 GET、POST 和 HEAD');
+    }
+    Map<String, String> headers(Object? value) {
+      if (value is String) value = jsonDecode(value);
+      if (value == null) return const {};
+      if (value is! Map || value.length > 128) {
+        throw const FormatException('脚本请求头无效');
+      }
+      final result = <String, String>{};
+      for (final entry in value.entries) {
+        if (entry.key is! String ||
+            entry.value is! String ||
+            (entry.key as String).length > 256 ||
+            (entry.value as String).length > 16384) {
+          throw const FormatException('脚本请求头无效');
+        }
+        result[(entry.key as String).toLowerCase()] = entry.value as String;
+      }
+      return result;
+    }
+
+    final literalHeaders = <String, String>{
+      for (final entry in template.headers.entries)
+        entry.key.toLowerCase(): rule.expand(entry.value, text: '', rate: 1),
+      ...headers(descriptor['headers']),
+      ...headers(request['headers']),
+    };
+    final charsetName = descriptor['charset'] ?? 'UTF-8';
+    if (charsetName is! String) throw const FormatException('脚本请求字符编码无效');
+    final charset = LegadoCharset.byName(charsetName);
+    if (charset == null) throw const FormatException('脚本请求字符编码无效');
+    if (descriptor['contentType'] case final String type) {
+      literalHeaders['content-type'] = type;
+    }
+    final body = rawBody == null
+        ? null
+        : LegadoCharset.encode(
+            rawBody is String ? rawBody : jsonEncode(rawBody),
+            charset,
+          );
+    if (body != null) {
+      if (body.length > 256 * 1024) throw const FormatException('脚本请求正文过大');
+      literalHeaders.putIfAbsent(
+        'content-type',
+        () => rawBody is String
+            ? 'text/plain; charset=$charsetName'
+            : 'application/json; charset=$charsetName',
+      );
+    }
+    LegadoHttpTtsRule.validateLiteralHeaders(literalHeaders);
+    var timeoutMs = rule.timeoutMs;
+    final requestedTimeout = request['timeout'] ?? descriptor['timeout'];
+    if (requestedTimeout != null) {
+      final seconds = num.tryParse(requestedTimeout.toString());
+      if (seconds == null || !seconds.isFinite || seconds <= 0) {
+        throw const FormatException('脚本请求超时配置无效');
+      }
+      timeoutMs = min(timeoutMs, (seconds * 1000).round().clamp(1, 60000));
+    }
+    await beforeSend();
+    await _waitForBudget(rule, cancellation);
+    late final _HttpBytes response;
+    try {
+      response = await _exchange(
+        uri: uri,
+        method: method,
+        headers: literalHeaders,
+        body: body,
+        cancellation: cancellation,
+        allowLocalTarget: rule.allowLocalTarget,
+        timeoutMs: timeoutMs,
+        maxBytes: 256 * 1024,
+        decodeStreaming: false,
+        allowEmptyResponse: true,
+        beforeSend: beforeSend,
+      );
+    } on SocketException {
+      throw const LegadoTtsScriptNetworkException();
+    } on TimeoutException {
+      throw const LegadoTtsScriptNetworkException();
+    } on http.ClientException {
+      throw const LegadoTtsScriptNetworkException();
+    } on HandshakeException {
+      throw const LegadoTtsScriptNetworkException();
+    }
+    final responseCharset = RegExp(
+      r'charset\s*=\s*["\x27]?([^;\s"\x27]+)',
+      caseSensitive: false,
+    ).firstMatch(response.contentType)?.group(1);
+    final encoding = responseCharset == null
+        ? utf8
+        : LegadoCharset.byName(responseCharset);
+    if (encoding == null) throw const FormatException('脚本响应字符编码无效');
+    return {
+      'url': uri.toString(),
+      'code': response.status,
+      'body': encoding == utf8
+          ? utf8.decode(response.bytes, allowMalformed: true)
+          : encoding.decode(response.bytes),
+      'headers': response.headers,
+    };
+  }
 
   _StreamingOutput? _streamingOutput(BackendRequest? cancellation) {
     final output = Zone.current[_streamingZone];
@@ -680,6 +828,9 @@ class LegadoHttpTtsSynthesizer {
     required BackendRequest? cancellation,
     String streamText = '',
     Map<String, dynamic> streamOptions = const {},
+    bool decodeStreaming = true,
+    bool allowEmptyResponse = false,
+    Future<void> Function()? beforeSend,
   }) async {
     if (uri.scheme == 'ws' || uri.scheme == 'wss') {
       return _exchangeWebSocket(
@@ -700,6 +851,10 @@ class LegadoHttpTtsSynthesizer {
       uri,
       allowLocalTarget,
     ).timeout(timeout);
+    if (beforeSend != null) await beforeSend();
+    if (cancellation?.isCancelled == true) {
+      throw BackendRequestAborted('朗读请求已取消');
+    }
     final abort = Completer<void>();
     void abortNow() {
       if (!abort.isCompleted) abort.complete();
@@ -725,7 +880,8 @@ class LegadoHttpTtsSynthesizer {
           (stream.statusCode >= 300 && stream.statusCode < 400)) {
         throw const LegadoHttpTtsException('朗读服务返回了重定向；为保护本地网络，已拒绝跳转目标');
       }
-      if (stream.statusCode >= 200 &&
+      if (decodeStreaming &&
+          stream.statusCode >= 200 &&
           stream.statusCode < 300 &&
           (_mediaType(stream.headers['content-type'] ?? '') ==
                   'text/event-stream' ||
@@ -771,6 +927,7 @@ class LegadoHttpTtsSynthesizer {
         maxBytes ?? limit,
         output: early ? output : null,
         type: type,
+        allowEmpty: allowEmptyResponse,
       ).timeout(timeout);
       if (cancellation?.isCancelled == true) {
         throw BackendRequestAborted('朗读请求已取消');
@@ -779,6 +936,7 @@ class LegadoHttpTtsSynthesizer {
         status: stream.statusCode,
         contentType: stream.headers['content-type'] ?? '',
         bytes: bytes,
+        headers: stream.headers,
       );
     } on TimeoutException {
       abortNow();
@@ -1263,6 +1421,7 @@ class LegadoHttpTtsSynthesizer {
     int limit, {
     _StreamingOutput? output,
     String type = '',
+    bool allowEmpty = false,
   }) async {
     final builder = BytesBuilder(copy: false);
     var size = 0;
@@ -1278,7 +1437,9 @@ class LegadoHttpTtsSynthesizer {
         await output.encoded(type, Uint8List.fromList(chunk));
       }
     }
-    if (size == 0) throw const LegadoHttpTtsException('朗读服务返回了空响应');
+    if (size == 0 && !allowEmpty) {
+      throw const LegadoHttpTtsException('朗读服务返回了空响应');
+    }
     return builder.takeBytes();
   }
 
@@ -1286,7 +1447,11 @@ class LegadoHttpTtsSynthesizer {
     Uri uri,
     bool allowLocal,
   ) async {
-    final host = uri.host.toLowerCase().replaceAll(RegExp(r'\.$'), '');
+    final host = uri.host
+        .toLowerCase()
+        .replaceAll(RegExp(r'\.$'), '')
+        .replaceFirst(RegExp(r'^\['), '')
+        .replaceFirst(RegExp(r'\]$'), '');
     if (host.isEmpty || _metadataHosts.contains(host)) {
       throw const LegadoHttpTtsException('规则地址指向了禁止访问的元数据服务');
     }
@@ -1297,7 +1462,8 @@ class LegadoHttpTtsSynthesizer {
     if (addresses.isEmpty) {
       throw const LegadoHttpTtsException('朗读服务域名没有解析到 IP 地址');
     }
-    for (final address in addresses) {
+    for (final rawAddress in addresses) {
+      final address = _normalizeAddress(rawAddress);
       if (_isMetadataAddress(address) || _isReservedAddress(address)) {
         throw const LegadoHttpTtsException('规则地址解析到了禁止访问的特殊网络地址');
       }
@@ -1306,6 +1472,20 @@ class LegadoHttpTtsSynthesizer {
       }
     }
     return addresses;
+  }
+
+  static InternetAddress _normalizeAddress(InternetAddress address) {
+    final bytes = address.rawAddress;
+    if (bytes.length == 16 &&
+        bytes.take(10).every((value) => value == 0) &&
+        bytes[10] == 0xff &&
+        bytes[11] == 0xff) {
+      return InternetAddress.fromRawAddress(
+        bytes.sublist(12),
+        type: InternetAddressType.IPv4,
+      );
+    }
+    return address;
   }
 
   static bool _isLocalAddress(InternetAddress address) {
@@ -1321,13 +1501,6 @@ class LegadoHttpTtsSynthesizer {
           a == 100 && b >= 64 && b <= 127;
     }
     if (bytes.length == 16) {
-      if (bytes.take(10).every((value) => value == 0) &&
-          bytes[10] == 0xff &&
-          bytes[11] == 0xff) {
-        return _isLocalAddress(
-          InternetAddress.fromRawAddress(bytes.sublist(12)),
-        );
-      }
       return bytes[0] & 0xfe == 0xfc;
     }
     return false;
@@ -1352,10 +1525,43 @@ class LegadoHttpTtsSynthesizer {
     return false;
   }
 
-  static bool _isMetadataAddress(InternetAddress address) =>
-      address.address == '169.254.169.254' ||
-      address.address == '100.100.100.200' ||
-      address.address == 'fd00:ec2::254';
+  static bool _isMetadataAddress(InternetAddress address) {
+    final bytes = address.rawAddress;
+    bool same(List<int> expected) =>
+        bytes.length == expected.length &&
+        List.generate(
+          bytes.length,
+          (i) => bytes[i] == expected[i],
+        ).every((v) => v);
+    return same(const [169, 254, 169, 254]) ||
+        same(const [100, 100, 100, 200]) ||
+        same(const [
+          0xfd,
+          0,
+          0x0e,
+          0xc2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2,
+          0x54,
+        ]);
+  }
+
+  @visibleForTesting
+  static Future<void> validateNetworkTargetForTest(
+    String value, {
+    bool allowLocal = false,
+  }) async {
+    await _validatedAddresses(Uri.parse(value), allowLocal);
+  }
 
   static void _requireSameOrigin(Uri source, Uri destination) {
     if (destination.scheme != source.scheme ||
@@ -1515,10 +1721,12 @@ class _HttpBytes {
     required this.contentType,
     required this.bytes,
     this.speechMarks,
+    this.headers = const {},
   });
 
   final int status;
   final String contentType;
   final Uint8List bytes;
   final LegadoTtsSpeechMarks? speechMarks;
+  final Map<String, String> headers;
 }

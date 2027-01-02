@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/read_aloud_storyboard.dart';
+import 'package:fqapp/services/storyboard_dialogue.dart';
 import 'package:fqapp/services/storyboard_windows.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -69,6 +70,136 @@ void main() {
           StoryboardSource('甲' * 200, const []),
           (part) => part.text.length < 20,
         ),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'one long paragraph falls back to whole units without splitting quotes or UTF-16 pairs',
+    () {
+      final quote = '“${'🌙今晚的山风很凉。' * 12}”';
+      final text = '${'🌙山风吹过门外。' * 80}林雨说：$quote${'🌙树叶轻轻摇动。' * 80}';
+      final source = StoryboardSource(text, const []).forGeneration;
+      final windows = planStoryboardWindows(
+        source,
+        (part) => part.text.length <= 500,
+      );
+      expect(windows.length, greaterThan(1));
+      expect(windows.map((window) => window.source.text).join(), text);
+      final quoteStart = text.indexOf(quote),
+          quoteEnd = text.indexOf(quote) + quote.length;
+      expect(
+        windows.where(
+          (window) => window.start <= quoteStart && window.end >= quoteEnd,
+        ),
+        hasLength(1),
+      );
+      for (final window in windows) {
+        expect(window.source.text.length, lessThanOrEqualTo(500));
+        expect(
+          source.units.any(
+            (unit) => unit.start < window.end && unit.end > window.end,
+          ),
+          isFalse,
+        );
+        if (window.start > 0) {
+          expect(text.codeUnitAt(window.start) & 0xfc00, isNot(0xdc00));
+        }
+        if (window.end < text.length) {
+          expect(text.codeUnitAt(window.end) & 0xfc00, isNot(0xdc00));
+        }
+      }
+    },
+  );
+
+  test(
+    'paragraph breaks inside a dialogue cannot split its request window',
+    () {
+      const quote = '“第一句话。\n第二句话。\n最后一句。”';
+      final text = '${'开场。' * 5}林雨说：$quote\n门外有人离开。';
+      final source = StoryboardSource(text, const []).forGeneration;
+      final windows = planStoryboardWindows(
+        source,
+        (part) => part.text.length <= 30,
+      );
+      final start = text.indexOf(quote), end = start + quote.length;
+      expect(windows.map((window) => window.source.text).join(), text);
+      expect(
+        windows.where((window) => window.start <= start && window.end >= end),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'an oversized atomic quote rejects the entire plan without truncation',
+    () {
+      final quote = '“${'🌙完整对白' * 100}”';
+      final text = '${'开场。' * 40}林雨说：$quote${'结尾。' * 40}';
+      final source = StoryboardSource(text, const []).forGeneration;
+      final before = List<StoryUnit>.of(source.units);
+      expect(
+        () => planStoryboardWindows(source, (part) => part.text.length <= 200),
+        throwsFormatException,
+      );
+      expect(source.text, text);
+      expect(source.units, before);
+      expect(
+        storyboardDialogueSpans(text),
+        contains((
+          start: text.indexOf(quote),
+          end: text.indexOf(quote) + quote.length,
+        )),
+      );
+    },
+  );
+
+  test(
+    'a complete dialogue beyond the playback scan ceiling remains indivisible',
+    () {
+      final quote = '“${'🌙甲说话。' * 3000}”';
+      final text = '${'开场。' * 40}林雨说：$quote${'结尾。' * 40}';
+      final source = StoryboardSource(text, const []).forGeneration;
+      final before = List<StoryUnit>.of(source.units);
+      final start = text.indexOf(quote), end = start + quote.length;
+      expect(quote.length, greaterThan(12000));
+      expect(storyboardDialogueSpans(text), contains((start: start, end: end)));
+      expect(
+        () => planStoryboardWindows(source, (part) => part.text.length <= 1000),
+        throwsFormatException,
+      );
+      final windows = planStoryboardWindows(
+        source,
+        (part) => part.text.length <= quote.length + 8,
+      );
+      expect(windows.length, greaterThan(1));
+      expect(windows.map((window) => window.source.text).join(), text);
+      expect(
+        windows.where((window) => window.start <= start && window.end >= end),
+        hasLength(1),
+      );
+      for (final window in windows) {
+        expect(window.end > start && window.end < end, isFalse);
+        if (window.end < text.length) {
+          expect(text.codeUnitAt(window.end) & 0xfc00, isNot(0xdc00));
+        }
+      }
+      expect(source.text, text);
+      expect(source.units, before);
+    },
+  );
+
+  test(
+    'continued paragraph openers retain one dialogue beyond the scan ceiling',
+    () {
+      final quote = [for (var i = 0; i < 3000; i++) '“继续说话。'].join('\n');
+      final text = '$quote”';
+      expect(text.length, greaterThan(12000));
+      expect(storyboardDialogueSpans(text), [(start: 0, end: text.length)]);
+      final source = StoryboardSource(text, const []).forGeneration;
+      expect(
+        () => planStoryboardWindows(source, (part) => part.text.length <= 1000),
         throwsFormatException,
       );
     },

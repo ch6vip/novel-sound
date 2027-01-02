@@ -200,7 +200,9 @@ class LegadoHttpTtsRule {
 
   static const int maxTimeoutMs = 60000;
   static const int minTimeoutMs = 1000;
-  static const int maxImportBytes = 256 * 1024;
+  static const int maxImportBytes = 1024 * 1024;
+  static const int maxScriptBytes = 512 * 1024;
+  static const int maxScriptRequestBytes = 256 * 1024;
 
   static Uri importUri(String value) {
     final uri = Uri.tryParse(value.trim());
@@ -220,8 +222,10 @@ class LegadoHttpTtsRule {
   factory LegadoHttpTtsRule.fromJson(Map<dynamic, dynamic> raw) {
     final name = raw['name'] is String ? (raw['name'] as String).trim() : '';
     final script = (raw['script'] ?? '');
-    if (script is! String || script.length > 65536) {
-      throw const FormatException('朗读脚本必须是 64K 字符以内的文本');
+    if (script is! String ||
+        script.length > maxScriptBytes ||
+        utf8.encode(script).length > maxScriptBytes) {
+      throw const FormatException('朗读脚本必须是 512 KB 以内的文本');
     }
     final address = script.isNotEmpty && (raw['url'] ?? '') == ''
         ? raw['base_url'] ?? raw['baseUrl']
@@ -389,7 +393,7 @@ class LegadoHttpTtsRule {
   static List<LegadoHttpTtsRule> importJson(String source) {
     if (source.length > maxImportBytes ||
         utf8.encode(source).length > maxImportBytes) {
-      throw const FormatException('规则文件不能超过 256 KB');
+      throw const FormatException('规则文件不能超过 1 MB');
     }
     final decoded = jsonDecode(
       source.trim().replaceFirst(RegExp(r'^\uFEFF'), ''),
@@ -418,6 +422,10 @@ class LegadoHttpTtsRule {
 
   /// Validates the Legado URL/request descriptor before persistence or use.
   HttpTtsRequestTemplate validate() {
+    if (script.length > maxScriptBytes ||
+        utf8.encode(script).length > maxScriptBytes) {
+      throw const FormatException('朗读脚本必须是 512 KB 以内的文本');
+    }
     if (id.isEmpty || id.length > 160) {
       throw const FormatException('规则 ID 无效');
     }
@@ -429,7 +437,7 @@ class LegadoHttpTtsRule {
     }
     requestBudget;
     if (importUrl case final source?) importUri(source);
-    if (selectedToneId != null && activeSpeaker == null ||
+    if ((selectedToneId != null && activeSpeaker == null && script.isEmpty) ||
         selectedEmotionTag != null && activeEmotion == null) {
       throw const FormatException('所选说话人或情绪已不在目录中，请重新选择');
     }
@@ -553,6 +561,26 @@ class LegadoHttpTtsRule {
       url: value.substring(0, match.start).trim(),
       options: value.substring(match.end).trim(),
     );
+  }
+
+  /// NG scripts can return AnalyzeUrl's literal URL + JSON request shape.
+  /// Parsing this descriptor never evaluates JavaScript or expands templates.
+  static ({String url, Map<String, dynamic> options}) parseScriptRequestUrl(
+    String value,
+  ) {
+    if (value.length > maxScriptRequestBytes ||
+        utf8.encode(value).length > maxScriptRequestBytes) {
+      throw const FormatException('脚本请求过大');
+    }
+    final split = _splitUrlRule(value.trim());
+    if (split.options == null) return (url: split.url, options: const {});
+    final options = jsonDecode(split.options!);
+    if (options is! Map || options.keys.any((key) => key is! String)) {
+      throw const FormatException('脚本请求选项必须是 JSON 对象');
+    }
+    // Script descriptors are literal data. Their consumers validate the
+    // supported fields without treating returned strings as templates.
+    return (url: split.url, options: Map<String, dynamic>.from(options));
   }
 
   static Map<String, dynamic> _decodeOptions(String raw) {

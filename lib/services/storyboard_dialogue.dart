@@ -49,7 +49,11 @@ final _englishLower = RegExp('[a-z]');
 
 /// Keep coordinates in the original UTF-16 string. A repeated opening mark at
 /// the beginning of a paragraph can continue the previous speaker's turn.
-Iterable<(int, int)> _spans(String text, bool forGeneration) sync* {
+Iterable<(int, int)> _spans(
+  String text,
+  bool forGeneration, {
+  int? maximumSpan = 12000,
+}) sync* {
   int? start;
   var opener = '';
   var paragraphStart = true;
@@ -62,7 +66,9 @@ Iterable<(int, int)> _spans(String text, bool forGeneration) sync* {
     if (paragraphStart && c.trim().isEmpty) continue;
     final first = paragraphStart;
     paragraphStart = false;
-    if (start != null && i - start > 12000) start = null;
+    if (start != null && maximumSpan != null && i - start > maximumSpan) {
+      start = null;
+    }
     if (forGeneration && start != null) {
       if (first &&
           _sceneBreak.hasMatch(
@@ -91,13 +97,24 @@ Iterable<(int, int)> _spans(String text, bool forGeneration) sync* {
         continue;
       }
       if (c == opener && c != _pairs[opener]) {
-        final prior = text.substring(start, i).trimRight();
-        if (first && '!?！？'.contains(prior[prior.length - 1])) {
-          yield (start, start + prior.length);
+        var priorEnd = i;
+        while (priorEnd > start && text[priorEnd - 1].trim().isEmpty) {
+          priorEnd--;
+        }
+        if (first && '!?！？'.contains(text[priorEnd - 1])) {
+          yield (start, priorEnd);
           start = null;
-        } else if (!first && _reportBefore.hasMatch(prior)) {
-          final end = prior.lastIndexOf(RegExp('[。！？!?…]'));
-          if (end > 0) yield (start, start + end + 1);
+        } else if (!first &&
+            _reportBefore.hasMatch(
+              text.substring((priorEnd - 4).clamp(start, priorEnd), priorEnd),
+            )) {
+          // Only an abandoned turn is searched backwards. These ranges are
+          // disjoint, so repeated paragraph openers keep linear scan work.
+          var end = priorEnd - 1;
+          while (end > start && !'。！？!?…'.contains(text[end])) {
+            end--;
+          }
+          if (end > start) yield (start, end + 1);
           start = null;
         }
       }
@@ -147,7 +164,10 @@ Iterable<(int, int)> _spans(String text, bool forGeneration) sync* {
   }
   if (forGeneration && start != null && opener != _pairs[opener]) {
     final end = text.trimRight().length;
-    if (end > start + 1 && end - start <= 12000) yield (start, end);
+    if (end > start + 1 &&
+        (maximumSpan == null || end - start <= maximumSpan)) {
+      yield (start, end);
+    }
   }
 }
 
@@ -183,6 +203,20 @@ Iterable<(int, int)> _dashTurns(String text) sync* {
     turns.add((paragraph.start + marker.end, paragraph.start + line.length));
   }
   if (turns.length >= 3 && adjacent && anchored >= 2) yield* turns;
+}
+
+/// Generation request windows retain an entire detected turn even when its
+/// legacy playback coordinates contain several sentence-sized pieces. The
+/// playback scan ceiling must never turn a long dialogue into legal cuts.
+List<({int start, int end})> storyboardDialogueSpans(String text) {
+  final spans = [..._spans(text, true, maximumSpan: null), ..._dashTurns(text)]
+    ..sort((a, b) => a.$1.compareTo(b.$1));
+  final result = <({int start, int end})>[];
+  for (final (start, end) in spans) {
+    if (result.isNotEmpty && start < result.last.end) continue;
+    result.add((start: start, end: end));
+  }
+  return List.unmodifiable(result);
 }
 
 List<DialogueLine> storyboardDialogues(

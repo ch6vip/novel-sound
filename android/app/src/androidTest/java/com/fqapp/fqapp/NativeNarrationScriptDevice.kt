@@ -18,7 +18,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 
 /** Deliberately withhold the last event until the first PCM is readable. */
-internal fun verifyScriptStreaming() {
+internal fun verifyScriptStreaming(dynamic: Boolean = false) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val context = instrumentation.targetContext
     fun <T> main(block: () -> T): T {
@@ -33,6 +33,14 @@ internal fun verifyScriptStreaming() {
     val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
     val tail = CountDownLatch(1)
     val server = FutureTask {
+        if (dynamic) socket.accept().use { client ->
+            val input = client.getInputStream().bufferedReader()
+            check(input.readLine() == "GET /voices HTTP/1.1")
+            while (!input.readLine().isNullOrEmpty()) { /* headers */ }
+            val body = """[{"id":"plain","name":"Plain"},{"id":"spoken","name":"Spoken"}]"""
+            client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray())
+        }
         socket.accept().use { client ->
             val reader = client.getInputStream().bufferedReader()
             val path = reader.readLine()
@@ -57,12 +65,20 @@ internal fun verifyScriptStreaming() {
                       stream:{pcm:{sampleRate:16000,channels:1,bitsPerSample:16}}};
             }
         """.trimIndent())
+    if (dynamic) rule.put("script", """
+        function voices(){return JSON.parse(java.ajax('/voices'))}
+        function synthesize(text,voice,params) {
+          return {url:'/voice/'+voice.id+'/'+text+'/'+params.speed,
+                  stream:{pcm:{sampleRate:16000,channels:1,bitsPerSample:16}}};
+        }
+    """.trimIndent())
     val approved = JSONObject(rule.toString()).put("_localScriptConsent", true)
     val manifest = JSONObject().put("httpSources", JSONObject().put(id, rule))
         .put("scriptSettings", JSONObject().put(id, JSONObject("""{"options":{"voice":"spoken"}}""")))
     val clip = NativeNarrationQueue.Clip(java.security.MessageDigest.getInstance("SHA-256")
         .digest(id.toByteArray()).joinToString("") { "%02x".format(it) }, 0, 4, JSONObject()
         .put("kind", "http").put("text", "book").put("scriptSource", id)
+        .apply { if (dynamic) put("tone", "spoken") }
         .put("expression", JSONObject()).put("scriptRate", 1.2).toString())
     val audio = main { NativeNarrationAudio(context, Handler(Looper.getMainLooper()), bookId = id, manifest = manifest) }
     val first = CompletableFuture<File>()

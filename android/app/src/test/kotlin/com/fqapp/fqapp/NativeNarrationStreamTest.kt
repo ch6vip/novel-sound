@@ -16,6 +16,21 @@ import org.junit.Test
 
 class NativeNarrationStreamTest {
     private val audio = byteArrayOf(73, 68, 51, 4, 0, 0)
+    @Test fun errorAndRejectedAudioEventsCannotPublishTheirSpeechMarks() {
+        for (config in listOf(
+            JSONObject(),
+            JSONObject("""{"textRules":[{"matchPath":"code","notEquals":0,"errorPath":"message"}]}"""),
+            JSONObject().put("maxAudioBytes", 1),
+        )) {
+            var published = 0
+            val marks = NativeNarrationSpeechMarks("甲乙") { if (it != null) published++ }
+            val protocol = NativeNarrationStreamProtocol(config, marks)
+            val rejected = """{"audio":"AQI=","error":"rejected","code":1,"message":"rejected","chars":["甲","乙"],"charStartTimesMs":[100,900]}"""
+            assertThrows(IllegalArgumentException::class.java) { protocol.text(rejected) }
+            assertEquals(0, published)
+            assertNull(marks.complete())
+        }
+    }
     @Test fun webSocketTlsFailuresKeepTheirTypeForTheNoRetryPolicy() {
         val socket = Mockito.mock(WebSocket::class.java)
         val failure = SSLException("TLS rejected")

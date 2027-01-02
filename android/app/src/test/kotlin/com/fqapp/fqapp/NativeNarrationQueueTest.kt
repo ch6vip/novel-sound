@@ -5,6 +5,74 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationQueueTest {
+    @Test fun revocationResumesFallbackOnceAndRetiresLaterChapters() {
+        val jobs = NativeNarrationBoards(3, { true }, { _, _ -> error("late commit") }) { _, _ ->
+            NativeNarrationQueue.Cancel {}
+        }
+        var resumes = 0
+        assertTrue(jobs.request(0) { assertFalse(it); resumes++ })
+        jobs.revoke()
+        jobs.revoke()
+        assertEquals(1, resumes)
+        assertTrue(jobs.complete)
+        assertFalse(jobs.finish(0, 1, "ready"))
+        assertFalse(jobs.request(1))
+    }
+
+    @Test fun boardPrefetchPromotesWithoutDuplicateRequestsOrStaleAudio() {
+        val audio = Audio(); val player = Player()
+        val processed = mutableSetOf<Int>()
+        val later: (Long, () -> Unit) -> NativeNarrationQueue.Cancel = { _, _ -> NativeNarrationQueue.Cancel {} }
+        val queue = NativeNarrationQueue(3, { i ->
+            val voice = if (i in processed) "actor" else "fallback"
+            NativeNarrationQueue.Chapter("$i", "", "正文", listOf(
+                NativeNarrationQueue.Clip("$voice-$i", 0, 2, "{}")))
+        }, audio, player, later, {})
+        val jobs = NativeNarrationBoards(3, { true }, { chapter, _ -> processed.add(chapter) }, later)
+        queue.boards = jobs
+        queue.open(0, autoplay = false)
+        assertNull(jobs.snapshot()["boardToken"])
+        queue.resume()
+        assertTrue(audio.requests.isEmpty())
+        assertFalse(jobs.finish(1, 1, "ready"))
+        assertTrue(jobs.finish(0, 1, "ready"))
+        assertEquals("actor-0", audio.requests.single().key)
+        audio.complete(0); player.ready()
+        assertEquals(1, jobs.snapshot()["boardChapter"])
+        assertEquals(1, audio.requests.size)
+        player.ended()
+        assertTrue(queue.state().loading)
+        assertEquals(2, jobs.snapshot()["boardToken"])
+        assertTrue(jobs.finish(1, 2, "ready"))
+        assertEquals("actor-1", audio.requests.last().key)
+        audio.complete(1); player.ready()
+        assertEquals(2, jobs.snapshot()["boardChapter"])
+        queue.pause()
+        assertFalse(jobs.finish(2, 3, "ready"))
+        assertEquals(setOf(0, 1), processed)
+        queue.close()
+    }
+
+    @Test fun boardTimeoutAndLongWindowDeclineKeepFallbackAndIgnoreLateAnswers() {
+        val callbacks = mutableListOf<() -> Unit>()
+        val jobs = NativeNarrationBoards(2, { true }, { _, _ -> error("late commit") }) { _, callback ->
+            callbacks.add(callback)
+            NativeNarrationQueue.Cancel {}
+        }
+        var resumed = 0
+        jobs.request(0) { assertFalse(it); resumed++ }
+        callbacks.single().invoke()
+        assertEquals(1, resumed)
+        assertFalse(jobs.pending(0))
+        assertFalse(jobs.finish(0, 1, "ready"))
+        assertTrue(jobs.request(1) { assertFalse(it); resumed++ })
+        assertTrue(jobs.finish(1, 2, "windows"))
+        assertTrue(jobs.warning!!.contains("长章"))
+        callbacks.forEach { it() }
+        assertEquals(2, resumed)
+        jobs.close()
+    }
+
     @Test fun aBodyItemStartsImmediatelyWithoutWaitingForAnotherParagraph() {
         val f = Fixture()
         f.queue.configurePreparation(2)

@@ -54,6 +54,10 @@ album and storyboard context rules from these Legado NG source files:
   BookTtsCastingCoordinator.kt
   TtsStreamingAudio.kt
   TtsWebSocketEngineClient.kt
+  JsExtensions.kt
+  JsEncodeUtils.kt
+  TtsScriptEngineClient.kt
+  multitts_forwarder.js (test fixture)
   ReadAloudOperationSheets.kt
   ReadAloudPlayerControls.kt
   NgVisualSurface.kt

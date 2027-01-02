@@ -46,7 +46,6 @@ internal class NativeNarrationStreamProtocol(
         val before = size
         require(message.length <= MAX_MESSAGE && message.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE)
         val root = try { JSONTokener(message).nextValue() } catch (_: org.json.JSONException) { return emptyList() }
-        marks?.accept(root)
         val rules = config.optJSONArray("textRules")
         val outgoing = ArrayList<String>()
         if (rules != null && rules.length() > 0) {
@@ -78,8 +77,9 @@ internal class NativeNarrationStreamProtocol(
             require(root.isNull("error") || root.opt("error") == false) { "流式朗读服务返回错误" }
             finished = finished || root.optBoolean("done") || root.optBoolean("isFinal") || root.optString("type") == "done"
         }
-        // Only publish the event once all rules (including errors) have run.
+        // Only publish timing or audio after every rule, including errors.
         // PCM headers belong to the spool and to the final cached file.
+        marks?.accept(root)
         if (size > before) onAudio?.invoke(audio.since(before))
         return outgoing
     }

@@ -32,18 +32,25 @@ internal object NativeNarrationScriptGrant {
         require(active.toString() == expected.toString())
         return expected
     }
+
+    fun permitsHttp(manifest: JSONObject, id: String, stored: String?, selected: String?,
+                    current: Boolean, closed: Boolean, cancelled: Boolean): Boolean {
+        if (!current || closed || cancelled) return false
+        return runCatching { check(manifest, id, stored, selected) }.isSuccess
+    }
 }
 
 /** One lazily started, plugin-free Dart executor per service, independent of
  * PlaybackRuntimeHost. Only script cache misses need it. JS runs in disposable
- * isolates, with no Java object bridge. HTTP stays in NativeNarrationHttp. */
+ * isolates, with no Java object bridge. Intermediate script HTTP uses Dart's
+ * pinned same-origin transport and requires a current local grant per send. */
 internal class NativeNarrationScripts(
     private val context: Context,
     private val handler: Handler,
     private val manifest: JSONObject?,
 ) {
     private val serial = AtomicInteger()
-    private class Job(val args: Map<String, Any>) {
+    private class Job(val args: Map<String, Any>, val sourceId: String, val cancelled: () -> Boolean) {
         val result = CompletableFuture<String>()
         @Volatile var sent = false
     }
@@ -65,9 +72,10 @@ internal class NativeNarrationScripts(
             preferences.getString(NativeNarrationScriptGrant.SELECTED, null))
         if (closed || cancelled()) throw CancellationException()
         val key = serial.incrementAndGet()
-        val job = Job(mapOf("id" to key, "source" to approved().toString(),
+        val source = approved()
+        val job = Job(mapOf("id" to key, "source" to source.toString(),
             "settings" to plan.getJSONObject("scriptSettings").getJSONObject(id).toString(),
-            "clip" to recipe.toString()))
+            "clip" to recipe.toString()), id, cancelled)
         check(handler.post { enqueue(key, job) })
         // Cold Dart startup (including APK extraction) is not JS execution.
         // Bound both phases independently. Each JS isolate also has its own
@@ -80,9 +88,11 @@ internal class NativeNarrationScripts(
                 catch (waiting: TimeoutException) {
                     if (!dispatched && job.sent) {
                         dispatched = true
-                        // A cold rule can need both options() and synthesize().
-                        // Each isolate allows 5s to initialize and 2s for user code.
-                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+                        // A cold dynamic catalog needs options(), voices() and
+                        // synthesize(). Each isolate has 5s startup, 2s CPU and
+                        // at most one bounded network budget across all helpers.
+                        val timeout = source.optInt("timeoutMs", 15000).coerceIn(1000, 60000)
+                        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3L * (timeout + 7000) + 5000)
                     }
                     if (System.nanoTime() >= deadline) {
                         throw TimeoutException(if (dispatched) "朗读脚本处理超时" else "朗读脚本引擎启动超时")
@@ -112,12 +122,31 @@ internal class NativeNarrationScripts(
                 engine = created
                 channel = MethodChannel(created.dartExecutor.binaryMessenger, "fqapp/native_narration_scripts")
                 channel!!.setMethodCallHandler { call, result ->
-                    if (call.method != "ready" || created !== engine) result.notImplemented()
-                    else {
+                    if (created !== engine || closed) {
+                        if (call.method == "approveHttp") result.success(false) else result.notImplemented()
+                    } else if (call.method == "approveHttp") {
+                        val key = call.argument<Number>("id")?.toInt()
+                        val active = pending[key]
+                        if (key == null || active == null || !active.sent || active.result.isDone || active.cancelled()) {
+                            result.success(false)
+                        } else {
+                            CompletableFuture.supplyAsync {
+                                val preferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                                NativeNarrationScriptGrant.permitsHttp(requireNotNull(manifest), active.sourceId,
+                                    preferences.getString(NativeNarrationScriptGrant.RULES, null),
+                                    preferences.getString(NativeNarrationScriptGrant.SELECTED, null),
+                                    current = true, closed = closed, cancelled = active.cancelled() || active.result.isDone)
+                            }.whenComplete { allowed, failure -> handler.post {
+                                val current = created === engine && pending[key] === active && active.sent &&
+                                    !closed && !active.cancelled() && !active.result.isDone
+                                result.success(failure == null && allowed == true && current)
+                            } }
+                        }
+                    } else if (call.method == "ready") {
                         ready = true
                         result.success(null)
                         pending.toList().forEach { (id, item) -> dispatch(id, item) }
-                    }
+                    } else result.notImplemented()
                 }
                 val bundle = FlutterInjector.instance().flutterLoader().findAppBundlePath()
                 created.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(

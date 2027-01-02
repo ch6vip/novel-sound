@@ -25,8 +25,8 @@ internal object NativeNarrationCacheTasks {
                     NativeNarrationCache.clearBook(root, scope).toMap()
                 } else {
                     if (budget != null) {
-                        val external = NativeNarrationCache.dartBytes(File(application.cacheDir, "fq-http-tts-cache-v1"))
-                        NativeNarrationCache.prune(root, (budget - external).coerceAtLeast(0))
+                        NativeNarrationCache.prune(root, budget,
+                            externalRoot = File(application.cacheDir, "fq-http-tts-cache-v1"))
                     }
                     NativeNarrationCache.usage(root, scope).toMap()
                 }

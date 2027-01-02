@@ -434,7 +434,10 @@ class LegadoJsEngine {
   /// `(await java.<fn>(...))` so chained calls like `java.ajax(u).match(...)`
   /// and `java.startBrowserAwait(u, t).body()` work natively without rewriting
   /// community scripts.
-  static String liftAsyncHostCalls(String script) {
+  static String liftAsyncHostCalls(
+    String script, {
+    bool javaGetIsHttp = false,
+  }) {
     if (!script.contains('java')) return script;
     // Use the interpreter's tokens so code samples inside strings, regexes,
     // comments and WebView payloads stay untouched. Keep original offsets
@@ -640,7 +643,8 @@ class LegadoJsEngine {
           }
           if (method.lexeme == 'get') {
             final args = code.substring(tokens[open].end, token.start);
-            if (!commas.contains(open) &&
+            if (!javaGetIsHttp &&
+                !commas.contains(open) &&
                 !args.contains('http://') &&
                 !args.contains('https://')) {
               continue;

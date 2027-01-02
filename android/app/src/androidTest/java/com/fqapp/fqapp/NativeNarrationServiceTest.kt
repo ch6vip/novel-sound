@@ -35,6 +35,8 @@ import org.junit.Test
 class NativeNarrationServiceTest {
     @Test fun scriptedSpeechPublishesPcmBeforeTheFinalServerEvent() = verifyScriptStreaming()
 
+    @Test fun scriptFetchesDynamicVoicesBeforeStreaming() = verifyScriptStreaming(dynamic = true)
+
     @Test fun decoderPlaysWhilePcmSynthesisIsStillInProgress() = verifyStreamingPlayback()
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

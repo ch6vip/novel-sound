@@ -25,5 +25,24 @@ class NativeNarrationScriptsTest {
         assertThrows(IllegalArgumentException::class.java) { check(grant().put("script", "changed")) }
         assertThrows(IllegalArgumentException::class.java) { check(grant().put("url", "https://other.example/")) }
         assertThrows(IllegalArgumentException::class.java) { check(grant().put("allowLocalTarget", true)) }
+        assertThrows(IllegalArgumentException::class.java) { check(grant().put("header", JSONObject().put("Authorization", "changed"))) }
+        assertThrows(IllegalArgumentException::class.java) { check(grant().put("option_values", JSONObject().put("token", "changed"))) }
+    }
+
+    @Test fun eachIntermediateHttpSendRequiresTheCurrentLiveJobAndGrant() {
+        fun allows(source: JSONObject = grant(), selected: String? = "demo",
+                   current: Boolean = true, closed: Boolean = false, cancelled: Boolean = false) =
+            NativeNarrationScriptGrant.permitsHttp(manifest, "demo", JSONArray().put(source).toString(), selected,
+                current, closed, cancelled)
+        assertTrue(allows())
+        assertFalse(allows(current = false))
+        assertFalse(allows(closed = true))
+        assertFalse(allows(cancelled = true))
+        assertFalse(allows(source = rule))
+        assertFalse(allows(selected = "another"))
+        assertFalse(allows(source = grant().put("url", "https://other.example/")))
+        assertFalse(allows(source = grant().put("header", JSONObject().put("Cookie", "changed"))))
+        assertFalse(NativeNarrationScriptGrant.permitsHttp(manifest, "other", JSONArray().put(grant()).toString(),
+            "demo", current = true, closed = false, cancelled = false))
     }
 }

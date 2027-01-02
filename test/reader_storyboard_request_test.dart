@@ -160,7 +160,10 @@ void main() {
         features.generateStoryboardResult(
           bookId: 'book',
           chapterId: 'long',
-          chapter: StoryboardSource('“你好。”' * 2000, const []).forGeneration,
+          chapter: StoryboardSource(
+            '“${'你好。' * 2000}”',
+            const [],
+          ).forGeneration,
           hints: const {},
           canSend: () => true,
           cancellation: token,
@@ -322,6 +325,90 @@ void main() {
       );
     },
   );
+  test(
+    'one oversized paragraph requires consent before any window is sent',
+    () async {
+      await features.saveRoute(
+        ReaderAiFeature.characters,
+        route.copyWith(contextWindow: 4096, outputTokenLimit: 512),
+      );
+      final text = [
+        for (var i = 0; i < 80; i++) '🌙林雨说：“第$i次${'台词' * 30}。”',
+      ].join();
+      final original = StoryboardSource(text, const []).forGeneration;
+      Future<StoryboardResult> run(Future<bool> Function(int, int)? confirm) =>
+          features.generateStoryboardResult(
+            bookId: 'book',
+            chapterId: 'single-paragraph-windows',
+            chapter: original,
+            hints: const {},
+            canSend: () => true,
+            cancellation: token,
+            performanceFields: const {},
+            confirmWindowedRequests: confirm,
+          );
+      for (final confirm in <Future<bool> Function(int, int)?>[
+        null,
+        (_, _) async => false,
+      ]) {
+        await expectLater(
+          run(confirm),
+          throwsA(
+            isA<AiNetworkException>().having(
+              (error) => error.code,
+              'code',
+              'WINDOW_CONSENT_REQUIRED',
+            ),
+          ),
+        );
+        expect(requests, isEmpty);
+      }
+      respond = (_) async {
+        final prompt =
+            jsonDecode(requests.last.last['content'] as String)['紧凑分镜正文']
+                as String;
+        return 'R [["R1","林雨"]]\nA\n${RegExp(r'⟦D([0-9]+)⟧').allMatches(prompt).map((match) => 'D${match[1]}|R1').join('\n')}';
+      };
+      var confirmedWindows = 0;
+      final result = await run((count, maximum) async {
+        expect(requests, isEmpty);
+        expect(count, greaterThan(1));
+        expect(maximum, count);
+        confirmedWindows = count;
+        return true;
+      });
+      expect(requests, hasLength(confirmedWindows));
+      final merged = result.source!;
+      expect(merged.text, text);
+      expect(result.parts, hasLength(original.compactCandidateIndices.length));
+      expect(
+        [
+          for (final index in result.parts.keys)
+            text.substring(merged.units[index].start, merged.units[index].end),
+        ],
+        [
+          for (final index in original.compactCandidateIndices)
+            text.substring(
+              original.units[index].start,
+              original.units[index].end,
+            ),
+        ],
+      );
+      for (final body in bodies) {
+        expect(
+          estimateAiMessagesTokens([
+            for (final message in body['messages'] as List)
+              {
+                'role': message['role'] as String,
+                'content': message['content'] as String,
+              },
+          ]),
+          lessThanOrEqualTo(4096 - 512 - 512),
+        );
+      }
+    },
+  );
+
   test(
     'a cancelled window batch stops before later calls and keeps the prior cache',
     () async {

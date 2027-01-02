@@ -305,7 +305,11 @@ class ReadAloudAutoCast {
       (roles.kindAt(i) == SpeechKind.temporary ? guests : stable).add(name);
     }
     guests.removeAll(stable);
-    final chapter = jsonEncode([roles.chapterId, roles.source.signature]);
+    final chapter = jsonEncode([
+      roles.chapterId,
+      roles.source.signature,
+      roles.storyboardRevision,
+    ]);
     return {
       for (final key in keys)
         key: (

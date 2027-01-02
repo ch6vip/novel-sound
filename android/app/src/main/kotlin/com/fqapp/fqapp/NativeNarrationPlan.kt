@@ -1,13 +1,17 @@
 package com.fqapp.fqapp
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import org.json.JSONObject
 
-/** A committed directory is immutable. A missing chapter prevents handoff. */
+/** Chapters always have a complete fallback. Only an approved live session
+ * can atomically replace the recipes of a not-yet-played chapter. */
 internal class NativeNarrationPlan(root: File, path: String) {
     val directory = File(path).canonicalFile
     val manifest: JSONObject
     val count: Int
+    private val missingBoards = mutableSetOf<Int>()
     init {
         require(directory.parentFile == root.canonicalFile && directory.isDirectory)
         val file = File(directory, "manifest.json")
@@ -33,6 +37,34 @@ internal class NativeNarrationPlan(root: File, path: String) {
     fun chapter(index: Int): NativeNarrationQueue.Chapter {
         require(index in 0 until count)
         val data = JSONObject(File(directory, "$index.json").readText())
+        if (data.optBoolean("needsStoryboard")) missingBoards.add(index)
+        return decode(data)
+    }
+
+    fun needsBoard(index: Int) = index in missingBoards
+
+    fun commitBoard(index: Int, token: Int): Boolean {
+        if (!needsBoard(index)) return false
+        val file = File(directory, "$index.$token.board")
+        require(file.canonicalFile.parentFile == directory && file.length() in 1..(8L * 1024 * 1024))
+        val previous = chapter(index)
+        val data = JSONObject(file.readText())
+        val replacement = decode(data)
+        require(!data.optBoolean("needsStoryboard") && replacement.id == previous.id &&
+            replacement.text == previous.text && replacement.title == previous.title &&
+            replacement.titleEnd == previous.titleEnd && replacement.clips.isNotEmpty())
+        val target = File(directory, "$index.json")
+        // Pre-O Android uses POSIX rename. File.renameTo on Windows, unlike
+        // POSIX, cannot replace an existing file. Never unlink the fallback.
+        if (android.os.Build.VERSION.SDK_INT >= 26 || File.separatorChar == '\\') {
+            Files.move(file.toPath(), target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } else if (!file.renameTo(target)) return false
+        missingBoards.remove(index)
+        return true
+    }
+
+    private fun decode(data: JSONObject): NativeNarrationQueue.Chapter {
         val text = data.getString("text")
         val clips = data.getJSONArray("clips")
         val titleEnd = data.optInt("titleEnd")

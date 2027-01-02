@@ -12,6 +12,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationHttpTest {
+    @Test fun validatedSseMarksArePublishedBeforeTheResponseEnds() = serve { server, url ->
+        val marked = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val observed = java.util.concurrent.atomic.AtomicReference<IntArray?>()
+        val call = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        server.createContext("/live-marks") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { output ->
+                val first = JSONObject().put("audio", Base64.getEncoder().encodeToString(audio.copyOfRange(0, 2)))
+                    .put("chars", org.json.JSONArray(listOf("甲", "乙")))
+                    .put("charStartTimesMs", org.json.JSONArray(listOf(100, 1700)))
+                output.write("data: $first\n\n".toByteArray(Charsets.UTF_8)); output.flush()
+                check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                val last = JSONObject().put("audio", Base64.getEncoder().encodeToString(audio.copyOfRange(2, audio.size)))
+                output.write("data: $last\n\ndata: [DONE]\n\n".toByteArray(Charsets.UTF_8))
+            }
+        }
+        val marks = NativeNarrationSpeechMarks("甲乙") { ready ->
+            if (ready != null) { observed.set(ready); marked.countDown() }
+        }
+        val result = java.util.concurrent.FutureTask {
+            NativeNarrationHttp.fetch(recipe("$url/live-marks").put("timeoutMs", 10_000), marks) { call.set(it) }
+        }
+        val worker = Thread(result).apply { start() }
+        try {
+            assertTrue(marked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse(result.isDone)
+            assertArrayEquals(intArrayOf(100, 1700), observed.get())
+            val timing = NativeNarrationSpeechTiming.create("甲乙", observed.get(), 0)!!
+            assertEquals(1700L, timing.positionMs(1))
+            release.countDown()
+            assertArrayEquals(audio, result.get(5, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            call.get()?.cancel()
+            worker.join(5000)
+            assertFalse(worker.isAlive)
+        }
+    }
+
     @Test fun rawAudioPublishesAfterMimeValidationAndJsonEnvelopesStayOutOfTheSpool() = serve { server, url ->
         val published = mutableListOf<Byte>()
         server.createContext("/json") { exchange ->

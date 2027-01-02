@@ -7,6 +7,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationPlanTest {
+    @Test fun liveBoardCannotChangeBookTextAndOnlyReplacesACompleteChapter() = withPlan { root, dir ->
+        val file = File(dir, "0.json")
+        val pending = JSONObject(file.readText()).put("needsStoryboard", true)
+        file.writeText(pending.toString())
+        val plan = NativeNarrationPlan(root, dir.path)
+        plan.chapter(0)
+        assertTrue(plan.needsBoard(0))
+        val staged = File(dir, "0.7.board")
+        val data = JSONObject(pending.toString()).put("needsStoryboard", false)
+        staged.writeText(data.put("text", "异文").toString())
+        assertThrows(IllegalArgumentException::class.java) { plan.commitBoard(0, 7) }
+        assertEquals("正文", plan.chapter(0).text)
+        data.getJSONArray("clips").getJSONObject(0).put("key", "b".repeat(64))
+        staged.writeText(data.put("text", "正文").toString())
+        assertTrue(plan.commitBoard(0, 7))
+        assertEquals("b".repeat(64), plan.chapter(0).clips.single().key)
+        assertFalse(plan.needsBoard(0))
+        assertFalse(staged.exists())
+        assertFalse(plan.commitBoard(0, 7))
+    }
     private fun withPlan(action: (File, File) -> Unit) {
         val root = Files.createTempDirectory("native-plan").toFile()
         try {

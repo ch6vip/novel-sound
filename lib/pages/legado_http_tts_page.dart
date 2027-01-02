@@ -428,6 +428,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
         final voices = await LegadoTtsScript.voices(
           rule,
           cancellation: request,
+          refresh: true,
         );
         final tone = voices.any((voice) => voice.id == rule.selectedToneId)
             ? rule.selectedToneId
@@ -443,7 +444,10 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
           return;
         }
         _edit(draft);
-        setState(() => _message = '脚本已生成同源请求，发现 ${voices.length} 个音色，未发送网络请求。');
+        setState(
+          () => _message =
+              '脚本验证完成，发现 ${voices.length} 个音色。验证过程可能已请求同源服务，未请求生成的音频地址。',
+        );
       } catch (error) {
         if (mounted && !request.isCancelled) {
           _report(_errorMessage(error));
@@ -513,7 +517,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
           keyboardType: url ? TextInputType.url : TextInputType.multiline,
           decoration: InputDecoration(
             hintText: url ? 'https://…/httpTTS.json' : '粘贴规则对象或数组',
-            helperText: url ? '仅访问公网，来源地址保存在本机供手动刷新。' : '最多 100 条，256 KB',
+            helperText: url ? '仅访问公网，来源地址保存在本机供手动刷新。' : '最多 100 条，1 MB',
             helperMaxLines: 4,
           ),
           onChanged: (text) => input = text,
@@ -556,7 +560,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
         return null;
       }
       if (await file.length() > LegadoHttpTtsRule.maxImportBytes) {
-        throw const FormatException('规则文件不能超过 256 KB');
+        throw const FormatException('规则文件不能超过 1 MB');
       }
       input = await file.readAsString();
     } else {
@@ -974,7 +978,7 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
                 value: _allowsScript,
                 title: const Text('允许执行此朗读脚本'),
                 subtitle: const Text(
-                  '仅使用可信脚本。脚本可读取朗读文本和表演提示，生成同源请求。验证可读取音色，不发送请求。修改后需要重新授权。',
+                  '仅使用可信脚本。脚本可读取朗读文本和表演提示，并请求已授权的同源服务。验证时可能联网读取音色。修改后需要重新授权。',
                 ),
                 onChanged: _busy
                     ? null

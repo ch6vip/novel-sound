@@ -7,10 +7,12 @@ class ReadAloudNativeBackgroundSelection {
   const ReadAloudNativeBackgroundSelection({
     this.castDestination,
     this.storyboardDestination,
+    this.storyboardOnDemand = false,
   });
 
   final PortraitDestination? castDestination;
   final PortraitDestination? storyboardDestination;
+  final bool storyboardOnDemand;
 }
 
 /// Optional selections belong only to this invocation. Dismissing the dialog
@@ -24,6 +26,7 @@ showReadAloudNativeBackgroundConfirmation(
 }) {
   var cast = false;
   var storyboard = false;
+  var onDemand = false;
   return showDialog<ReadAloudNativeBackgroundSelection>(
     context: context,
     builder: (dialog) => StatefulBuilder(
@@ -88,7 +91,7 @@ showReadAloudNativeBackgroundConfirmation(
               Text(
                 '本次最多检查 $chapterCount 章。仅为缺失分镜的章节发送正文、前章末尾、'
                 '已有人物与声音阶段信息。普通章节含重试最多请求 2 次，逐次可能收费，请先检查预算。\n\n'
-                '长章节需分段时，会逐章展示分段数和请求上限，再次确认后才发送。'
+                '准备全书时，长章会逐章展示分段数和请求上限，再次确认后才发送。'
                 '保留已有分镜和手动修改，成功结果立即缓存。'
                 '取消准备或拒绝后续确认会中止本次准备，已成功缓存的分镜保留。',
               ),
@@ -99,8 +102,24 @@ showReadAloudNativeBackgroundConfirmation(
                 controlAffinity: ListTileControlAffinity.leading,
                 title: const Text('仅本次为全书生成缺失分镜'),
                 value: storyboard,
-                onChanged: (value) => update(() => storyboard = value == true),
+                onChanged: (value) => update(() {
+                  storyboard = value == true;
+                  if (!storyboard) onDemand = false;
+                }),
               ),
+              if (storyboard)
+                CheckboxListTile(
+                  key: const ValueKey('read-aloud-native-board-live'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('改为播放时生成，预取下一章'),
+                  subtitle: const Text(
+                    '本次播放允许在后台发送当前章和下一章，包括熄屏期间。暂停会中止请求。'
+                    '长章需另行确认，跳过或失败时沿用原配音。退出后需重新授权。',
+                  ),
+                  value: onDemand,
+                  onChanged: (value) => update(() => onDemand = value == true),
+                ),
             ] else ...[
               const SizedBox(height: 12),
               const Text('此次准备不会生成缺失分镜。'),
@@ -118,13 +137,16 @@ showReadAloudNativeBackgroundConfirmation(
               dialog,
               ReadAloudNativeBackgroundSelection(
                 castDestination: cast ? castDestination : null,
+                storyboardOnDemand: storyboard && onDemand,
                 storyboardDestination: storyboard
                     ? storyboardDestination
                     : null,
               ),
             ),
             child: Text(
-              storyboard
+              onDemand
+                  ? '按播放进度生成'
+                  : storyboard
                   ? cast
                         ? '准备并生成分镜及选音'
                         : '准备并生成分镜'

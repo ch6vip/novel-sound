@@ -41,6 +41,27 @@ void main() {
   }
 
   test(
+    'a mentioned alias survives a crowded roster and recent identities precede older history',
+    () async {
+      final crowded = roles(0, '旧称149说：“你好。”');
+      for (var i = 0; i < 150; i++) {
+        crowded.setIdentity('人物$i', '旧称$i', '');
+      }
+      expect(crowded.speakerHints, hasLength(120));
+      expect(crowded.speakerHints['旧称149'], '人物149');
+      final first = roles(0, '“你好。”');
+      await save(first, 'R [["R1","旧人物"]]\nA\nD1|R1');
+      final recent = roles(1, '“再见。”');
+      await save(recent, 'R [["R1","新人物"]]\nA\nD1|R1');
+      final later = roles(2, '门外没有动静。');
+      await later.load();
+      final names = later.speakerHints.keys.toList();
+      expect(names.indexOf('新人物'), lessThan(names.indexOf('旧人物')));
+      expect(later.draft().speakerHints, later.speakerHints);
+    },
+  );
+
+  test(
     'pending memory includes chapter twelve and expires at thirteen',
     () async {
       final first = roles(0, '林雨又名小雨。她今年二十岁。\n“你好。”');

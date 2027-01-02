@@ -34,6 +34,8 @@ internal class NativeNarrationQueue(
             done(file, null)
             return Cancel {}
         }
+        /** Complete trusted speech marks can locate page edges before EOF. */
+        fun awaitPageTiming(file: File, done: (File?, String?) -> Unit): Cancel = awaitComplete(file, done)
         /** Retain current and next files while pruning the bounded cache. */
         fun retain(keys: Set<String>)
         fun invalidate(key: String) {}
@@ -62,6 +64,7 @@ internal class NativeNarrationQueue(
     private var prefetchGeneration = 0L
     private var closed = false
     private var chapterIndex = 0
+    var boards: NativeNarrationBoards? = null
     private var clipIndex = 0
     private var chapter: Chapter? = null
     private var offsetMs = 0L
@@ -99,7 +102,7 @@ internal class NativeNarrationQueue(
         } else if (!readByPage && pagePause != null) {
             pagePause?.cancel(); pagePause = null
             if (wantPlay && !playing && !loading) pump()
-        } else if (wantPlay && playing && player.durationMs <= 0 && hasInternalPageBoundary()) {
+        } else if (wantPlay && playing && player.durationMs <= 0 && hasInternalPageBoundary() && speechTiming() == null) {
             // A live reflow may introduce a page inside an already growing clip.
             // Keep the played position while waiting for a seekable final file.
             seek(player.positionMs)
@@ -142,21 +145,30 @@ internal class NativeNarrationQueue(
             .filter { it > clip.start && it < clip.end }.toList()
         if (boundaries.isEmpty()) return
         val total = player.durationMs.coerceAtLeast(0)
-        if (total <= 0) {
-            // A growing PCM stream starts before its final duration is known.
-            // Re-arm when synthesis finishes so page pauses also work there.
+        val timing = speechTiming()
+        if (total <= 0 && timing == null) {
+            // An unmarked growing input still needs its actual duration.
             pageBoundary = later(40) { armReadPageBoundary(epoch) }
             return
         }
         val position = player.positionMs.coerceAtLeast(0)
-        val timing = speechTiming()
-        val target = boundaries.asSequence()
+        val edge = boundaries.asSequence()
             .map { boundary ->
-                timing?.positionMs(boundary - clip.start)
-                    ?: (total * (boundary - clip.start) / (clip.end - clip.start))
-            }.firstOrNull { it > position && it < total } ?: return
+                boundary to (timing?.positionMs(boundary - clip.start)
+                    ?: (total * (boundary - clip.start) / (clip.end - clip.start)))
+            }.firstOrNull { (_, target) -> target > position && (total <= 0 || target < total) } ?: return
         fun watch() {
             if (generation != epoch || !wantPlay || !playing || closed || !readByPage) return
+            // A retry can retire marks while this timer is armed. Resolve the
+            // selected UTF-16 edge again instead of using an earlier response.
+            val measured = player.durationMs.coerceAtLeast(0)
+            val currentTiming = speechTiming()
+            if (measured <= 0 && currentTiming == null) {
+                pageBoundary = later(40) { watch() }
+                return
+            }
+            val target = currentTiming?.positionMs(edge.first - clip.start)
+                ?: (measured * (edge.first - clip.start) / (clip.end - clip.start))
             val remaining = target - player.positionMs
             if (remaining > 0) {
                 // Media position advances at the clip's playback speed. The
@@ -177,7 +189,7 @@ internal class NativeNarrationQueue(
                 }
             }
         }
-        pageBoundary = later(((target - position) / 5).coerceIn(1, 40)) { watch() }
+        pageBoundary = later(((edge.second - position) / 5).coerceIn(1, 40)) { watch() }
     }
 
     fun state(): State = State(chapterIndex, clipIndex,
@@ -250,6 +262,7 @@ internal class NativeNarrationQueue(
 
     fun open(index: Int, clip: Int = 0, positionMs: Long = 0, autoplay: Boolean = true) {
         if (closed) return
+        boards?.cancel(unless = if (autoplay) index else -1)
         invalidate()
         currentFile = null
         prepared.clear(); prefetchErrors.clear()
@@ -275,6 +288,7 @@ internal class NativeNarrationQueue(
 
     fun pause() {
         if (closed) return
+        boards?.cancel()
         offsetMs = state().positionMs
         duration = state().durationMs
         wantPlay = false
@@ -337,6 +351,33 @@ internal class NativeNarrationQueue(
                 skipTitleClip()
             }
         } catch (_: Exception) { fail("原生朗读下一章不可用，请重新准备"); return }
+        val gate = boards
+        if (gate != null && gate.pending(chapterIndex)) {
+            // Keep the fallback clip visible and publish loading first. The
+            // service can synchronously pause at a chapter sleep deadline.
+            val epoch = ++generation
+            val requested = chapterIndex
+            val offset = currentClip()!!.start
+            loading = true
+            publish()
+            if (closed || !wantPlay || generation != epoch) return
+            if (gate.request(requested) { applied ->
+                    if (closed || !wantPlay || generation != epoch) return@request
+                    if (applied) {
+                        try {
+                            val updated = load(requested)
+                            chapter = updated
+                            clipIndex = updated.clips.indexOfFirst { it.end > offset }
+                                .takeIf { it >= 0 } ?: updated.clips.size
+                            offsetMs = 0
+                            currentFile = null
+                            prepared.clear()
+                            prefetchErrors.clear()
+                        } catch (_: Exception) { fail("无法读取更新后的朗读计划"); return@request }
+                    }
+                    pump()
+                }) return
+        }
         val clip = currentClip()!!
         audio.retain(prepared.keys + clip.key)
         val epoch = ++generation
@@ -360,7 +401,7 @@ internal class NativeNarrationQueue(
                 if (generation == epoch && wantPlay && !closed) {
                     timeout?.cancel(); timeout = null
                     loading = false; playing = true
-                    if (!completeForPages && player.durationMs <= 0 && hasInternalPageBoundary()) {
+                    if (!completeForPages && player.durationMs <= 0 && hasInternalPageBoundary() && speechTiming() == null) {
                         seek(player.positionMs)
                     } else { publish(); warmNext(); armReadPageBoundary(epoch) }
                 }
@@ -385,10 +426,10 @@ internal class NativeNarrationQueue(
             }) } catch (_: Exception) { if (generation == epoch && !closed) fail("音频播放器无法启动", discardCurrent = true) }
             }
             fun begin() {
-                if (!hasInternalPageBoundary()) { playFile(file); return }
+                if (!hasInternalPageBoundary() || speechTiming() != null) { playFile(file); return }
                 waitingForPages = true
                 var completed = false
-                val handle = try { audio.awaitComplete(file) { complete, failure ->
+                val handle = try { audio.awaitPageTiming(file) { complete, failure ->
                     completed = true
                     if (generation == epoch && wantPlay && !closed) {
                         job = null
@@ -440,7 +481,7 @@ internal class NativeNarrationQueue(
                     item++
                 }
                 else {
-                    if (++index >= chapters) break
+                    if (++index >= chapters || boards?.pending(index) == true) break
                     content = load(index); item = 0
                 }
             }
@@ -457,6 +498,7 @@ internal class NativeNarrationQueue(
 
     private fun warmNext() {
         if (!wantPlay || closed || prefetchSuspended) return
+        if (playing) boards?.request(chapterIndex + 1)
         val depth = if (needsStartup) maxOf(prefetchLimit, startupPrefix().size) else prefetchLimit
         val next = upcoming(depth)
         val keys = next.mapTo(mutableSetOf()) { it.key }
@@ -513,6 +555,7 @@ internal class NativeNarrationQueue(
 
     override fun close() {
         if (closed) return
+        boards?.close()
         pause()
         closed = true
         try { player.close() } finally { audio.close() }

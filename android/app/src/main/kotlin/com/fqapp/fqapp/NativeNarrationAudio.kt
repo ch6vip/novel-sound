@@ -37,14 +37,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
     }
     private val synth = TtsFileSynthesizer.android(context, handler, "native-narration/staging")
     private val scripts = NativeNarrationScripts(context.applicationContext, handler, manifest)
-    private class Streaming(val key: String, val pcm: NativeNarrationGrowingStream, val cancel: NativeNarrationQueue.Cancel) {
-        var published = false
-        var completed = false
-        var file: File? = null
-        var error: String? = null
-        val waiting = mutableListOf<(File?, String?) -> Unit>()
-    }
-    private val streams = mutableMapOf<String, Streaming>()
+    private val streams = mutableMapOf<String, NativeNarrationAudioInput>()
     private val synthesisTasks = ArrayDeque<() -> Unit>()
     private var synthesizing = false
     private val workers = java.util.concurrent.ThreadPoolExecutor(
@@ -70,18 +63,37 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
             return NativeNarrationQueue.Cancel {}
         }
         check(!closed)
-        streams[clip.key]?.takeIf { it.published && it.pcm.file.isFile }?.let {
-            done(it.pcm.file, null)
-            // This is a retained source, not a new synthesis waiter. The queue
-            // disposes handles returned by synchronous cache hits immediately.
-            return NativeNarrationQueue.Cancel {}
+        streams[clip.key]?.let { input ->
+            val reusable = input.reusableFile()
+            if (reusable != null) {
+                done(reusable, null)
+                // A retained source is not a new synthesis waiter.
+                return NativeNarrationQueue.Cancel {}
+            }
+            if (!input.completed) {
+                // A missing/failed spool can still produce its validated final
+                // file. Preserve that producer instead of synthesizing twice.
+                return input.awaitComplete(done)
+            }
+            streams.remove(clip.key)
+            closeStream(input.pcm)
         }
         val cancelled = AtomicBoolean(false)
         val id = UUID.randomUUID().toString()
         val call = java.util.concurrent.atomic.AtomicReference<Call?>()
         val socketCancel = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
         var staged: File? = null
-        var streaming: Streaming? = null
+        var streaming: NativeNarrationAudioInput? = null
+        val marksVersion = java.util.concurrent.atomic.AtomicLong()
+        fun updateSpeechMarks(timing: IntArray?) {
+            val version = marksVersion.incrementAndGet()
+            handler.post {
+                if (version == marksVersion.get() && !cancelled.get() && !closed) {
+                    if (timing == null) speechMarks.remove(clip.key) else speechMarks[clip.key] = timing
+                    streaming?.timingAvailable(timing != null)
+                }
+            }
+        }
         var pendingSynthesis: (() -> Unit)? = null
         var measuredSpeech: NativeNarrationSpeechWindow? = null
         var measuredLufs: Double? = null
@@ -166,13 +178,18 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                 }
                 value = if (encoded) NativeNarrationEncodedStream(file, LIMIT, first)
                     else NativeNarrationPcmStream(file, LIMIT, first)
-                val source = Streaming(clip.key, value, cancel)
+                val source = NativeNarrationAudioInput(clip.key, value, cancel)
                 streaming = source
                 // HTTP producers create their spool on a worker. Only the
                 // platform thread owns the registry and the queue callbacks.
                 handler.post {
                     if (cancelled.get() || closed) closeStream(value)
-                    else streams[clip.key] = source
+                    else {
+                        speechMarks.remove(clip.key)
+                        speechWindows.remove(clip.key)
+                        loudness.remove(clip.key)
+                        streams[clip.key] = source
+                    }
                 }
                 value
             } catch (_: Exception) {
@@ -264,7 +281,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                         val pcm = if (rate in 8_000..192_000 && channels in 1..2 && bits == 16)
                             (newStream() as? NativeNarrationPcmStream)?.also { it.begin(rate, 2, channels) }
                             else if (configuration == null) newStream(encoded = true) else null
-                        val marks = NativeNarrationSpeechMarks(recipe.optString("text"))
+                        val marks = NativeNarrationSpeechMarks(recipe.optString("text"), ::updateSpeechMarks)
                         val bytes = NativeNarrationHttp.fetch(request, marks, onAudio = pcm?.let { value -> { bytes -> value.offer(bytes) } }, streamReady = { pcm?.hasAudio == true }, trackCancel = { action ->
                             socketCancel.set(action)
                             if (cancelled.get()) action()
@@ -283,11 +300,8 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
                             measure(file!!)
                         }
                         val ready = file
-                        val timing = marks.complete()
+                        updateSpeechMarks(marks.complete())
                         handler.post {
-                            if (!cancelled.get() && !closed) {
-                                if (timing == null) speechMarks.remove(clip.key) else speechMarks[clip.key] = timing
-                            }
                             if (ready != null && !cancelled.get() && !closed) pcm?.finish()
                             finish(ready, "朗读请求已取消")
                         }
@@ -346,8 +360,7 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
     }
     private fun prune() {
         // NativeCache includes protected stream-*.part WAV files in its total.
-        val available = (cacheBytes - NativeNarrationCache.dartBytes(dartCache)).coerceAtLeast(0)
-        NativeNarrationCache.prune(root, available).forEach { entry ->
+        NativeNarrationCache.prune(root, cacheBytes, externalRoot = dartCache).forEach { entry ->
             if (entry.substringBeforeLast('/', "") != scope) return@forEach
             val key = entry.substringAfterLast('/')
             speechMarks.remove(key); speechWindows.remove(key); loudness.remove(key)
@@ -375,23 +388,24 @@ internal class NativeNarrationAudio(context: Context, private val handler: Handl
         }
         return awaitStreamingFile(file, done)
     }
+    override fun awaitPageTiming(file: File, done: (File?, String?) -> Unit): NativeNarrationQueue.Cancel {
+        val stream = streams.values.firstOrNull { it.pcm.file == file }
+        return stream?.awaitPageTiming(done) ?: awaitComplete(file, done)
+    }
     /** Decoder failures can retry the complete validated file once it is ready. */
     fun awaitStreamingFile(file: File, result: (File?, String?) -> Unit): NativeNarrationQueue.Cancel {
         val stream = streams.values.firstOrNull { it.pcm.file == file }
-        if (stream == null) result(null, "系统语音流已释放")
-        else if (stream.completed) result(stream.file, stream.error)
-        else stream.waiting.add(result)
-        return NativeNarrationQueue.Cancel { stream?.waiting?.remove(result) }
+        if (stream != null) return stream.awaitComplete(result)
+        result(null, "系统语音流已释放")
+        return NativeNarrationQueue.Cancel {}
     }
-    private fun completeStreaming(stream: Streaming, file: File?, error: String?) {
+    private fun completeStreaming(stream: NativeNarrationAudioInput, file: File?, error: String?) {
         if (stream.completed) return
-        stream.completed = true; stream.file = file; stream.error = error
-        val listeners = stream.waiting.toList(); stream.waiting.clear()
         if (!stream.published) {
             if (streams[stream.key] === stream) streams.remove(stream.key)
             closeStream(stream.pcm)
         }
-        listeners.forEach { it(file, error) }
+        stream.complete(file, error)
     }
     private fun closeStream(pcm: NativeNarrationGrowingStream) {
         try { pcm.close() } finally { NativeNarrationCache.releaseStream(pcm.file) }

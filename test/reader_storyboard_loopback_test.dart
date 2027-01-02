@@ -120,6 +120,30 @@ class _NativeStoryboardPlan {
       if (call.method == 'nativeNarrationCommand') {
         final args = call.arguments as Map;
         if (args['owner'] != fixture._nativeState?['owner']) return false;
+        if (args['action'].toString().startsWith('board')) {
+          final state = fixture._nativeState!;
+          if (args['action'] == 'boardStop') {
+            state.remove('boardToken');
+            state.remove('boardChapter');
+            state['boardComplete'] = true;
+            return true;
+          }
+          final index = args['chapter'];
+          final request = args['clip'];
+          if (state['boardToken'] != request ||
+              state['boardChapter'] != index) {
+            return false;
+          }
+          if (args['action'] == 'boardReady') {
+            final path = state['plan'];
+            await File(
+              '$path/$index.$request.board',
+            ).rename('$path/$index.json');
+            state['boardRevision'] = request;
+          }
+          state.remove('boardToken');
+          state.remove('boardChapter');
+        }
         if (args['action'] == 'pause') {
           fixture._nativeState!['wantPlay'] = false;
         }
@@ -1045,6 +1069,104 @@ void main() {
             await root.delete(recursive: true);
           }
         }
+      },
+    );
+  }
+
+  for (final revoke in [false, true]) {
+    test(
+      'live boards defer until play, limit lookahead and guard revocation $revoke',
+      () async {
+        final bookId = 'live-boards-$revoke';
+        final texts = ['林雨说：“首章。”', '“接着说。”', '“第三章。”'];
+        final roles = await createRoles(bookId);
+        roles.bindVoice('林雨', 'live-voice');
+        await roles.save();
+        await settings.setBookOverride(bookId, 'bookTokenLimit', 1000000);
+        final fixture = await _NativeStoryboardPlan.create(bookId, texts);
+        addTearDown(fixture.close);
+        final playback = fixture.playback;
+        reply = (request, body) async => respond(request, compactReply(body));
+        final destination = await playback.planStoryboardDestination();
+        expect(destination, isNotNull);
+        await playback.prepareNativeBackground(
+          autoplay: false,
+          storyboardDestination: destination,
+          storyboardOnDemand: true,
+        );
+        final plan = await fixture.plan();
+        _expectNativePlanHasNoAiCredentials(plan.contents, server.port);
+        expect(
+          plan.chapters.every((chapter) => chapter['needsStoryboard'] == true),
+          isTrue,
+        );
+        expect(received, isEmpty);
+        final state = fixture._nativeState!;
+        final options = fixture.nativeCalls
+            .singleWhere((c) => c.method == 'nativeNarrationStart')
+            .arguments['options'];
+        expect(options['boardSession'], state['owner']);
+        expect(plan.contents.join(), isNot(contains('boardSession')));
+        Future<void> request(int index, int token, String action) async {
+          state.addAll({'boardChapter': index, 'boardToken': token});
+          for (var n = 0; n < 120 && state['boardToken'] != null; n++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect(state['boardToken'], isNull);
+          final done = fixture.nativeCalls.lastWhere(
+            (c) => c.method == 'nativeNarrationCommand',
+          );
+          expect(done.arguments['action'], action);
+          expect(done.arguments['chapter'], index);
+        }
+
+        await playback.resume();
+        await request(0, 1, 'boardReady');
+        expect(received, hasLength(1));
+        final first = await fixture.plan();
+        expect(first.chapters.first['needsStoryboard'], isNull);
+        expect(
+          jsonEncode(first.chapters.first['clips']),
+          contains('live-voice'),
+        );
+        if (revoke) {
+          await settings.setBookOverride(bookId, 'enabled', false);
+          await settings.setBookOverride(bookId, 'enabled', true);
+        }
+        if (revoke) {
+          for (var n = 0; n < 60 && state['boardComplete'] != true; n++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect(state['boardComplete'], isTrue);
+          expect(
+            fixture.nativeCalls.where(
+              (call) =>
+                  call.method == 'nativeNarrationCommand' &&
+                  call.arguments['action'] == 'boardStop',
+            ),
+            hasLength(1),
+          );
+        } else {
+          await request(1, 2, 'boardReady');
+        }
+        expect(received, hasLength(revoke ? 1 : 2));
+        if (!revoke) {
+          final prompt =
+              jsonDecode(
+                    (received.last['messages'] as List).last['content']
+                        as String,
+                  )
+                  as Map;
+          expect(prompt['前章末尾（仅供衔接）'], contains('首章'));
+        }
+        state.addAll({'boardChapter': 2, 'boardToken': 3});
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        expect(received, hasLength(revoke ? 1 : 2));
+        expect((await fixture.plan()).chapters.last['needsStoryboard'], isTrue);
+        expect(
+          await StoryboardCache.chapters(bookId),
+          hasLength(revoke ? 1 : 2),
+        );
       },
     );
   }

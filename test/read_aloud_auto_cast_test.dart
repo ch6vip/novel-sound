@@ -409,6 +409,91 @@ void main() {
     expect(h.requests, 514);
   });
 
+  Future<void> regenerateGuest(
+    _Harness harness, {
+    bool temporary = true,
+  }) async {
+    final roles = harness.saved;
+    roles.manual.clear();
+    final source = roles.generationSource;
+    final result = source.decodeResult(
+      'R [["R1","${temporary ? '临时：' : ''}店员"]]\nA\nD1|R1',
+      performanceFields: const {},
+    );
+    await roles.storyboardCache.save(result.source ?? source, result.parts);
+    await roles.reloadStoryboard();
+  }
+
+  test(
+    'regenerating a guest retires its pending choice even when every word is unchanged',
+    () async {
+      final harness = _Harness(ReadAloudAutoCast(), names: ['店员']);
+      await regenerateGuest(harness);
+      final oldRevision = harness.saved.storyboardRevision;
+      final entered = Completer<ReadAloudCastingRequest>();
+      final reply = Completer<_Choices>();
+      harness.onRequest = (request) {
+        entered.complete(request);
+        return reply.future;
+      };
+      final pending = harness.assign();
+      final request = await entered.future;
+      await regenerateGuest(harness);
+      expect(harness.saved.storyboardRevision, isNot(oldRevision));
+      reply.complete(_Harness.choices(request));
+      expect((await pending).assigned, 0);
+      expect(harness.saves, 0);
+      expect(harness.saved.roleVoice('店员'), isNull);
+      harness.onRequest = null;
+      expect((await harness.assign()).assigned, 1);
+      expect(harness.requests, 2);
+    },
+  );
+
+  test(
+    'a promoted guest cannot inherit a late automatic choice for its former identity',
+    () async {
+      final harness = _Harness(ReadAloudAutoCast(), names: ['店员']);
+      await regenerateGuest(harness);
+      final entered = Completer<ReadAloudCastingRequest>();
+      final reply = Completer<_Choices>();
+      harness.onRequest = (request) {
+        entered.complete(request);
+        return reply.future;
+      };
+      final pending = harness.assign();
+      final request = await entered.future;
+      await regenerateGuest(harness, temporary: false);
+      expect(harness.saved.kindAt(0), SpeechKind.dialogue);
+      reply.complete(_Harness.choices(request));
+      expect((await pending).assigned, 0);
+      expect(harness.saves, 0);
+      expect(harness.saved.roleVoice('店员'), isNull);
+      harness.onRequest = null;
+      expect((await harness.assign()).assigned, 1);
+      expect(harness.requests, 2);
+    },
+  );
+
+  test(
+    'regenerated guests have independent omission memory without bypassing consent',
+    () async {
+      final harness = _Harness(ReadAloudAutoCast(), names: ['店员']);
+      await regenerateGuest(harness);
+      harness.onRequest = (_) async => {};
+      await harness.assign();
+      expect((await harness.assign()).status, ReadAloudAutoCastStatus.blocked);
+      await regenerateGuest(harness);
+      harness.allowed = false;
+      expect((await harness.assign()).status, ReadAloudAutoCastStatus.disabled);
+      expect(harness.requests, 1);
+      harness.allowed = true;
+      harness.onRequest = null;
+      expect((await harness.assign()).assigned, 1);
+      expect(harness.requests, 2);
+    },
+  );
+
   test(
     'authorization is checked again after waiting behind another demand',
     () async {

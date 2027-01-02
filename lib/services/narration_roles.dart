@@ -80,6 +80,10 @@ class NarrationRoles {
     position,
   );
   Map<int, StoryPart>? storyboard;
+
+  /// Temporary speakers belong to this exact cached attribution, including
+  /// regenerations whose text and candidate coordinates remain unchanged.
+  String get storyboardRevision => _cacheRevision ?? source.signature;
   Map<int, StoryPerformance> performances = const {};
   List<StoryScene> _scenes = const [];
 
@@ -390,6 +394,7 @@ class NarrationRoles {
 
   final _storyNames = <String>{};
   final _storyAliases = <String, String>{};
+  final _storyLastSeen = <String, StoryPosition>{};
   final castingProfiles = <String, StorySpeakerProfile>{};
   final _chapterVoiceHints = <String, StorySpeakerProfile>{};
   String? _cacheRevision;
@@ -420,6 +425,7 @@ class NarrationRoles {
     final oldRevision = _cacheRevision;
     _storyNames.clear();
     _storyAliases.clear();
+    _storyLastSeen.clear();
     castingProfiles.clear();
     _chapterVoiceHints.clear();
     _inactiveAutomaticNames.clear();
@@ -459,6 +465,7 @@ class NarrationRoles {
     for (final chapter in eligible) {
       for (final name in chapterNames(chapter)) {
         latest[name] = chapter.position.chapter;
+        _storyLastSeen[name] = chapter.position;
         if (chapter.identityState(name) == StoryIdentityState.stable) {
           stable.add(name);
         }
@@ -1505,6 +1512,7 @@ class NarrationRoles {
         ..remembered.addAll(remembered)
         .._storyNames.addAll(_storyNames)
         .._storyAliases.addAll(_storyAliases)
+        .._storyLastSeen.addAll(_storyLastSeen)
         ..castingProfiles.addAll(castingProfiles)
         .._chapterVoiceHints.addAll(_chapterVoiceHints)
         .._cacheRevision = _cacheRevision
@@ -1513,12 +1521,31 @@ class NarrationRoles {
         ..manual.addAll(manual)
         ..inferred.addAll(inferred);
 
-  Map<String, String> get speakerHints => {
-    ...Map.fromEntries(_storyAliases.entries.take(40)),
-    ...Map.fromEntries(aliases.entries.take(40)),
-    for (final name in cast.where((n) => n != fallback).take(40))
-      name: canonical(name),
-  };
+  Map<String, String> get speakerHints {
+    final candidates = <String, String>{
+      ..._storyAliases,
+      ...aliases,
+      for (final name in cast.where((n) => n != fallback))
+        name: canonical(name),
+    };
+    final order = {for (final (i, key) in candidates.keys.indexed) key: i};
+    int relevance(MapEntry<String, String> entry) => text.contains(entry.key)
+        ? 0
+        : text.contains(entry.value)
+        ? 1
+        : 2;
+    final sorted = candidates.entries.toList()
+      ..sort((a, b) {
+        final relevant = relevance(a).compareTo(relevance(b));
+        if (relevant != 0) return relevant;
+        final left = _storyLastSeen[a.value], right = _storyLastSeen[b.value];
+        final chapter = (right?.chapter ?? -1).compareTo(left?.chapter ?? -1);
+        if (chapter != 0) return chapter;
+        final base = (right?.base ?? -1).compareTo(left?.base ?? -1);
+        return base != 0 ? base : order[a.key]!.compareTo(order[b.key]!);
+      });
+    return Map.fromEntries(sorted.take(120));
+  }
 
   Map<int, String> get contexts {
     final result = <int, String>{};

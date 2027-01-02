@@ -17,6 +17,8 @@ class NativeNarrationReadingTest {
         var mediaDuration = 1000L
         var starts = 0
         var useMarks = true
+        var marksBeforeComplete = false
+        var speechStarts: IntArray? = null
         var waitForComplete = false
         var completeRequests = 0
         var completeCancelled = 0
@@ -48,8 +50,8 @@ class NativeNarrationReadingTest {
                 }
             }
             override fun timing(clip: NativeNarrationQueue.Clip, text: String, durationMs: Long) =
-                if (useMarks) NativeNarrationSpeechTiming.create(text,
-                    IntArray(NativeNarrationSpeechMarks.spokenOffsets(text).size) { it * 100 }, durationMs) else null
+                if (useMarks && (!waitForComplete || marksBeforeComplete)) NativeNarrationSpeechTiming.create(text,
+                    speechStarts ?: IntArray(NativeNarrationSpeechMarks.spokenOffsets(text).size) { it * 100 }, durationMs) else null
             override fun close() {}
         }
         val queue = NativeNarrationQueue(content.size, content::get, audio, player, { delay, run ->
@@ -66,6 +68,12 @@ class NativeNarrationReadingTest {
         }
         fun finishAudio() {
             waitForComplete = false
+            val callback = checkNotNull(completeCallback)
+            completeCallback = null
+            callback(file, null)
+        }
+        fun publishTiming() {
+            marksBeforeComplete = true
             val callback = checkNotNull(completeCallback)
             completeCallback = null
             callback(file, null)
@@ -162,6 +170,7 @@ class NativeNarrationReadingTest {
 
     @Test fun growingAudioArmsPagePausesWhenItsDurationBecomesAvailable() {
         val f = Fixture(listOf(chapter("a")))
+        f.useMarks = false
         f.mediaDuration = 0
         f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
         f.queue.open(0, clip = 1)
@@ -171,20 +180,112 @@ class NativeNarrationReadingTest {
         f.mediaDuration = 1000
         f.position = 100
         f.runBoundary()
-        f.position = 400
+        f.position = 500
         f.runBoundary()
         assertFalse(f.queue.state().playing)
-        assertEquals(400L, f.queue.state().positionMs)
+        assertEquals(500L, f.queue.state().positionMs)
         val obtains = f.requests.size
         f.runTimer(180)
         assertTrue(f.queue.state().playing)
-        assertEquals(400L, f.position)
+        assertEquals(500L, f.position)
         assertEquals(obtains, f.requests.size)
         f.queue.close()
     }
 
+    @Test fun completeMarksPauseAnUnknownDurationStreamAtTheExactPageTime() {
+        val f = Fixture(listOf(chapter("a")))
+        f.waitForComplete = true; f.marksBeforeComplete = true; f.mediaDuration = 0
+        f.speechStarts = intArrayOf(100, 200, 300, 400, 1800, 1900, 2000, 2100)
+        f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
+        f.queue.open(0, clip = 1)
+        assertEquals(1, f.starts)
+        assertEquals(0, f.completeRequests)
+        f.position = 500; f.runBoundary()
+        assertTrue(f.queue.state().playing)
+        assertEquals(6, f.queue.currentTextOffset())
+        f.position = 1800; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        assertTrue(f.queue.state().wantPlay)
+        assertEquals(1800L, f.queue.state().positionMs)
+        val obtains = f.requests.size
+        f.runTimer(180)
+        assertTrue(f.queue.state().playing)
+        assertEquals(1800L, f.position)
+        assertEquals(obtains, f.requests.size)
+        assertEquals(0, f.completeRequests)
+        f.queue.close()
+    }
+
+    @Test fun marksArrivingDuringPagePreparationStartPlaybackBeforeTheFinalFile() {
+        val f = Fixture(listOf(chapter("a")))
+        f.waitForComplete = true; f.mediaDuration = 0
+        f.speechStarts = intArrayOf(100, 200, 300, 400, 1800, 1900, 2000, 2100)
+        f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
+        f.queue.open(0, clip = 1)
+        assertTrue(f.queue.state().loading)
+        assertEquals(0, f.starts)
+        assertEquals(1, f.completeRequests)
+        f.publishTiming()
+        assertTrue(f.waitForComplete)
+        assertTrue(f.queue.state().playing)
+        assertEquals(1, f.starts)
+        f.position = 1800; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        assertEquals(1800L, f.queue.state().positionMs)
+        f.queue.close()
+    }
+
+    @Test fun liveReflowUsesAvailableMarksWithoutReopeningTheGrowingDecoder() {
+        val f = Fixture(listOf(chapter("a")))
+        f.waitForComplete = true; f.marksBeforeComplete = true; f.mediaDuration = 0
+        f.speechStarts = intArrayOf(100, 200, 300, 400, 1800, 1900, 2000, 2100)
+        f.queue.open(0, clip = 1)
+        f.position = 500
+        f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
+        assertEquals(1, f.starts)
+        assertEquals(0, f.completeRequests)
+        assertTrue(f.queue.state().playing)
+        f.position = 1800; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        f.queue.close()
+    }
+
+    @Test fun aRetiredMarkVersionCannotPauseAtItsOldPageTime() {
+        val f = Fixture(listOf(chapter("a")))
+        f.mediaDuration = 0
+        f.speechStarts = intArrayOf(100, 200, 300, 400, 1800, 1900, 2000, 2100)
+        f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
+        f.queue.open(0, clip = 1)
+        f.useMarks = false
+        f.position = 1800; f.runBoundary()
+        assertTrue(f.queue.state().playing)
+        f.speechStarts = intArrayOf(100, 200, 300, 400, 2200, 2300, 2400, 2500)
+        f.useMarks = true
+        f.runBoundary()
+        assertTrue(f.queue.state().playing)
+        f.position = 2200; f.runBoundary()
+        assertFalse(f.queue.state().playing)
+        assertEquals(2200L, f.queue.state().positionMs)
+        f.queue.close()
+    }
+
+    @Test fun closingTheQueueCancelsPageTimingAndIgnoresALateMarkCallback() {
+        val f = Fixture(listOf(chapter("a")))
+        f.waitForComplete = true; f.mediaDuration = 0
+        f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
+        f.queue.open(0, clip = 1)
+        val stale = checkNotNull(f.completeCallback)
+        f.queue.close()
+        assertEquals(1, f.completeCancelled)
+        f.marksBeforeComplete = true
+        stale(f.file, null)
+        assertEquals(0, f.starts)
+        assertFalse(f.queue.state().wantPlay)
+    }
+
     @Test fun manualPauseCancelsWaitingForGrowingAudioDuration() {
         val f = Fixture(listOf(chapter("a")))
+        f.useMarks = false
         f.mediaDuration = 0
         f.queue.updateReadingOptions(true, false, "a", listOf(3 until 7, 7 until 11))
         f.queue.open(0, clip = 1)

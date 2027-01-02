@@ -10,8 +10,12 @@ import 'package:flutter/services.dart';
 import 'package:js_interpreter/js_interpreter.dart';
 
 import 'backend_transport.dart';
+import 'legado_charset.dart';
 import 'legado_http_tts_catalog.dart';
 import 'legado_http_tts_rule.dart';
+import 'legado_http_tts_synthesizer.dart';
+import 'legado_js_engine.dart' show LegadoJsEngine;
+import 'legado_tts_script_bridge.dart';
 
 class LegadoTtsScriptOption {
   const LegadoTtsScriptOption({
@@ -109,19 +113,71 @@ class LegadoTtsScriptOption {
   }
 }
 
-/// Run only user-approved scripts. This isolate has no application channels,
-/// module loader, HTTP client, book store, or native Java bridge.
-Future<void> _evaluate(SendPort reply) async {
+/// Run only user-approved scripts. The disposable isolate has no application
+/// channels, module loader, HTTP client, book store or native Java objects.
+/// Network helpers use a bounded RPC to the owner, which validates every send.
+Future<void> _evaluate(
+  ({SendPort reply, String script, Map<String, String> engine}) job,
+) async {
+  final reply = job.reply;
   final inbox = ReceivePort();
+  final ready = Completer<Map>();
+  final pending = <int, Completer<dynamic>>{};
+  var nextRequest = 0;
   try {
     final js = JSInterpreter();
     js.setModuleLoader((_) async => throw UnsupportedError('module'));
-    // Initialise the parser and JSON builtins before accepting user code.
-    // Slow cold starts must not consume the script's execution deadline.
-    js.eval('JSON.stringify(JSON.parse("[]"))');
+    js.registerGlobal('require', JSUndefined.instance);
+    inbox.listen((event) {
+      if (event is! Map) return;
+      if (event['code'] is String && !ready.isCompleted) {
+        ready.complete(event);
+      } else if (event['rpc'] == 'response' && event['id'] is int) {
+        final result = pending.remove(event['id']);
+        if (event['error'] == true) {
+          result?.completeError(StateError('TTS network request failed'));
+        } else {
+          result?.complete(event['value']);
+        }
+      }
+    });
+    LegadoTtsScriptBridge.install(js);
+    js.onMessage('__tts_http', (dynamic request) {
+      // The interpreter passes message arguments as a list, including a
+      // single object argument. No arbitrary message shape is accepted.
+      if (request is List && request.length == 1) request = request.single;
+      if (nextRequest >= 8 || request is! Map) {
+        throw const FormatException('TTS request limit');
+      }
+      final id = nextRequest++;
+      final result = pending[id] = Completer<dynamic>();
+      reply.send({'rpc': 'http', 'id': id, 'request': request});
+      return result.future;
+    });
+    js.eval(legadoTtsScriptNetworkBootstrap);
+    // Initialize the async interpreter and tokenize under the startup
+    // deadline. No user JS runs until the owner starts the execution timer.
+    await js.evalAsync(
+      '(async function(){return JSON.stringify(JSON.parse("[]"))})()',
+    );
+    js.setGlobal('__ttsEngine', job.engine);
+    js.eval('''
+var source = {
+  getKey: function(){return 'ttsEngineV2:' + __ttsEngine.id;},
+  getTag: function(){return __ttsEngine.name;}
+};
+var sourceApi = source;
+var baseUrl = source.getKey();
+''');
+    final script = LegadoJsEngine.liftAsyncHostCalls(
+      job.script,
+      javaGetIsHttp: true,
+    );
     reply.send(inbox.sendPort);
-    final source = await inbox.first as String;
-    final result = js.eval(source);
+    final source = await ready.future;
+    final result = await js.evalAsync(
+      '(async function(){\n$script\n${source['code']}',
+    );
     if (result is JSString && result.value.length <= 256 * 1024) {
       reply.send(result.value);
       return;
@@ -138,10 +194,18 @@ class LegadoTtsScript {
   static final _optionDefinitions = <String, List<LegadoTtsScriptOption>>{};
   static final _generatedNumbers = <String, String>{};
   static Future<Map<String, String>>? _appIdentity;
+  static final _networkApproval = Object();
+  static final _voiceClock = Stopwatch()..start();
+  static final _voiceCatalogs =
+      <String, ({int until, List<HttpTtsOption> voices})>{};
+  static var _voiceEpoch = 0;
 
   static String _scriptKey(LegadoHttpTtsRule rule) => sha256
       .convert(utf8.encode(jsonEncode([rule.id, rule.script])))
       .toString();
+
+  static String _optionKey(LegadoHttpTtsRule rule) =>
+      sha256.convert(utf8.encode(jsonEncode(rule.toJson()))).toString();
 
   static Future<Map<String, String>> _readAppIdentity() async {
     try {
@@ -199,21 +263,23 @@ class LegadoTtsScript {
     String function,
     List<Object?> args, {
     BackendRequest? cancellation,
+    Map<String, String>? resolvedOptions,
   }) async {
     if (!rule.scriptAllowed || rule.script.isEmpty) {
       throw const FormatException('请先在朗读规则中允许执行此脚本并保存');
     }
+    rule.validate();
     if (cancellation?.isCancelled == true) {
       throw BackendRequestAborted('朗读请求已取消');
     }
     final effective = function == 'options'
         ? const <String, String>{}
-        : await _effectiveOptions(rule, cancellation: cancellation);
+        : resolvedOptions ??
+              await _effectiveOptions(rule, cancellation: cancellation);
     final source =
         '''
-(function() {
-${rule.script}
-var __settings = typeof options === "function" ? options() : [];
+if(${jsonEncode(function)} === "options") {
+var __settings = typeof options === "function" ? await options() : [];
 if(typeof __settings === "string") __settings = JSON.parse(__settings);
 if(!Array.isArray(__settings) || __settings.length > 128) throw new Error("invalid options");
 var __keys = Object.create(null);
@@ -222,23 +288,25 @@ for(var n=0; n<__settings.length; n++){
   if(!setting || typeof setting.key!=="string" || !setting.key.trim() || setting.key.length>256 || __keys[setting.key]) throw new Error("invalid option key");
   __keys[setting.key]=true;
 }
-if(${jsonEncode(function)} === "options") return JSON.stringify(__settings);
-var __opts = Object.create(null);
-for(var i=0; i<__settings.length; i++){
-  var item=__settings[i];
-  __opts[item.key] = String(item.defaultValue ?? item.default_value ?? item.default ?? "");
+return JSON.stringify(__settings);
 }
+var __opts = Object.create(null);
 var __input = JSON.parse(${jsonEncode(jsonEncode(effective))});
 Object.keys(__input).forEach(function(key){__opts[key]=__input[key];});
 var __args = JSON.parse(${jsonEncode(jsonEncode(args))});
 __args.splice(__args.length-1,0,__opts);
-var __value = typeof $function==="function" ? $function.apply(null,__args) : null;
+var __value = typeof $function==="function" ? await $function.apply(null,__args) : null;
 return JSON.stringify(__value);
 })()
 ''';
     final port = ReceivePort();
     final result = Completer<dynamic>();
+    final requestCancellation = BackendRequest();
+    final cpu = Stopwatch();
+    SendPort? workerPort;
+    var requests = 0, waiting = 0;
     void abort() {
+      requestCancellation.cancel();
       if (!result.isCompleted) {
         result.completeError(BackendRequestAborted('朗读请求已取消'));
       }
@@ -246,14 +314,74 @@ return JSON.stringify(__value);
 
     Isolate? worker;
     Timer? deadline;
+    Timer? networkDeadline;
     void expire(String message) {
       if (!result.isCompleted) result.completeError(FormatException(message));
+    }
+
+    void resumeCpu() {
+      if (result.isCompleted || waiting != 0) return;
+      final remaining = const Duration(seconds: 2) - cpu.elapsed;
+      if (remaining <= Duration.zero) {
+        expire('朗读脚本执行超时');
+        return;
+      }
+      cpu.start();
+      deadline = Timer(remaining, () => expire('朗读脚本执行超时'));
+    }
+
+    Future<void> exchange(Map event) async {
+      try {
+        final id = event['id'];
+        final request = event['request'];
+        if (id is! int || request is! Map || ++requests > 8) {
+          throw const FormatException('朗读脚本联网请求过多');
+        }
+        final approval =
+            Zone.current[_networkApproval] as Future<bool> Function()?;
+        Future<void> approve() async {
+          if (result.isCompleted || requestCancellation.isCancelled) {
+            throw BackendRequestAborted('朗读请求已取消');
+          }
+          if (approval != null && !await approval()) {
+            throw const FormatException('朗读脚本许可已撤销');
+          }
+          if (result.isCompleted || requestCancellation.isCancelled) {
+            throw BackendRequestAborted('朗读请求已取消');
+          }
+        }
+
+        Map<String, dynamic> response;
+        try {
+          response = await LegadoHttpTtsSynthesizer().scriptTextRequest(
+            rule: rule,
+            request: request,
+            cancellation: requestCancellation,
+            beforeSend: approve,
+          );
+        } on LegadoTtsScriptNetworkException {
+          await approve();
+          workerPort?.send({'rpc': 'response', 'id': id, 'error': true});
+          return;
+        }
+        await approve();
+        workerPort?.send({'rpc': 'response', 'id': id, 'value': response});
+      } catch (error, stack) {
+        if (!result.isCompleted) result.completeError(error, stack);
+      } finally {
+        waiting--;
+        if (waiting == 0) resumeCpu();
+      }
     }
 
     try {
       worker = await Isolate.spawn(
         _evaluate,
-        port.sendPort,
+        (
+          reply: port.sendPort,
+          script: rule.script,
+          engine: {'id': rule.id, 'name': rule.name},
+        ),
         onExit: port.sendPort,
         onError: port.sendPort,
       );
@@ -261,12 +389,20 @@ return JSON.stringify(__value);
       port.listen((event) {
         if (result.isCompleted) return;
         if (event is SendPort) {
+          workerPort = event;
           deadline?.cancel();
-          deadline = Timer(
-            const Duration(seconds: 2),
-            () => expire('朗读脚本执行超时'),
+          resumeCpu();
+          event.send({'code': source});
+        } else if (event is Map && event['rpc'] == 'http') {
+          if (waiting++ == 0) {
+            cpu.stop();
+            deadline?.cancel();
+          }
+          networkDeadline ??= Timer(
+            Duration(milliseconds: rule.timeoutMs),
+            () => expire('朗读脚本联网超时'),
           );
-          event.send(source);
+          unawaited(exchange(event));
         } else {
           result.complete(event);
         }
@@ -285,6 +421,8 @@ return JSON.stringify(__value);
       return value;
     } finally {
       deadline?.cancel();
+      networkDeadline?.cancel();
+      requestCancellation.cancel();
       cancellation?.unregister(abort);
       worker?.kill(priority: Isolate.immediate);
       port.close();
@@ -333,16 +471,67 @@ return JSON.stringify(__value);
   static Future<List<HttpTtsOption>> voices(
     LegadoHttpTtsRule rule, {
     BackendRequest? cancellation,
+    bool refresh = false,
   }) async {
-    final result = await _call(rule, 'voices', [
-      await _context(rule),
-    ], cancellation: cancellation);
-    if (result == null) {
-      return rule.speakers;
+    if (!rule.scriptAllowed || rule.script.isEmpty) {
+      throw const FormatException('请先在朗读规则中允许执行此脚本并保存');
     }
-    return HttpTtsOption.parse({
-      'voices': result is Map ? result['voices'] : result,
-    }, speaker: true);
+    rule.validate();
+    void checkCancelled() {
+      if (cancellation?.isCancelled == true) {
+        throw BackendRequestAborted('朗读请求已取消');
+      }
+    }
+
+    checkCancelled();
+    final approval = Zone.current[_networkApproval] as Future<bool> Function()?;
+    if (approval != null && !await approval()) {
+      throw const FormatException('朗读脚本许可已撤销');
+    }
+    checkCancelled();
+    // NG lists the engine catalog outside any synthesis cue. The complete
+    // persisted definition isolates options, headers, grants and selections.
+    // Per-clip expressions never change the engine's catalog context.
+    final context = await _context(rule.copyWith(expression: const {}));
+    final key = sha256
+        .convert(utf8.encode(jsonEncode([rule.toJson(), context])))
+        .toString();
+    final now = _voiceClock.elapsedMilliseconds;
+    _voiceCatalogs.removeWhere((_, value) => value.until <= now);
+    final cached = _voiceCatalogs.remove(key);
+    if (!refresh && cached != null) {
+      _voiceCatalogs[key] = cached;
+      if (approval != null && !await approval()) {
+        throw const FormatException('朗读脚本许可已撤销');
+      }
+      checkCancelled();
+      return cached.voices;
+    }
+    final epoch = refresh ? ++_voiceEpoch : _voiceEpoch;
+    final result = await _call(rule, 'voices', [
+      context,
+    ], cancellation: cancellation);
+    if (approval != null && !await approval()) {
+      throw const FormatException('朗读脚本许可已撤销');
+    }
+    checkCancelled();
+    final catalog = result == null
+        ? rule.speakers
+        : HttpTtsOption.parse({
+            'voices': result is Map ? result['voices'] : result,
+          }, speaker: true);
+    if (epoch == _voiceEpoch) {
+      if (_voiceCatalogs.length >= 16) {
+        _voiceCatalogs.remove(_voiceCatalogs.keys.first);
+      }
+      _voiceCatalogs[key] = (
+        until:
+            _voiceClock.elapsedMilliseconds +
+            const Duration(minutes: 5).inMilliseconds,
+        voices: List.unmodifiable(catalog),
+      );
+    }
+    return catalog;
   }
 
   static Future<List<LegadoTtsScriptOption>> options(
@@ -355,7 +544,8 @@ return JSON.stringify(__value);
     if (cancellation?.isCancelled == true) {
       throw BackendRequestAborted('朗读请求已取消');
     }
-    final key = _scriptKey(rule);
+    rule.validate();
+    final key = _optionKey(rule);
     final cached = _optionDefinitions.remove(key);
     if (cached != null) {
       _optionDefinitions[key] = cached;
@@ -375,10 +565,14 @@ return JSON.stringify(__value);
   /// Never serialize a grant. Android verifies the current local grant and
   /// source definition before and after each evaluation.
   static Future<Map<String, Object>> backgroundSettings(
-    LegadoHttpTtsRule rule,
-  ) async {
-    final options = await _effectiveOptions(rule);
+    LegadoHttpTtsRule rule, {
+    BackendRequest? cancellation,
+  }) async {
+    final options = await _effectiveOptions(rule, cancellation: cancellation);
     final app = await (_appIdentity ??= _readAppIdentity());
+    if (cancellation?.isCancelled == true) {
+      throw BackendRequestAborted('朗读请求已取消');
+    }
     return {'options': options, if (app.isNotEmpty) 'app': app};
   }
 
@@ -425,27 +619,52 @@ return JSON.stringify(__value);
     double rate, {
     BackendRequest? cancellation,
   }) async {
+    // Resolve defaults once before a dynamic catalog supplies transient voice
+    // metadata. Reuse the same values for synthesis in its fresh interpreter.
+    final resolvedOptions = await _effectiveOptions(
+      rule,
+      cancellation: cancellation,
+    );
+    if (rule.speakers.isEmpty ||
+        rule.selectedToneId != null && rule.activeSpeaker == null) {
+      rule = rule.copyWith(
+        speakers: await voices(rule, cancellation: cancellation),
+      );
+    }
     final speaker = rule.activeSpeaker;
-    final result = await _call(rule, 'synthesize', [
-      text,
-      speaker?.scriptVoice(selectedStyle: rule.activeVoiceStyle) ??
-          const HttpTtsOption('', '').scriptVoice(),
-      {
-        'speed': ((rule.scriptParams['speed'] ?? 50) * rate).round().clamp(
-          0,
-          100,
-        ),
-        'volume': rule.scriptParams['volume'] ?? 50,
-        'pitch': rule.scriptParams['pitch'] ?? 50,
-      },
-      await _context(rule),
-    ], cancellation: cancellation);
-    final data = result is String ? {'url': result} : result;
-    if (data is! Map ||
-        data['url'] is! String ||
-        (data['url'] as String).trim().isEmpty) {
+    if (rule.selectedToneId != null && speaker == null) {
+      throw const FormatException('所选音色已不在脚本目录中，请重新选择');
+    }
+    final result = await _call(
+      rule,
+      'synthesize',
+      [
+        text,
+        speaker?.scriptVoice(selectedStyle: rule.activeVoiceStyle) ??
+            const HttpTtsOption('', '').scriptVoice(),
+        {
+          'speed': ((rule.scriptParams['speed'] ?? 50) * rate).round().clamp(
+            0,
+            100,
+          ),
+          'volume': rule.scriptParams['volume'] ?? 50,
+          'pitch': rule.scriptParams['pitch'] ?? 50,
+        },
+        await _context(rule),
+      ],
+      cancellation: cancellation,
+      resolvedOptions: resolvedOptions,
+    );
+    final rawData = result is String ? {'url': result} : result;
+    if (rawData is! Map ||
+        rawData['url'] is! String ||
+        (rawData['url'] as String).trim().isEmpty) {
       throw const FormatException('synthesize 必须返回地址或请求对象');
     }
+    final parsed = LegadoHttpTtsRule.parseScriptRequestUrl(
+      rawData['url'] as String,
+    );
+    final data = {...parsed.options, ...rawData, 'url': parsed.url};
     final template = rule.validate();
     final uri = template.url.resolve(data['url']);
     if (uri.scheme != template.url.scheme ||
@@ -456,8 +675,13 @@ return JSON.stringify(__value);
         uri.toString().length > 32768) {
       throw const FormatException('脚本返回地址必须与已授权的朗读规则同源');
     }
-    final rawHeaders = data['headers'] ?? const {};
-    if (rawHeaders is! Map) {
+    var rawHeaders = data['headers'] ?? const {};
+    if (rawHeaders is String) rawHeaders = jsonDecode(rawHeaders);
+    if (rawHeaders is! Map ||
+        rawHeaders.length > 128 ||
+        rawHeaders.entries.any(
+          (entry) => entry.key is! String || entry.value is! String,
+        )) {
       throw const FormatException('脚本请求头无效');
     }
     final body = data['body'];
@@ -468,7 +692,9 @@ return JSON.stringify(__value);
         item.key.toString().toLowerCase(): item.value.toString(),
     };
     final requestType =
-        data['requestContentType'] ?? data['request_content_type'];
+        data['requestContentType'] ??
+        data['request_content_type'] ??
+        parsed.options['contentType'];
     if (requestType != null) {
       headers['content-type'] = requestType.toString();
     }
@@ -507,13 +733,33 @@ return JSON.stringify(__value);
       'audio_path',
     ]);
     final responseType = firstString(['responseType', 'response_type']);
+    final transport = firstString(['transport'])?.toLowerCase();
+    if (transport != null &&
+        !const {'http', 'sse', 'websocket'}.contains(transport)) {
+      throw const FormatException('不支持的脚本传输类型');
+    }
+    if (transport == 'websocket' && !const {'ws', 'wss'}.contains(uri.scheme) ||
+        transport == 'sse' && !const {'http', 'https'}.contains(uri.scheme)) {
+      throw const FormatException('脚本传输类型与请求地址不匹配');
+    }
+    final charsetValue = data['charset'] ?? 'UTF-8';
+    if (charsetValue is! String) throw const FormatException('脚本请求字符编码无效');
+    final encoding = HttpTtsRequestTemplate.encodingFor(charsetValue);
+    final bodyBytes = body == null
+        ? null
+        : LegadoCharset.encode(
+            body is String ? body : jsonEncode(body),
+            encoding,
+          );
+    if (bodyBytes != null &&
+        bodyBytes.length > LegadoHttpTtsRule.maxScriptRequestBytes) {
+      throw const FormatException('脚本请求正文过大');
+    }
     return {
       'url': uri.toString(),
       'headers': headers,
       'method': method,
-      'body': body == null
-          ? null
-          : base64Encode(utf8.encode(body is String ? body : jsonEncode(body))),
+      'body': bodyBytes == null ? null : base64Encode(bodyBytes),
       'retry': retry is int ? retry.clamp(0, 3) : template.retry,
       'timeoutMs': timeout is int
           ? timeout.clamp(1, 60) * 1000
@@ -521,6 +767,8 @@ return JSON.stringify(__value);
       'allowLocalTarget': rule.allowLocalTarget,
       'responseContentType': template.responseContentType,
       ...template.transport,
+      if (transport == 'sse' && data['stream'] == null)
+        'stream': <String, dynamic>{},
       for (final key in ['stream', 'websocket'])
         if (data[key] != null) key: data[key],
       'audioContentType': ?firstString([
@@ -579,13 +827,22 @@ Future<void> nativeNarrationScriptMain() async {
           Map<String, String>.from(app),
         );
       }
-      final request = await LegadoTtsScript.backgroundRequest(
-        source: LegadoHttpTtsRule.fromJson(
-          jsonDecode(args['source'] as String) as Map,
-        ).copyWith(scriptAllowed: true),
-        settings: settings,
-        clip: jsonDecode(args['clip'] as String) as Map,
-        cancellation: cancellation,
+      final request = await runZoned(
+        () => LegadoTtsScript.backgroundRequest(
+          source: LegadoHttpTtsRule.fromJson(
+            jsonDecode(args['source'] as String) as Map,
+          ).copyWith(scriptAllowed: true),
+          settings: settings,
+          clip: jsonDecode(args['clip'] as String) as Map,
+          cancellation: cancellation,
+        ),
+        zoneValues: {
+          LegadoTtsScript._networkApproval: () async =>
+              !closing &&
+              !cancellation.isCancelled &&
+              await channel.invokeMethod<bool>('approveHttp', {'id': id}) ==
+                  true,
+        },
       );
       return jsonEncode(request);
     } on FormatException catch (error) {

@@ -117,6 +117,7 @@ class _OptionsState extends State<_Options> {
           autoplay: tts.wantPlay,
           castDestination: confirmed.castDestination,
           storyboardDestination: confirmed.storyboardDestination,
+          storyboardOnDemand: confirmed.storyboardOnDemand,
           confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
               showReadAloudNativeStoryboardWindowsConfirmation(
                 context,
@@ -163,7 +164,7 @@ class _OptionsState extends State<_Options> {
           tts.nativePreparing
               ? tts.nativePreparationProgress
               : active
-              ? '已启用独立后台，切回后可播放在线歌曲'
+              ? tts.nativeStoryboardStatus ?? '已启用独立后台，切回后可播放在线歌曲'
               : '准备全书文本，兼容的音源可边合成边播放',
         ),
         trailing: Icon(

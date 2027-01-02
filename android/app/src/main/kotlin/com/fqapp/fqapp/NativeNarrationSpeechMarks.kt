@@ -10,11 +10,13 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class NativeNarrationSpeechMarks(private val text: String) {
+internal class NativeNarrationSpeechMarks(private val text: String,
+    private val onChanged: ((IntArray?) -> Unit)? = null) {
     private val offsets = spokenOffsets(text)
     private val starts = ArrayList<Int>()
     private var invalid = false
-    fun reset() { starts.clear(); invalid = false }
+    private var delivered: IntArray? = null
+    fun reset() { starts.clear(); invalid = false; notifyChanged() }
 
     fun accept(value: Any?) {
         if (value !is JSONObject || invalid || offsets.size !in 1..MAX_MARKS) return
@@ -25,9 +27,17 @@ internal class NativeNarrationSpeechMarks(private val text: String) {
                 if (child != null && read(child)) return
             }
         } catch (_: RuntimeException) { invalid = true }
+        finally { notifyChanged() }
     }
 
     fun complete(): IntArray? = starts.takeIf { !invalid && it.isNotEmpty() && it.size == offsets.size }?.toIntArray()
+
+    private fun notifyChanged() {
+        val ready = complete()
+        if (ready == null && delivered == null || ready != null && delivered?.contentEquals(ready) == true) return
+        delivered = ready
+        onChanged?.invoke(ready?.copyOf())
+    }
 
     private fun read(root: JSONObject): Boolean {
         val alignment = root.optJSONObject("alignment") ?: root
@@ -148,9 +158,12 @@ internal class NativeNarrationSpeechTiming private constructor(private val offse
         fun create(text: String, starts: IntArray?, durationMs: Long, speech: NativeNarrationSpeechWindow? = null): NativeNarrationSpeechTiming? {
             val offsets = NativeNarrationSpeechMarks.spokenOffsets(text)
             if (offsets.isEmpty()) return null
-            if (starts != null && starts.size == offsets.size && starts.first() >= 0 && starts.last() < durationMs &&
+            if (starts != null && starts.size == offsets.size && starts.first() >= 0 &&
+                starts.last() <= NativeNarrationSpeechMarks.MAX_TIME && (durationMs <= 0 || starts.last() < durationMs) &&
                 (1 until starts.size).all { starts[it] > starts[it - 1] }) return NativeNarrationSpeechTiming(offsets, starts)
-            if (speech == null || speech.durationMs < offsets.size) return null
+            // Provider marks already use absolute media time. PCM alignment
+            // still needs the decoder's final duration before it can rescale.
+            if (durationMs <= 0 || speech == null || speech.durationMs < offsets.size) return null
             val aligned = speech.align(text, offsets) ?: return null
             return NativeNarrationSpeechTiming(offsets, aligned, speech.durationMs.toLong(), durationMs)
         }

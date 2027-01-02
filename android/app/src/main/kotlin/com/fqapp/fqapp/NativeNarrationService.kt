@@ -164,6 +164,7 @@ class NativeNarrationService : Service() {
         try {
             mix?.close(); mix = null
             queue?.close(); focus.session.clear()
+            PlaybackRuntimeHost.release(this)
             plan = next; owner = next.manifest.getString("owner")
             options = nextOptions
             persistenceEpoch = persistenceGeneration.incrementAndGet()
@@ -262,6 +263,18 @@ class NativeNarrationService : Service() {
                     val runnable = Runnable(task); handler.postDelayed(runnable, delay)
                     NativeNarrationQueue.Cancel { handler.removeCallbacks(runnable) }
                 }, ::publish)
+            // Session-only consent comes from the start call, never from a
+            // manifest or a persisted options file. Retain the existing budget
+            // and credential owner only while this optional job is enabled.
+            if (intent.getStringExtra("options")?.let(::JSONObject)?.optString("boardSession") == owner &&
+                (0 until next.count).any(next::needsBoard)) {
+                PlaybackRuntimeHost.retainForService(this)
+                queue!!.boards = NativeNarrationBoards(next.count, next::needsBoard, next::commitBoard) { delay, task ->
+                    val runnable = Runnable(task)
+                    handler.postDelayed(runnable, delay)
+                    NativeNarrationQueue.Cancel { handler.removeCallbacks(runnable) }
+                }
+            }
             queue!!.configurePreparation(options.concurrency)
             val expired = sleep.consumeIfDue(intent.getIntExtra("chapter", 0))
             queue!!.updateReadingOptions(options.readByPage, options.skipChapterTitle,
@@ -336,6 +349,17 @@ class NativeNarrationService : Service() {
     internal fun command(action: String, chapter: Int? = null, clip: Int = 0, positionMs: Long = 0) {
         val active = queue ?: return
         when (action) {
+            "boardStop" -> {
+                active.boards?.revoke()
+                PlaybackRuntimeHost.release(this)
+            }
+            "boardReady", "boardWindows", "boardFallback" -> {
+                active.boards?.finish(chapter ?: return, clip, when (action) {
+                    "boardReady" -> "ready"
+                    "boardWindows" -> "windows"
+                    else -> "fallback"
+                })
+            }
             "play" -> {
                 if (interruptions.blocked) return
                 if (focus.session.acquire(owner)) {
@@ -400,6 +424,8 @@ class NativeNarrationService : Service() {
     }
 
     private fun publish(state: NativeNarrationQueue.State) {
+        if (state.ended) queue?.boards?.close()
+        if (queue?.boards?.complete == true || state.ended) PlaybackRuntimeHost.release(this)
         if (state.wantPlay && sleep.consumeIfDue(state.chapter)) {
             command("pause"); return
         }
@@ -480,6 +506,7 @@ class NativeNarrationService : Service() {
             "positionMs" to state.positionMs, "durationMs" to state.durationMs, "wantPlay" to state.wantPlay,
             "playing" to state.playing, "loading" to state.loading, "ended" to state.ended, "error" to state.error,
             "sleepRemainingMs" to sleep.remainingMs, "sleepChapter" to sleep.chapter) +
+            queue?.boards?.snapshot().orEmpty() +
             (mix?.snapshot() ?: mapOf("mixIndex" to null, "mixTrackId" to null, "mixError" to false,
                 "mixMusicPlaying" to false, "mixEffectPlaying" to false))
     }
@@ -503,6 +530,7 @@ class NativeNarrationService : Service() {
     }
     override fun onDestroy() {
         ++startEpoch
+        PlaybackRuntimeHost.release(this)
         mix?.close(); mix = null
         try { queue?.close() } finally {
             queue = null; player = null; audio = null; thought = null

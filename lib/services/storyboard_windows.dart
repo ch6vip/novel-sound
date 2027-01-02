@@ -1,10 +1,11 @@
 import 'read_aloud_storyboard.dart';
 import 'story_performance.dart';
+import 'storyboard_dialogue.dart';
 
 typedef StoryboardWindow = ({int start, int end, StoryboardSource source});
 
-/// Keep paragraph and candidate boundaries intact. An indivisible paragraph
-/// that cannot fit is rejected before any of the windows is sent.
+/// Prefer whole paragraphs. A long paragraph can use complete local units,
+/// while an indivisible dialogue is rejected before any request is sent.
 List<StoryboardWindow> planStoryboardWindows(
   StoryboardSource source,
   bool Function(StoryboardSource source) fits,
@@ -12,41 +13,75 @@ List<StoryboardWindow> planStoryboardWindows(
   if (fits(source)) {
     return [(start: 0, end: source.text.length, source: source)];
   }
-  final boundaries = [
-    0,
-    for (final match in RegExp('\n').allMatches(source.text))
-      if (match.end < source.text.length &&
-          !source.units.any(
-            (unit) => unit.start < match.end && unit.end > match.end,
-          ))
-        match.end,
-    source.text.length,
-  ];
-  final windows = <StoryboardWindow>[];
-  var cursor = 0;
-  while (cursor < boundaries.length - 1) {
-    var low = cursor + 1, high = boundaries.length - 1, best = cursor;
-    StoryboardSource? selected;
+  final ranges = <({int start, int end})>[
+    for (final unit in source.units) (start: unit.start, end: unit.end),
+    ...storyboardDialogueSpans(source.text),
+  ]..sort((a, b) => a.start.compareTo(b.start));
+  final protected = <({int start, int end})>[];
+  for (final range in ranges) {
+    if (protected.isNotEmpty && range.start < protected.last.end) {
+      final previous = protected.removeLast();
+      protected.add((
+        start: previous.start,
+        end: range.end > previous.end ? range.end : previous.end,
+      ));
+    } else {
+      protected.add(range);
+    }
+  }
+  bool canEndAt(int end) {
+    var low = 0, high = protected.length - 1;
     while (low <= high) {
       final mid = (low + high) ~/ 2;
-      final candidate = source.window(boundaries[cursor], boundaries[mid]);
-      if (fits(candidate)) {
-        best = mid;
-        selected = candidate;
+      if (protected[mid].start < end) {
         low = mid + 1;
       } else {
         high = mid - 1;
       }
     }
-    if (selected == null) {
-      throw const FormatException('单个完整段落超过模型窗口，未发送分镜请求。请核对窗口或选择更长上下文模型');
+    return high < 0 || protected[high].end <= end;
+  }
+
+  final paragraphs = [
+    for (final match in RegExp('\n').allMatches(source.text))
+      if (match.end < source.text.length && canEndAt(match.end)) match.end,
+    source.text.length,
+  ];
+  final boundaries = {
+    ...paragraphs,
+    for (final unit in source.units)
+      if (canEndAt(unit.end)) unit.end,
+  }.toList()..sort();
+  final windows = <StoryboardWindow>[];
+  var cursor = 0;
+  while (cursor < source.text.length) {
+    StoryboardWindow? choose(List<int> ends) {
+      var low = 0, high = ends.length - 1;
+      StoryboardWindow? selected;
+      while (low <= high) {
+        final mid = (low + high) ~/ 2;
+        final end = ends[mid];
+        if (end <= cursor) {
+          low = mid + 1;
+          continue;
+        }
+        final candidate = source.window(cursor, end);
+        if (fits(candidate)) {
+          selected = (start: cursor, end: end, source: candidate);
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return selected;
     }
-    windows.add((
-      start: boundaries[cursor],
-      end: boundaries[best],
-      source: selected,
-    ));
-    cursor = best;
+
+    final selected = choose(paragraphs) ?? choose(boundaries);
+    if (selected == null) {
+      throw const FormatException('单个完整对白或分镜片段超过模型窗口，未发送分镜请求。请核对窗口或选择更长上下文模型');
+    }
+    windows.add(selected);
+    cursor = selected.end;
   }
   return List.unmodifiable(windows);
 }

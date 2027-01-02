@@ -28,7 +28,7 @@ class ReadAloudPlanStoryboard {
   final ConfirmStoryboardWindows? confirmWindows;
   final _settings = AiSettingsStore.instance;
   final _service = ReaderAiFeaturesStore.instance;
-  final _token = ReaderAiRequestCancellation();
+  var _token = ReaderAiRequestCancellation();
   late final String _route;
   String _previousTail = '';
 
@@ -58,6 +58,16 @@ class ReadAloudPlanStoryboard {
 
   void cancel() => _token.cancel();
 
+  bool get cancelled => _token.isCancelled;
+
+  // A pause retires just the in-flight chapter. Revocation retires the
+  // entire session even if the same model is authorized again later.
+  void interrupt() {
+    if (_token.isCancelled) return;
+    _token.cancel();
+    _token = ReaderAiRequestCancellation();
+  }
+
   void dispose() {
     _settings.removeListener(_checkConsent);
     _service.removeListener(_checkConsent);
@@ -71,13 +81,15 @@ class ReadAloudPlanStoryboard {
     required Set<String> performanceFields,
     required bool Function() current,
     required void Function() onRequest,
+    String? previousTail,
   }) async {
-    final previous = _previousTail;
+    final token = _token;
+    final previous = previousTail ?? _previousTail;
     _previousTail = StoryboardSource.previousTail(paragraphs);
     // Empty parts can be a complete narrator-only storyboard.
     if (!roles.enabled || roles.storyboard != null) return false;
     bool valid() =>
-        !_token.isCancelled &&
+        !token.isCancelled &&
         current() &&
         roles.bookId == bookId &&
         _allowed(bookId) == destination &&
@@ -107,7 +119,7 @@ class ReadAloudPlanStoryboard {
       position: roles.position,
       hints: roles.speakerHints,
       canSend: valid,
-      cancellation: _token,
+      cancellation: token,
       confirmWindowedRequests: confirm == null
           ? null
           : (requests, maximum) async {

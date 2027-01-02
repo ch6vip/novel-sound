@@ -16,7 +16,7 @@ eligible chapter. A change of destination or a new grant invalidates the
 confirmation, including reauthorization of the same model.
 Cancellation stops outstanding work and keeps earlier saved assignments.
 The plan contains neither the AI grant nor an AI key. Automatic rebuilds
-and prefetch do not request casting.
+without confirmation do not request casting.
 
 With role reading, cloud consent and this book's AI setting enabled, the
 export dialog offers a separate, initially unchecked storyboard option.
@@ -30,12 +30,25 @@ possible format repair per window. A declined request interrupts export.
 Completed chapters stay cached. Manual speaker corrections and existing
 boards take priority. The plan writer reloads the saved board before casting.
 
+An additional, unchecked option defers missing boards until playback. The
+export still writes a playable fallback for every chapter. Paused preparation
+sends no deferred requests. The native service can ask for the current
+chapter and, once playing, one successor. If playback catches up, the same
+in-flight request serves both purposes. A pause or jump retires obsolete
+work. A 90-second deadline, a missing approval for a multi-window chapter,
+or a failed request leaves the fallback playable. A successful replacement
+must match the owner, request token, chapter identity and text. Only an
+explicit, separate casting confirmation enables casting of these boards.
+
 After adoption `NativeNarrationService` owns the queue, ExoPlayer, file TTS engine,
 HTTP executor, bounded audio cache, focus, noisy receiver, notification, CPU/Wi-Fi
-leases and elapsed-realtime sleep timer. It never acquires a
-`PlaybackRuntimeHost` lease. `NativePlayerPlugin` only supplies control/query
-methods; detaching its engine cannot stop this service. The old retained-engine
-path remains available for ordinary playback and unsupported rules.
+leases and elapsed-realtime sleep timer. Ordinary plans have no Flutter
+dependency for playback of system voices and static sources. Only an approved
+session with deferred chapters retains the existing `PlaybackRuntimeHost`
+for access to the book's AI permissions, credentials, cache and budget. The
+activity may leave the foreground. The service releases this lease when the
+work completes or the session ends. A cold start cannot restore that approval.
+The original playback path remains available for ordinary listening.
 
 Sleep timers travel with the start request: the remaining duration becomes an
 elapsed-realtime deadline before service readiness, and chapter timers use an
@@ -64,15 +77,22 @@ and a recreated UI reads the active service timer without resetting it.
   consistent with `BaseService.onTaskRemoved`.
 * Unlike those Kotlin applications, our existing book-source adapters and text
   transformations include Dart closures. These are resolved during preparation.
-  Native playback reads the immutable chapter plan. System voices and static
-  HTTP rules do not start a Dart runtime. For approved JavaScript rules a cache
+  Native playback reads prepared chapters. A deferred board replaces a whole
+  chapter by atomic rename. For approved JavaScript rules a cache
   miss starts a separate, plugin-free Dart executor owned by the service.
   It uses the same disposable JS interpreter isolate as the foreground path.
   The UI engine and its network backend can remain detached. The executor
   stops after 30 idle seconds. Script settings and voice choices travel with
   the private plan. The service checks current local consent and the saved
-  source before and after evaluation, then uses the native HTTP transport.
+  source before and after evaluation. Script text requests run through the
+  bounded Dart transport. The final audio request uses the native HTTP client.
   The plan cannot authorize a script or retain a generated request URL.
+  Text helpers include ajax, ajaxAll, connect, get, post and head. Each
+  function invocation allows eight requests and 256 KiB per text response.
+  The same-origin and local-network restrictions apply to each send. An
+  ordinary transport failure can be caught in JS. Revocation, cancellation
+  and policy failures terminate the invocation. The interpreter does not
+  expose arbitrary JVM classes, native modules or filesystem access.
 
 ## Lifecycle and compatibility
 
@@ -127,7 +147,7 @@ and a recreated UI reads the active service timer without resetting it.
   request bodies remain on the original transport because OkHttp does not support
   that combination. The original playback mode is still available for these rules.
 * HTTP source changes invalidate adoption/reconnection. Voice/rate/pitch/role
-  changes regenerate the immutable plan. New chapters and changed source text
+  changes regenerate the plan. New chapters and changed source text
   require preparation again. Plans and credentials stay in app-private storage,
   excluded by the existing backup policy; successful preparation removes older
   generated plans. No source books are deleted.
@@ -166,7 +186,12 @@ separate checks, including separate tests of synthesis and decoding.
 | Allocate AI context and recognize scenes | Partial | Compatible model catalogues, bounded prompts and approved multi-window requests were tested locally. Token estimates and model quality require provider validation. |
 | Automatically cast an offline plan | Verified | With a local HTTPS provider, a two-chapter export sent zero requests by default and two after confirmation. Disk recipes preserved manual and existing automatic voices, and excluded AI credentials. Android method channels were simulated. |
 | Fill missing storyboards during export | Verified | With a local HTTPS provider, the two-chapter fixture with one saved chapter sent zero requests by default and one after confirmation. A separate long chapter sent zero requests after rejection or three windows after approval. Disk checks cover the existing cache, manual corrections and exported voice recipes. An insufficient token budget prevented the first request. Native method channels were simulated. |
-| Generate during detached playback | Not implemented | The independent service consumes the prepared plan. It cannot upload text for new AI analysis or obtain the user's consent after the UI is gone. |
+| Generate missing boards during playback | Verified | A MuMu three-chapter fixture made no AI or audio requests while paused. After returning to the launcher, all three HTTPS requests occurred with the activity paused. The third request started after the second chapter began. The fixture verified three cached chapters. The display stayed awake. |
+| Recover the AI session after process death | Not implemented | The opt-in is session-only. A restart reads committed chapters and uses the fallback for missing boards. A new preparation can request fresh consent. |
+| Run NG MultiTTS on a local provider | Verified | The upstream script read a dynamic catalogue from a loopback server and sent the selected voice to the synthesis endpoint in Flutter tests. The responses were synthetic. |
+| Resolve a dynamic voice in the independent service | Verified | On a freshly started MuMu instance, a new installation fetched the catalogue from a local server through the approved JS bridge. The server checked the selected voice and withheld the last SSE event until the first PCM was readable. Both the dynamic and static cases produced 64,044-byte WAV files. |
+| Run arbitrary NG scripts | Partial | Approved same-origin text helpers, encoding utilities and request descriptors are supported. Scripts depending on unrelated origins, arbitrary Java objects or local files are outside this sandbox. |
+| Prioritize speakers and split long paragraphs | Verified | Targeted tests check alias priority, stage history, complete candidate turns and source offsets. A single turn exceeding the configured context still requires a larger window. |
 | Play compressed audio before EOF | Verified | On MuMu Android 12 the foreground bridge advanced past 250 ms on each of MP3, ADTS AAC and Ogg Opus with the last fifth withheld. The service HTTP producer played a partial MP3 and the complete cache matched the server bytes. |
 | Group voice metadata and preserve casting across chapters | Verified | Tests exercise byte and token budgets, private metadata filtering, the 12-chapter pending window and isolation of a same-name guest from future or expired voices. Older saved roles remain stable. |
 | Change pagination after engine destruction | Verified | The running service persisted a two-page layout, paused midway through a twelve-second WAV, kept play intent and resumed within the same chapter on MuMu Android 12. This checks the estimated midpoint, not word alignment. |

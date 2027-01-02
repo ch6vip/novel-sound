@@ -24,6 +24,7 @@ import 'reader_characters.dart';
 import 'listening_review.dart';
 import 'narration_mix.dart';
 import 'read_aloud_storyboard.dart';
+import 'read_aloud_storyboard_context.dart';
 import 'read_aloud_casting.dart';
 import 'reader_config_values.dart';
 import 'reader_style_store.dart';
@@ -777,13 +778,6 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       chapter.compactCandidateIndices.length > 40 ? 16384 : 8192,
     );
     final instruction = compactStoryboardSystemPrompt(performanceFields);
-    final selectedHints = <String, String>{};
-    final data = <String, dynamic>{
-      '紧凑分镜正文': chapter.compactPrompt(selectedHints),
-      '已知身体阶段': <String, String>{},
-      '原声参考阶段': <String, String>{},
-      '前序主线变化待复核人物': <String>[],
-    };
     // Reserve repair instructions before any optional context is admitted.
     const repairInstruction = _storyboardRepairInstruction;
     bool fits(String value) =>
@@ -793,49 +787,14 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
           {'role': 'user', 'content': value},
         ]) <=
         budget.input(outputTokens);
-    if (!fits(jsonEncode(data))) {
-      throw const FormatException('完整章节超过配置的模型上下文窗口，请核对窗口设置或改用支持更长上下文的模型');
-    }
-    void admit(String field, dynamic value) {
-      final before = data[field];
-      data[field] = value;
-      if (!fits(jsonEncode(data))) {
-        if (before == null) {
-          data.remove(field);
-        } else {
-          data[field] = before;
-        }
-      }
-    }
-
-    // Names present in this chapter receive context before absent identities.
-    final orderedHints = hints.entries.toList()
-      ..sort(
-        (a, b) => (chapter.text.contains(b.key) ? 1 : 0).compareTo(
-          chapter.text.contains(a.key) ? 1 : 0,
-        ),
-      );
-    for (final entry in orderedHints) {
-      final candidate = {...selectedHints, entry.key: entry.value};
-      final prompt = chapter.compactPrompt(candidate);
-      admit('紧凑分镜正文', prompt);
-      if (data['紧凑分镜正文'] == prompt) selectedHints.addAll(candidate);
-    }
-    for (final entry in context.current.entries) {
-      admit('已知身体阶段', {...data['已知身体阶段'] as Map, entry.key: entry.value});
-    }
-    if (previous.isNotEmpty) {
-      admit(previousWindow ? '前段末尾（仅供衔接）' : '前章末尾（仅供衔接）', previous);
-    }
-    for (final entry in context.references.entries) {
-      admit('原声参考阶段', {...data['原声参考阶段'] as Map, entry.key: entry.value});
-    }
-    for (final name in context.pending) {
-      admit('前序主线变化待复核人物', [...data['前序主线变化待复核人物'] as List, name]);
-    }
-    if (context.jumpEvidence != null) {
-      admit('前序主线变化证据（不属于本章）', context.jumpEvidence);
-    }
+    final data = buildStoryboardContext(
+      chapter: chapter,
+      hints: hints,
+      stages: context,
+      fits: fits,
+      previousTail: previous,
+      previousWindow: previousWindow,
+    );
     final source = jsonEncode(data);
     Future<StoryboardResult> send({required bool repair}) {
       final messages = [

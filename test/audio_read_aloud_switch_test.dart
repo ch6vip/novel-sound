@@ -509,6 +509,18 @@ void main() {
       await useControl(tester, confirm);
       expect(selection!.castDestination, isNull);
       expect(selection!.storyboardDestination, first);
+      expect(selection!.storyboardOnDemand, isFalse);
+
+      await open();
+      await useControl(tester, storyboard);
+      final live = find.byKey(const ValueKey('read-aloud-native-board-live'));
+      expect(tester.widget<CheckboxListTile>(live).value, isFalse);
+      await useControl(tester, live);
+      expect(find.text('按播放进度生成'), findsOneWidget);
+      await _capture(tester, 'background-storyboard-live-$mode');
+      await useControl(tester, confirm);
+      expect(selection!.storyboardDestination, first);
+      expect(selection!.storyboardOnDemand, isTrue);
 
       await open();
       await useControl(tester, cast);

@@ -909,6 +909,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
         autoplay: true,
         castDestination: confirmed?.castDestination,
         storyboardDestination: confirmed?.storyboardDestination,
+        storyboardOnDemand: confirmed?.storyboardOnDemand ?? false,
         confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
             showReadAloudNativeStoryboardWindowsConfirmation(
               context,
@@ -1079,7 +1080,12 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
           SizedBox(
             height: _nativeControlHeight,
             child: tts.nativeBackground
-                ? const Text('独立后台朗读', style: TextStyle(fontSize: 12))
+                ? Text(
+                    tts.nativeStoryboardStatus ?? '独立后台朗读',
+                    style: const TextStyle(fontSize: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
                 : tts.nativePreparing
                 ? TextButton(
                     onPressed: tts.cancelNativePreparation,

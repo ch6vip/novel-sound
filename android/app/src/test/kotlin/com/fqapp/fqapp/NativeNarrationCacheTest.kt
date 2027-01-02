@@ -6,6 +6,84 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeNarrationCacheTest {
+    @Test fun deferredSharedBudgetRecountsTheOtherEngineAfterItsCacheShrinks() = withCache { root ->
+        val scope = NativeNarrationCache.scope("shrinking-external")
+        val book = File(root, scope).apply { mkdirs() }
+        val external = File(root, "external").apply { mkdirs() }
+        val other = File(external, "${"c".repeat(64)}.wav").apply { writeBytes(ByteArray(60)) }
+        val first = audio(book, 'a', 40, 1000)
+        val second = audio(book, 'b', 40, 2000)
+        val ownerA = "shared-shrink-a-${root.name}"
+        val ownerB = "shared-shrink-b-${root.name}"
+        NativeNarrationCache.retain(root, ownerA, scope, setOf(first.name))
+        NativeNarrationCache.retain(root, ownerB, scope, setOf(second.name))
+        try {
+            assertTrue(NativeNarrationCache.prune(root, 100, externalRoot = external).isEmpty())
+            assertTrue(other.delete())
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            assertTrue(first.isFile)
+            assertTrue(second.isFile)
+            assertEquals(80L, NativeNarrationCache.usage(root).totalBytes)
+        } finally {
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            NativeNarrationCache.retain(root, ownerB, scope, emptySet())
+        }
+    }
+
+    @Test fun deferredSharedBudgetRecountsNewExternalAudioAndTimingBytes() = withCache { root ->
+        val scope = NativeNarrationCache.scope("growing-external")
+        val book = File(root, scope).apply { mkdirs() }
+        val external = File(root, "external").apply { mkdirs() }
+        val other = File(external, "${"c".repeat(64)}.wav").apply { writeBytes(ByteArray(20)) }
+        val first = audio(book, 'a', 60, 1000)
+        val second = audio(book, 'b', 60, 2000)
+        val ownerA = "shared-grow-a-${root.name}"
+        val ownerB = "shared-grow-b-${root.name}"
+        NativeNarrationCache.retain(root, ownerA, scope, setOf(first.name))
+        NativeNarrationCache.retain(root, ownerB, scope, setOf(second.name))
+        try {
+            assertTrue(NativeNarrationCache.prune(root, 100, externalRoot = external).isEmpty())
+            val timing = File(external, "${other.name}.timing").apply { writeBytes(ByteArray(60)) }
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            assertFalse(first.exists())
+            assertTrue(second.isFile)
+            NativeNarrationCache.retain(root, ownerB, scope, emptySet())
+            assertFalse(second.exists())
+            assertTrue(other.isFile)
+            assertTrue(timing.isFile)
+            assertTrue(NativeNarrationCache.usage(root).totalBytes + NativeNarrationCache.dartBytes(external) <= 100)
+        } finally {
+            NativeNarrationCache.retain(root, ownerA, scope, emptySet())
+            NativeNarrationCache.retain(root, ownerB, scope, emptySet())
+        }
+    }
+
+    @Test fun streamReleaseAlsoRefreshesTheSharedBudget() = withCache { root ->
+        val scope = NativeNarrationCache.scope("stream-external")
+        val book = File(root, scope).apply { mkdirs() }
+        val external = File(root, "external").apply { mkdirs() }
+        val other = File(external, "${"c".repeat(64)}.wav").apply { writeBytes(ByteArray(80)) }
+        val audio = audio(book, 'a', 40, 1000)
+        val spool = NativeNarrationCache.createStream(root, scope).apply { writeBytes(ByteArray(40)) }
+        val owner = "shared-spool-${root.name}"
+        NativeNarrationCache.retain(root, owner, scope, setOf(audio.name))
+        try {
+            NativeNarrationCache.prune(root, 100, externalRoot = external)
+            assertTrue(audio.isFile)
+            assertTrue(spool.isFile)
+            other.writeBytes(ByteArray(20))
+            NativeNarrationCache.releaseStream(spool)
+            assertFalse(spool.exists())
+            NativeNarrationCache.retain(root, owner, scope, emptySet())
+            assertTrue(audio.isFile)
+            assertTrue(other.isFile)
+            assertEquals(40L, NativeNarrationCache.usage(root).totalBytes)
+        } finally {
+            NativeNarrationCache.releaseStream(spool)
+            NativeNarrationCache.retain(root, owner, scope, emptySet())
+        }
+    }
+
     @Test fun convergedBudgetDoesNotRescanOnLaterStreamReleases() = withCache { directory ->
         val root = object : File(directory.path) {
             var scans = 0
