@@ -181,6 +181,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
                 _menuSettings.strings('prevKeyCodes').isNotEmpty ||
                 _menuSettings.strings('nextKeyCodes').isNotEmpty) &&
             !_controlsVisible,
+        owner: this,
+        onPage: _onVolumeKey,
         volumeKeys: _preferences.volumeKeyTurn,
         longPress: _menuSettings.flag('keyPageOnLongPress'),
         previousKeys: _menuSettings

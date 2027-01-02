@@ -29,15 +29,12 @@ class MainActivity : FlutterActivity() {
         if (!plugins.has(T::class.java)) plugins.add(create())
     }
 
-    // 音量键翻页桥。Dart 侧在阅读页且开启“音量键翻页”时通过 setEnabled(true)
-    // 通知原生拦截音量键，原生 dispatchKeyEvent 吃掉按键（系统音量不再变化）并通过
-    // volumeKey 回调让 Dart 翻页。该方案在原生层拦截，不受 Flutter 生命周期
-    // 过渡事件漏发导致的 HardwareKeyboard 派发丢失影响。
-    private var volumeKeyEnabled = false
-    private var pageVolumeKeys = true
-    private var pageKeyLongPress = false
-    private var previousPageKeys = emptySet<Int>()
-    private var nextPageKeys = emptySet<Int>()
+    private val pagingKeys = VolumePagingKeys(
+        mediaActive = {
+            (getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager).isMusicActive
+        },
+        page = { volumeChannel?.invokeMethod("volumeKey", it) },
+    )
     private var volumeChannel: MethodChannel? = null
     private var appearanceChannel: MethodChannel? = null
     private var hapticsChannel: MethodChannel? = null
@@ -366,13 +363,7 @@ class MainActivity : FlutterActivity() {
                 ch.setMethodCallHandler { call, result ->
                     when (call.method) {
                         "setEnabled" -> {
-                            if (call.arguments is Map<*, *>) {
-                                volumeKeyEnabled = call.argument<Boolean>("enabled") == true
-                                pageVolumeKeys = call.argument<Boolean>("volumeKeys") == true
-                                pageKeyLongPress = call.argument<Boolean>("longPress") == true
-                                previousPageKeys = call.argument<List<Int>>("previousKeys")?.toSet() ?: emptySet()
-                                nextPageKeys = (call.argument<List<Int>>("nextKeys")?.toSet() ?: emptySet()) - previousPageKeys
-                            } else { volumeKeyEnabled = call.arguments as? Boolean ?: false }
+                            pagingKeys.configure(call.arguments)
                             result.success(null)
                         }
 
@@ -527,6 +518,7 @@ class MainActivity : FlutterActivity() {
     override fun onPause() {
         logNavigation("pause")
         isResumed = false
+        pagingKeys.cancelRepeats()
         super.onPause()
     }
 
@@ -537,20 +529,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
-        if (volumeKeyEnabled && event != null) {
-            val key = event.keyCode
-            val previous = key in previousPageKeys || (pageVolumeKeys && key == KeyEvent.KEYCODE_VOLUME_UP)
-            val next = key in nextPageKeys || (pageVolumeKeys && key == KeyEvent.KEYCODE_VOLUME_DOWN)
-            if (previous || next) {
-                // 仅在首次按下（非长按重复）触发一次翻页，避免按住连翻。
-                if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || pageKeyLongPress)) {
-                    val direction = if (previous) -1 else 1
-                    volumeChannel?.invokeMethod("volumeKey", direction)
-                }
-                // 无论按下/抬起都吃掉音量键，系统音量面板不再弹出。
-                return true
-            }
-        }
+        if (isResumed && event != null &&
+            pagingKeys.dispatch(event.keyCode, event.action, event.repeatCount)
+        ) return true
         return super.dispatchKeyEvent(event)
     }
 

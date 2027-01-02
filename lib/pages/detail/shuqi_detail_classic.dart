@@ -103,7 +103,10 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
         child: ThemeContainerSurface(
           slot: 'detail',
           surfaceColor: palette.canvas,
-          child: _classicBody(context, palette),
+          child: VolumePagingRegion(
+            controller: _scroll,
+            child: _classicBody(context, palette),
+          ),
         ),
       ),
       bottomNavigationBar: showReadBar

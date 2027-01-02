@@ -77,6 +77,7 @@ import 'services/novel_home_preferences.dart';
 import 'services/drama_mute_preferences.dart';
 import 'services/drama_orientation.dart';
 import 'services/player_panel_preferences.dart';
+import 'services/volume_paging_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/quality_memory.dart';
 import 'services/pip_service.dart';
@@ -495,6 +496,7 @@ Future<void> _loadLocalData() async {
     // 沉浸式，不阻塞启动。
     PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
     PlayerPanelPreferences.loadVideoFit(sp);
+    VolumePagingPreferences.load(sp);
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);

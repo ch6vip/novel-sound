@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../widgets/app_refresh_indicator.dart';
+import '../widgets/volume_paging_region.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
@@ -854,12 +855,15 @@ class _DetailPageState extends State<DetailPage> {
             child: ThemeContainerSurface(
               slot: 'detail',
               surfaceColor: palette.canvas,
-              child: palette.builtInExpressive
-                  ? Builder(
-                      builder: (context) =>
-                          _desktopBody(HomePalette.of(context)),
-                    )
-                  : _desktopBody(palette),
+              child: VolumePagingRegion(
+                controller: _scroll,
+                child: palette.builtInExpressive
+                    ? Builder(
+                        builder: (context) =>
+                            _desktopBody(HomePalette.of(context)),
+                      )
+                    : _desktopBody(palette),
+              ),
             ),
           ),
         ),
@@ -1055,39 +1059,44 @@ class _DetailPageState extends State<DetailPage> {
               edgeOffset: safe.top + FrostedHeader.toolbarHeight,
               loading: _loading,
               onRefresh: _pullRefresh,
-              child: CustomScrollView(
-                key: const Key('detail_scroll'),
+              child: VolumePagingRegion(
                 controller: _scroll,
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
+                obscuredExtent:
+                    safe.top + FrostedHeader.toolbarHeight + geometry.extent,
+                child: CustomScrollView(
+                  key: const Key('detail_scroll'),
+                  controller: _scroll,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  slivers: [
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        edge + safe.left,
+                        safe.top + FrostedHeader.toolbarHeight + 24,
+                        edge + safe.right,
+                        0,
+                      ),
+                      sliver: SliverToBoxAdapter(child: _phoneIntro(context)),
+                    ),
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        edge + safe.left,
+                        0,
+                        edge + safe.right,
+                        0,
+                      ),
+                      sliver: SliverList.builder(
+                        itemCount: entries.length,
+                        itemBuilder: (context, index) =>
+                            _directoryEntry(entries[index]),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: geometry.extent + 20),
+                    ),
+                  ],
                 ),
-                slivers: [
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      edge + safe.left,
-                      safe.top + FrostedHeader.toolbarHeight + 24,
-                      edge + safe.right,
-                      0,
-                    ),
-                    sliver: SliverToBoxAdapter(child: _phoneIntro(context)),
-                  ),
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      edge + safe.left,
-                      0,
-                      edge + safe.right,
-                      0,
-                    ),
-                    sliver: SliverList.builder(
-                      itemCount: entries.length,
-                      itemBuilder: (context, index) =>
-                          _directoryEntry(entries[index]),
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(height: geometry.extent + 20),
-                  ),
-                ],
               ),
             ),
           ),

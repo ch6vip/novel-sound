@@ -27,7 +27,10 @@ extension _DetailPageClassic on _DetailPageState {
           child: ThemeContainerSurface(
             slot: 'detail',
             surfaceColor: palette.canvas,
-            child: _classicPhoneBody(context, palette),
+            child: VolumePagingRegion(
+              controller: _scroll,
+              child: _classicPhoneBody(context, palette),
+            ),
           ),
         ),
         bottomNavigationBar: ClassicDetailReadBar(

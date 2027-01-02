@@ -15,6 +15,7 @@ import '../widgets/home/home_design.dart';
 import '../widgets/settings/classic_settings_icons.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/settings_scroll_anchor.dart';
+import '../widgets/volume_paging_region.dart';
 import '../widgets/settings/settings_presentation.dart';
 
 import '../widgets/settings/settings_archive_page.dart';
@@ -277,7 +278,10 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
 
   Widget _buildContent(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: DramaFeaturePreferences.visibility,
-    builder: (context, enabled, _) => _buildPage(context, enabled),
+    builder: (context, enabled, _) => VolumePagingRegion(
+      controller: _scroll,
+      child: _buildPage(context, enabled),
+    ),
   );
 
   Widget _fixedHeaderList(

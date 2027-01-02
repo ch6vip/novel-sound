@@ -5,6 +5,7 @@ import '../../models/media_item.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 import '../theme_backdrop.dart';
+import '../volume_paging_region.dart';
 import 'detail_chapter_row.dart';
 
 Future<Chapter?> showDetailDirectory(
@@ -127,271 +128,286 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
         initialChildSize: 0.88,
         minChildSize: 0.45,
         maxChildSize: 0.96,
-        builder: (context, controller) => CustomScrollView(
-          key: const Key('detail_directory_scroll'),
+        builder: (context, controller) => VolumePagingRegion(
           controller: controller,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: [
-            // The heading and search also scroll. Even with a large keyboard
-            // and accessibility fonts they cannot overflow a fixed header.
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 32,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: palette.line,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '目录',
-                            style: TextStyle(
-                              color: palette.ink,
-                              fontSize: 25,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          key: const Key('detail_directory_close'),
-                          tooltip: '关闭目录',
-                          onPressed: () => Navigator.pop(context),
-                          style: IconButton.styleFrom(
-                            backgroundColor: palette.soft,
-                            foregroundColor: palette.ink,
-                          ),
-                          icon: const Icon(LucideIcons.x, size: 20),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      hasCompleteEpisodeCatalogue(widget.chapters)
-                          ? '共 ${widget.chapters.length} ${widget.chapterUnit}'
-                          : '完整目录暂不可用',
-                      style: TextStyle(color: palette.muted, fontSize: 12),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      key: const Key('detail_directory_search'),
-                      controller: _search,
-                      onChanged: (_) => setState(_filter),
-                      onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                      textInputAction: TextInputAction.search,
-                      style: TextStyle(color: palette.ink, fontSize: 14),
-                      decoration: InputDecoration(
-                        hintText: '搜索章节名称或序号',
-                        hintStyle: TextStyle(color: palette.muted),
-                        filled: true,
-                        fillColor:
-                            palette.isMinimal ||
-                                (palette.isArchive &&
-                                    AppUiScope.isAvailable(context))
-                            ? palette.surface
-                            : palette.soft,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 14,
-                        ),
-                        prefixIcon: Icon(
-                          LucideIcons.search,
-                          size: 19,
-                          color: palette.muted,
-                        ),
-                        suffixIcon: _search.text.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: '清空搜索',
-                                onPressed: _clearSearch,
-                                icon: Icon(
-                                  LucideIcons.x,
-                                  size: 18,
-                                  color: palette.muted,
-                                ),
-                              ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            palette.isArchive && AppUiScope.isAvailable(context)
-                                ? 4
-                                : 16,
-                          ),
-                          borderSide:
-                              palette.isMinimal ||
-                                  (palette.isArchive &&
-                                      AppUiScope.isAvailable(context))
-                              ? BorderSide(
-                                  color: palette.line,
-                                  width: palette.eink ? 1 : 0.6,
-                                )
-                              : BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            palette.isArchive && AppUiScope.isAvailable(context)
-                                ? 4
-                                : 16,
-                          ),
-                          borderSide:
-                              palette.isMinimal ||
-                                  (palette.isArchive &&
-                                      AppUiScope.isAvailable(context))
-                              ? BorderSide(
-                                  color: palette.line,
-                                  width: palette.eink ? 1 : 0.6,
-                                )
-                              : BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            palette.isArchive && AppUiScope.isAvailable(context)
-                                ? 4
-                                : 16,
-                          ),
-                          borderSide: BorderSide(
-                            color: palette.isArchive
-                                ? palette.ink
-                                : palette.accentText,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _search.text.trim().isEmpty
-                                ? '全部章节'
-                                : '找到 ${_visible.length} ${widget.chapterUnit}',
-                            style: TextStyle(
-                              color: palette.muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          key: const Key('detail_directory_sort'),
-                          onPressed: () => setState(() {
-                            _reversed = !_reversed;
-                            _filter();
-                          }),
-                          style: TextButton.styleFrom(
-                            foregroundColor: palette.ink,
-                            minimumSize: const Size(48, 48),
-                          ),
-                          icon: Icon(
-                            _reversed
-                                ? LucideIcons.arrow_up
-                                : LucideIcons.arrow_down,
-                            size: 16,
-                          ),
-                          label: Text(
-                            _reversed ? '倒序' : '正序',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (_visible.isEmpty)
+          child: CustomScrollView(
+            key: const Key('detail_directory_scroll'),
+            controller: controller,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            slivers: [
+              // The heading and search also scroll. Even with a large keyboard
+              // and accessibility fonts they cannot overflow a fixed header.
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 28,
-                    vertical: 40,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(LucideIcons.search, color: palette.muted, size: 30),
-                      const SizedBox(height: 14),
-                      Text(
-                        '没有找到匹配章节',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: palette.ink, fontSize: 16),
+                      Center(
+                        child: Container(
+                          width: 32,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: palette.line,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '目录',
+                              style: TextStyle(
+                                color: palette.ink,
+                                fontSize: 25,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('detail_directory_close'),
+                            tooltip: '关闭目录',
+                            onPressed: () => Navigator.pop(context),
+                            style: IconButton.styleFrom(
+                              backgroundColor: palette.soft,
+                              foregroundColor: palette.ink,
+                            ),
+                            icon: const Icon(LucideIcons.x, size: 20),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
                       Text(
-                        '换个名称，或输入章节序号',
-                        textAlign: TextAlign.center,
+                        hasCompleteEpisodeCatalogue(widget.chapters)
+                            ? '共 ${widget.chapters.length} ${widget.chapterUnit}'
+                            : '完整目录暂不可用',
                         style: TextStyle(color: palette.muted, fontSize: 12),
                       ),
-                      TextButton(
-                        onPressed: _clearSearch,
-                        style: TextButton.styleFrom(
-                          foregroundColor: palette.accentText,
+                      const SizedBox(height: 20),
+                      TextField(
+                        key: const Key('detail_directory_search'),
+                        controller: _search,
+                        onChanged: (_) => setState(_filter),
+                        onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                        textInputAction: TextInputAction.search,
+                        style: TextStyle(color: palette.ink, fontSize: 14),
+                        decoration: InputDecoration(
+                          hintText: '搜索章节名称或序号',
+                          hintStyle: TextStyle(color: palette.muted),
+                          filled: true,
+                          fillColor:
+                              palette.isMinimal ||
+                                  (palette.isArchive &&
+                                      AppUiScope.isAvailable(context))
+                              ? palette.surface
+                              : palette.soft,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
+                          prefixIcon: Icon(
+                            LucideIcons.search,
+                            size: 19,
+                            color: palette.muted,
+                          ),
+                          suffixIcon: _search.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: '清空搜索',
+                                  onPressed: _clearSearch,
+                                  icon: Icon(
+                                    LucideIcons.x,
+                                    size: 18,
+                                    color: palette.muted,
+                                  ),
+                                ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              palette.isArchive &&
+                                      AppUiScope.isAvailable(context)
+                                  ? 4
+                                  : 16,
+                            ),
+                            borderSide:
+                                palette.isMinimal ||
+                                    (palette.isArchive &&
+                                        AppUiScope.isAvailable(context))
+                                ? BorderSide(
+                                    color: palette.line,
+                                    width: palette.eink ? 1 : 0.6,
+                                  )
+                                : BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              palette.isArchive &&
+                                      AppUiScope.isAvailable(context)
+                                  ? 4
+                                  : 16,
+                            ),
+                            borderSide:
+                                palette.isMinimal ||
+                                    (palette.isArchive &&
+                                        AppUiScope.isAvailable(context))
+                                ? BorderSide(
+                                    color: palette.line,
+                                    width: palette.eink ? 1 : 0.6,
+                                  )
+                                : BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              palette.isArchive &&
+                                      AppUiScope.isAvailable(context)
+                                  ? 4
+                                  : 16,
+                            ),
+                            borderSide: BorderSide(
+                              color: palette.isArchive
+                                  ? palette.ink
+                                  : palette.accentText,
+                            ),
+                          ),
                         ),
-                        child: const Text('清空搜索'),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _search.text.trim().isEmpty
+                                  ? '全部章节'
+                                  : '找到 ${_visible.length} ${widget.chapterUnit}',
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            key: const Key('detail_directory_sort'),
+                            onPressed: () => setState(() {
+                              _reversed = !_reversed;
+                              _filter();
+                            }),
+                            style: TextButton.styleFrom(
+                              foregroundColor: palette.ink,
+                              minimumSize: const Size(48, 48),
+                            ),
+                            icon: Icon(
+                              _reversed
+                                  ? LucideIcons.arrow_up
+                                  : LucideIcons.arrow_down,
+                              size: 16,
+                            ),
+                            label: Text(
+                              _reversed ? '倒序' : '正序',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                sliver: SliverList.builder(
-                  itemCount: _visible.length,
-                  itemBuilder: (context, position) {
-                    final index = _visible[position];
-                    final chapter = widget.chapters[index];
-                    final showVolume =
-                        chapter.volumeName.isNotEmpty &&
-                        (position == 0 ||
-                            chapter.volumeName !=
-                                widget
-                                    .chapters[_visible[position - 1]]
-                                    .volumeName);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+              if (_visible.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 28,
+                      vertical: 40,
+                    ),
+                    child: Column(
                       children: [
-                        if (showVolume)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 20, 14, 10),
-                            child: Text(
-                              chapter.volumeName,
-                              style: TextStyle(
-                                color: palette.accentText,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                height: 1.5,
-                              ),
-                            ),
+                        Icon(
+                          LucideIcons.search,
+                          color: palette.muted,
+                          size: 30,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          '没有找到匹配章节',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: palette.ink, fontSize: 16),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '换个名称，或输入章节序号',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: palette.muted, fontSize: 12),
+                        ),
+                        TextButton(
+                          onPressed: _clearSearch,
+                          style: TextButton.styleFrom(
+                            foregroundColor: palette.accentText,
                           ),
-                        DetailChapterRow(
-                          key: ValueKey(
-                            'detail_directory_chapter_${chapter.itemId}',
-                          ),
-                          chapter: chapter,
-                          current: index == widget.currentIndex,
-                          read: _isRead(index),
-                          kind: widget.kind,
-                          onTap: () => Navigator.pop(context, chapter),
+                          child: const Text('清空搜索'),
                         ),
                       ],
-                    );
-                  },
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  sliver: SliverList.builder(
+                    itemCount: _visible.length,
+                    itemBuilder: (context, position) {
+                      final index = _visible[position];
+                      final chapter = widget.chapters[index];
+                      final showVolume =
+                          chapter.volumeName.isNotEmpty &&
+                          (position == 0 ||
+                              chapter.volumeName !=
+                                  widget
+                                      .chapters[_visible[position - 1]]
+                                      .volumeName);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (showVolume)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                14,
+                                20,
+                                14,
+                                10,
+                              ),
+                              child: Text(
+                                chapter.volumeName,
+                                style: TextStyle(
+                                  color: palette.accentText,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                          DetailChapterRow(
+                            key: ValueKey(
+                              'detail_directory_chapter_${chapter.itemId}',
+                            ),
+                            chapter: chapter,
+                            current: index == widget.currentIndex,
+                            read: _isRead(index),
+                            kind: widget.kind,
+                            onTap: () => Navigator.pop(context, chapter),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 24 + MediaQuery.paddingOf(context).bottom,
                 ),
               ),
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: 24 + MediaQuery.paddingOf(context).bottom,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import '../volume_paging_region.dart';
 
 import '../../models/media_item.dart';
 import '../../services/chapter_cache_store.dart';
@@ -15,6 +16,7 @@ class LegadoBookDirectory extends StatefulWidget {
     required this.bookId,
     required this.chapters,
     required this.currentIndex,
+    this.volumePagingEnabled = true,
     required ValueChanged<int> this.onSelected,
   }) : _saved = null,
        _cachedIds = null;
@@ -27,6 +29,7 @@ class LegadoBookDirectory extends StatefulWidget {
     required List<Chapter> chapters,
     required this._cachedIds,
     required this.currentIndex,
+    this.volumePagingEnabled = true,
   }) : _saved = chapters,
        chapters = const [],
        onSelected = null;
@@ -34,6 +37,7 @@ class LegadoBookDirectory extends StatefulWidget {
   final String bookId;
   final List<LegadoChapterItem> chapters;
   final int? currentIndex;
+  final bool volumePagingEnabled;
   final ValueChanged<int>? onSelected;
   final List<Chapter>? _saved;
   final Set<String>? _cachedIds;
@@ -365,14 +369,18 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
           Expanded(
             child: _rows.isEmpty
                 ? const Center(child: Text('没有匹配的章节'))
-                : ListView.builder(
-                    key: const Key('legado-toc-list'),
+                : VolumePagingRegion(
                     controller: _scroll,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    itemExtent: _rowHeight,
-                    itemCount: _rows.length,
-                    itemBuilder: _row,
+                    enabled: widget.volumePagingEnabled,
+                    child: ListView.builder(
+                      key: const Key('legado-toc-list'),
+                      controller: _scroll,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      itemExtent: _rowHeight,
+                      itemCount: _rows.length,
+                      itemBuilder: _row,
+                    ),
                   ),
           ),
         ],

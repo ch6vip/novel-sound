@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/search_history_store.dart';
+import 'package:fqapp/widgets/volume_paging_region.dart';
 
 import 'support/search_finders.dart';
 
@@ -56,6 +57,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(requests, [(1, 0)]);
+      final region = tester.widget<VolumePagingRegion>(
+        find.byType(VolumePagingRegion),
+      );
+      expect(region.enabled, isTrue);
+      expect(
+        tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView))
+            .controller,
+        same(region.controller),
+      );
 
       // 内容分类保持横向滚动，来源切换有独立的搜索框入口。
       await tester.ensureVisible(searchSegment('漫画'));
@@ -65,6 +76,12 @@ void main() {
       expect(requests, [(1, 0), (8, 0), (8, 23)]);
       expect(find.text('漫画 23'), findsOneWidget);
       expect(find.text('综合里的漫画'), findsNothing);
+      expect(
+        tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView))
+            .controller,
+        same(region.controller),
+      );
 
       // 滚回范围条起点，「综合」才会重新进入可见区域并被构建。
       await tester.drag(

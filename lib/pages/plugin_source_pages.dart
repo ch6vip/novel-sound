@@ -200,6 +200,7 @@ class PluginSourceHomeBody extends StatefulWidget {
   const PluginSourceHomeBody({
     super.key,
     required this.plugin,
+    this.scrollController,
     this.loader,
     this.rankingsLoader,
     this.initialChannelId,
@@ -209,6 +210,7 @@ class PluginSourceHomeBody extends StatefulWidget {
   });
 
   final InstalledPlugin plugin;
+  final ScrollController? scrollController;
 
   /// Optional initial channel (e.g. `'drama'` when hosted in the bottom Drama tab).
   final String? initialChannelId;
@@ -605,6 +607,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       );
     } else if (_loading && _items.isEmpty) {
       content = SingleChildScrollView(
+        controller: widget.scrollController,
         padding: EdgeInsets.only(bottom: homeBottomClearance(context)),
         child: const HomeSkeleton(),
       );
@@ -643,6 +646,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
             key: ValueKey(_cacheKey(widget.plugin, _channel.id)),
             onRefresh: _refresh,
             child: CustomScrollView(
+              controller: widget.scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
                 if (rankRail != null)

@@ -266,12 +266,26 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             onRefresh: () => _refreshUpdates(force: true),
             child: EinkScrollArea(
               bottomInset: ShellDockSpacing.scrollPaddingOf(context),
-              child: _classicContent(context, tab),
+              child: VolumePagingRegion(
+                controller: _classicPagingController(tab),
+                obscuredExtent: MediaQuery.paddingOf(context).bottom,
+                enabled: !_editing && _tab == tab,
+                child: _classicContent(context, tab),
+              ),
             ),
           ),
         ),
       ],
     );
+  }
+
+  ScrollController _classicPagingController(int tab) {
+    final entries = _contentForTab(tab).cells;
+    final layout = _classicLayout.value;
+    if (entries.isEmpty || layout == BookshelfLayout.list) {
+      return _contentScrollFor('classic-$tab');
+    }
+    return _gridControllers.putIfAbsent((tab, layout), ShelfGridController.new);
   }
 
   Widget _classicContent(BuildContext context, int tab) {
@@ -283,6 +297,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
       return Padding(
         padding: EdgeInsets.only(bottom: _classicEmptyBottomClearance),
         child: CustomScrollView(
+          controller: _contentScrollFor('classic-$tab'),
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverFillRemaining(
@@ -636,6 +651,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     }
 
     final list = ListView.separated(
+      controller: _contentScrollFor('classic-$tab'),
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
       padding: EdgeInsets.only(

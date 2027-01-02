@@ -28,32 +28,38 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
               _category,
             )
           : null,
-      child: ShelfCollectionView(
-        key: ValueKey('shelf-view-${mode.storageValue}'),
-        mode: mode,
-        density: view.density,
-        itemCount: entries.length,
-        regionToolbar: _toolbar(content.bookCount),
-        carousel: mode.hasShelf ? _carousel(content.books) : null,
-        itemBuilder: (context, index) => switch (entries[index]) {
-          _ShelfFolder folder => _folderTile(
-            folder,
-            mode.isGrid ? _FolderLayout.grid : _FolderLayout.list,
+      child: VolumePagingRegion(
+        controller: _contentScrollFor('archive-$_tab'),
+        obscuredExtent: MediaQuery.paddingOf(context).bottom,
+        enabled: !_editing,
+        child: ShelfCollectionView(
+          controller: _contentScrollFor('archive-$_tab'),
+          key: ValueKey('shelf-view-${mode.storageValue}'),
+          mode: mode,
+          density: view.density,
+          itemCount: entries.length,
+          regionToolbar: _toolbar(content.bookCount),
+          carousel: mode.hasShelf ? _carousel(content.books) : null,
+          itemBuilder: (context, index) => switch (entries[index]) {
+            _ShelfFolder folder => _folderTile(
+              folder,
+              mode.isGrid ? _FolderLayout.grid : _FolderLayout.list,
+            ),
+            _ShelfEntry book => _tile(book, mode, index),
+          },
+          emptyBuilder: (context) => _emptyState(context),
+          padding: EdgeInsets.fromLTRB(
+            style.pageGutter,
+            isWindowsDesktop ? 12 : 0,
+            style.pageGutter,
+            isWindowsDesktop ? 24.0 : DockLayout.scrollPaddingOf(context),
           ),
-          _ShelfEntry book => _tile(book, mode, index),
-        },
-        emptyBuilder: (context) => _emptyState(context),
-        padding: EdgeInsets.fromLTRB(
-          style.pageGutter,
-          isWindowsDesktop ? 12 : 0,
-          style.pageGutter,
-          isWindowsDesktop ? 24.0 : DockLayout.scrollPaddingOf(context),
+          maxContentWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+              ? (mode == BookCollectionMode.list ? 1080.0 : 1680.0)
+              : null,
+          storageKey: PageStorageKey(_folderScrollKey('shelf-$_tab', _tab)),
+          onGridViewport: (viewport) => _gridViewport = viewport,
         ),
-        maxContentWidth: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? (mode == BookCollectionMode.list ? 1080.0 : 1680.0)
-            : null,
-        storageKey: PageStorageKey(_folderScrollKey('shelf-$_tab', _tab)),
-        onGridViewport: (viewport) => _gridViewport = viewport,
       ),
     );
   }

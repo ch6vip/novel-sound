@@ -8,6 +8,7 @@ import 'package:material_3_expressive/material_3_expressive.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/eink_scroll_area.dart';
+import '../widgets/volume_paging_region.dart';
 import '../widgets/expressive/expressive_feedback.dart';
 
 import 'package:flutter/rendering.dart';
@@ -1113,7 +1114,11 @@ class _SearchPageState extends State<SearchPage> {
             enabled: !_refining,
             child: ExcludeFocus(
               excluding: _refining,
-              child: EinkScrollArea(child: results),
+              child: VolumePagingRegion(
+                controller: _scrollController,
+                enabled: !_external && !_refining,
+                child: EinkScrollArea(child: results),
+              ),
             ),
           ),
         ),
@@ -2634,6 +2639,7 @@ class _SearchPageState extends State<SearchPage> {
     if (useExpressivePhoneSearch(context)) {
       return CustomScrollView(
         primary: false,
+        controller: _scrollController,
         slivers: [
           SliverToBoxAdapter(child: _classicToolbar(context)),
           if (_idQuery != null)

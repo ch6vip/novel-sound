@@ -27,6 +27,7 @@ import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/bookshelf_card.dart';
 import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/tab_swipe_area.dart';
+import 'package:fqapp/widgets/volume_paging_region.dart';
 import 'package:fqapp/widgets/home/home_chip.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/shelf/shelf_collection_view.dart';
@@ -1186,6 +1187,15 @@ void main() {
             ),
           );
           await pumpReaderAndSettle(tester);
+          final paging = tester
+              .widgetList<VolumePagingRegion>(
+                find.byType(VolumePagingRegion, skipOffstage: false),
+              )
+              .where((region) => region.enabled)
+              .toList();
+          expect(paging, hasLength(1));
+          expect(paging.single.controller.hasClients, isTrue);
+          expect(paging.single.controller.positions, hasLength(1));
           observer.pushes = 0;
           await tester.tap(
             find.byKey(ValueKey('shelf-${layout.segmentKey}-book:123')),
