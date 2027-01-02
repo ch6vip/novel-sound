@@ -1,12 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/reading_stats.dart';
-import 'reading_rank_delete.dart';
 
-typedef ReadingRankRowBuilder =
-    Widget Function(BuildContext context, int rank, ReadingRankItem item);
-
-/// Search and sort controls shared by every reading-statistics presentation.
+/// Search and sort the full reading history.
 class ReadingRankControls extends StatefulWidget {
   const ReadingRankControls({
     super.key,
@@ -114,7 +110,7 @@ class _ReadingRankControlsState extends State<ReadingRankControls> {
                     child: DropdownButton<ReadingRankSort>(
                       key: const ValueKey('reading-rank-sort'),
                       value: widget.sort,
-                      isDense: true,
+                      itemHeight: null,
                       borderRadius: BorderRadius.circular(10),
                       items: [
                         for (final option in ReadingRankSort.values)
@@ -134,7 +130,9 @@ class _ReadingRankControlsState extends State<ReadingRankControls> {
                 ],
               ),
               Text(
-                '匹配 ${widget.resultCount} 本',
+                widget.query.isEmpty
+                    ? '共 ${widget.resultCount} 条'
+                    : '匹配 ${widget.resultCount} 条',
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
@@ -144,101 +142,6 @@ class _ReadingRankControlsState extends State<ReadingRankControls> {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Stateful full-list browser. It applies the same projection as the inline
-/// preview and reports changes back so both entry points retain one selection.
-class ReadingRankBrowser extends StatefulWidget {
-  const ReadingRankBrowser({
-    super.key,
-    required this.rank,
-    required this.query,
-    required this.sort,
-    this.onQueryChanged,
-    this.onSortChanged,
-    required this.rowBuilder,
-    this.showControls = true,
-  });
-
-  final List<ReadingRankItem> rank;
-  final String query;
-  final ReadingRankSort sort;
-  final ValueChanged<String>? onQueryChanged;
-  final ValueChanged<ReadingRankSort>? onSortChanged;
-  final ReadingRankRowBuilder rowBuilder;
-  final bool showControls;
-
-  @override
-  State<ReadingRankBrowser> createState() => _ReadingRankBrowserState();
-}
-
-class _ReadingRankBrowserState extends State<ReadingRankBrowser> {
-  late String _query;
-  late ReadingRankSort _sort;
-
-  @override
-  void initState() {
-    super.initState();
-    _query = widget.query;
-    _sort = widget.sort;
-  }
-
-  @override
-  void didUpdateWidget(ReadingRankBrowser oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.query != widget.query) _query = widget.query;
-    if (oldWidget.sort != widget.sort) _sort = widget.sort;
-  }
-
-  void _setQuery(String value) {
-    setState(() => _query = value);
-    widget.onQueryChanged?.call(value);
-  }
-
-  void _setSort(ReadingRankSort value) {
-    setState(() => _sort = value);
-    widget.onSortChanged?.call(value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final visible = filterAndSortReadingRank(
-      widget.rank,
-      query: _query,
-      sort: _sort,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (widget.showControls)
-          ReadingRankControls(
-            query: _query,
-            sort: _sort,
-            resultCount: visible.length,
-            onQueryChanged: _setQuery,
-            onSortChanged: _setSort,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          ),
-        if (visible.isEmpty)
-          Padding(
-            key: const ValueKey('reading-rank-empty'),
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            child: Text(
-              widget.rank.isEmpty ? '暂无阅读记录' : '没有匹配的阅读记录',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
-        else
-          ReadingRankActions(
-            items: visible,
-            rowBuilder: widget.rowBuilder,
-            closeAfterDelete: true,
-          ),
-      ],
     );
   }
 }

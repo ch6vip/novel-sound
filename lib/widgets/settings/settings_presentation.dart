@@ -125,6 +125,7 @@ enum SettingsItemId {
   videoVolumeBoost(Icons.volume_up_rounded),
   videoDecoder(Icons.video_settings_rounded),
   clearHistory(Icons.delete_rounded),
+  clearReadingStatistics(Icons.bar_chart_rounded),
   playbackToggle(Icons.play_circle_rounded),
   playbackKey(Icons.keyboard_rounded),
   playbackReset(Icons.restore_rounded),

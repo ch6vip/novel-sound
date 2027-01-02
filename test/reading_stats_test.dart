@@ -247,7 +247,7 @@ void main() {
     },
   );
 
-  test('read time without history keeps its content id and kind', () {
+  test('read time without history keeps its activity but creates no book', () {
     final stats = ReadingStats.from(
       history: const [],
       readTime: {
@@ -256,12 +256,44 @@ void main() {
       },
       readTimeKinds: {'orphan': 'video'},
     );
-    final audio = stats.rank.first.entry;
-    expect(audio['contentId'], '42');
-    expect(audio['kind'], 'audio');
-    expect(audio['title'], '听书 42');
-    expect(stats.rank.last.entry['kind'], 'video');
+    expect(stats.rank, isEmpty);
+    final day = DateTime(2026, 3, 4);
+    expect(stats.activityMinutesOn(day, ReadingActivity.listening), 2);
+    expect(stats.activityMinutesOn(day, ReadingActivity.watching), 1);
+    expect(stats.minutesOn(day), 3);
   });
+
+  test(
+    'clearing statistics preserves unmeasured history without estimating time',
+    () {
+      final history = [
+        {'id': 'book', 'title': '旧书', 'time': 1},
+        {'id': 'preview', 'quickPreview': true, 'time': 2},
+        {'id': 'shuqi:42', 'source': 'shuqi', 'time': 3},
+      ];
+      final items = readingHistoryItems(
+        history: history,
+        readTime: const {},
+        estimateMissingReadTime: false,
+      );
+      expect(items.map((item) => item.entry), history);
+      expect(items.map((item) => item.minutes), everyElement(0));
+      expect(
+        ReadingStats.from(
+          history: history,
+          readTime: const {},
+          estimateMissingReadTime: false,
+        ).dayMinutes,
+        isEmpty,
+      );
+      final legacy = readingHistoryItems(
+        history: history,
+        readTime: const {},
+        estimateMissingReadTime: true,
+      );
+      expect(legacy.map((item) => item.minutes), [flatBookMinutes, 0, 0]);
+    },
+  );
 
   test('durations read as days, hours and minutes', () {
     expect(formatReadingDuration(0), '0分钟');

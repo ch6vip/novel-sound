@@ -6493,8 +6493,14 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
                 _chapters.length,
       'time': DateTime.now().millisecondsSinceEpoch,
     };
+    final guard = ReadingDataWriteGuard.forStoredEntry(
+      _history.store,
+      book.bookId,
+      'book',
+    );
     final operation = _historyWrites.then((_) async {
       final previous = await _history.load(book.bookId);
+      if (!guard.canWriteHistory) return;
       // A paragraph timestamp from the visual reader belongs to its old
       // anchor, not necessarily to the sentence currently being spoken.
       final entry = {if (previous?['kind'] == 'book') ...previous!, ...snapshot}
@@ -6506,7 +6512,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       await _history.save(entry, createHistory: true);
     });
-    _historyWrites = operation.catchError((Object _) {});
+    _historyWrites = operation
+        .whenComplete(guard.release)
+        .catchError((Object _) {});
     return _historyWrites;
   }
 

@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../models/reading_stats.dart';
+import '../../pages/audio_page.dart' show AudioPlaybackScope;
 import '../../pages/cached_book_reader.dart';
 import '../../pages/detail_page.dart';
 import '../../services/audio_time_format.dart';
@@ -16,7 +20,11 @@ import '../../services/rss_reader_bridge.dart';
 import '../home/home_design.dart';
 import '../home/home_media_card.dart';
 import '../settings/settings_widgets.dart';
+import 'reading_rank_controls.dart';
+import 'reading_rank_delete.dart' show confirmDeleteReadingRank;
 import 'recent_feature.dart';
+
+part 'mine_history_page.dart';
 
 MediaItem mineHistoryItem(Map<String, dynamic> entry) => MediaItem(
   id: historyContentId(entry),
@@ -157,69 +165,6 @@ _Filter _visibleFilter(_Filter filter) =>
     ? _Filter.all
     : filter;
 
-class _AllRecent extends StatefulWidget {
-  const _AllRecent({required this.initial});
-  final _Filter initial;
-
-  @override
-  State<_AllRecent> createState() => _AllRecentState();
-}
-
-class _AllRecentState extends State<_AllRecent> {
-  late _Filter _filter = widget.initial;
-
-  @override
-  Widget build(BuildContext context) {
-    final store = LibraryStore.instance;
-    return Scaffold(
-      appBar: AppBar(title: const Text('最近使用')),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                store.historyListenable,
-                DramaFeaturePreferences.instance.enabled,
-              ]),
-              builder: (context, _) {
-                final filter = _visibleFilter(_filter);
-                final records = store
-                    .historySnapshot()
-                    .where(filter.accepts)
-                    .toList();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: _Filters(
-                        selected: filter,
-                        onSelect: (value) => setState(() => _filter = value),
-                      ),
-                    ),
-                    Expanded(
-                      child: records.isEmpty
-                          ? const Center(child: _NoRecords())
-                          : ListView.builder(
-                              key: ValueKey(filter),
-                              padding: const EdgeInsets.all(16),
-                              itemCount: records.length,
-                              itemBuilder: (_, i) =>
-                                  _RecentRow(entry: records[i]),
-                            ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _NoRecords extends StatelessWidget {
   const _NoRecords({this.preview = false});
   final bool preview;
@@ -228,7 +173,7 @@ class _NoRecords extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 18),
     child: Text(
-      preview ? '短暂浏览的记录可在「查看全部」中找到' : '暂无使用记录',
+      preview ? '短暂浏览的记录可在「查看全部」中找到' : '暂无阅读记录',
       textAlign: TextAlign.center,
       style: TextStyle(color: HomePalette.of(context).muted),
     ),
@@ -319,6 +264,10 @@ class _Filters extends StatelessWidget {
 
 class _RecentRow extends StatelessWidget {
   const _RecentRow({
+    super.key,
+    this.duration,
+    this.selected,
+    this.onSelect,
     required this.entry,
     this.featured = false,
     this.preview = false,
@@ -327,29 +276,9 @@ class _RecentRow extends StatelessWidget {
   final bool preview;
   final Map<String, dynamic> entry;
 
-  Future<void> _remove(BuildContext context, MediaItem item) async {
-    final confirmed = await showSettingsConfirmDialog(
-      context: context,
-      title: '删除这条历史记录？',
-      message: '将删除《${item.title}》的本地进度，保留书架和缓存。',
-      destructive: true,
-      confirmLabel: '删除',
-    );
-    if (!confirmed || !context.mounted) return;
-    try {
-      await LibraryStore.instance.removeHistoryEntry(
-        item.id,
-        item.kind,
-        source: item.source,
-      );
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('删除失败，请重试')));
-      }
-    }
-  }
+  final String? duration;
+  final bool? selected;
+  final VoidCallback? onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -390,11 +319,14 @@ class _RecentRow extends StatelessWidget {
     );
     return Semantics(
       button: true,
-      hint: '点按$verb，长按删除记录',
+      checked: selected,
+      hint: selected == null ? '点按$verb，长按删除记录' : '切换选择',
       child: InkWell(
         key: featured ? const Key('mine-recent-featured') : null,
-        onTap: () => _resume(context, item),
-        onLongPress: () => _remove(context, item),
+        onTap: selected == null ? () => _resume(context, item) : onSelect,
+        onLongPress: selected == null
+            ? () => _removeRecords(context, [entry], fromPreview: preview)
+            : null,
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: preview ? 15 : 0,
@@ -402,6 +334,13 @@ class _RecentRow extends StatelessWidget {
           ),
           child: Row(
             children: [
+              if (selected != null)
+                ExcludeSemantics(
+                  child: Checkbox(
+                    value: selected,
+                    onChanged: (_) => onSelect?.call(),
+                  ),
+                ),
               RecentCover(item: item),
               const SizedBox(width: 12),
               Expanded(
@@ -449,6 +388,8 @@ class _RecentRow extends StatelessWidget {
                           else if (meta.isNotEmpty)
                             Text(kind, style: secondary),
                           if (since.isNotEmpty) Text(since, style: secondary),
+                          if (duration != null)
+                            Text(duration!, style: secondary),
                         ],
                       ),
                   ],
@@ -468,6 +409,14 @@ class _RecentRow extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                    if (duration != null)
+                      Text(
+                        duration!,
+                        style: secondary.copyWith(
+                          color: accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     if (since.isNotEmpty) ...[
                       if (featured) const SizedBox(height: 4),
                       Text(since, style: secondary),
@@ -475,12 +424,14 @@ class _RecentRow extends StatelessWidget {
                   ],
                 ),
               ],
-              const SizedBox(width: 4),
-              Icon(
-                LucideIcons.chevron_right,
-                size: 15,
-                color: featured ? accent : palette.muted,
-              ),
+              if (selected == null) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  LucideIcons.chevron_right,
+                  size: 15,
+                  color: featured ? accent : palette.muted,
+                ),
+              ],
             ],
           ),
         ),

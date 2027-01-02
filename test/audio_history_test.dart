@@ -111,6 +111,17 @@ void main() {
     },
   );
 
+  test('a deleted checkpoint still counts elapsed listening time', () async {
+    final store = _AudioStatisticsStore();
+    await AudioHistory(store).save(
+      {'id': 'book', 'position': 55},
+      listenedSeconds: 3,
+      saveProgress: false,
+    );
+    expect(store.entry, isNull);
+    expect(store.seconds, 3);
+  });
+
   test('saving captures values before waiting for an earlier write', () async {
     final gate = Completer<void>();
     final store = ControlledReaderStore()..writeGate = gate;

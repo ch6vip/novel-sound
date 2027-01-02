@@ -10,13 +10,12 @@ import 'package:fqapp/models/reading_stats.dart';
 import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
-import 'package:fqapp/pages/reading_statistics_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
-import 'package:fqapp/widgets/home/home_sheet.dart';
+import 'package:fqapp/services/media_history_store.dart';
 import 'package:fqapp/widgets/mine/mine_heatmap.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
@@ -321,7 +320,11 @@ void main() {
     final readout = find.byKey(const ValueKey('reading-heatmap-day'));
     expect(tester.widget<Text>(readout).data, '今天 · 1分钟');
     // Column 0 is fifteen weeks back, so its Monday is never today.
-    await tester.tap(find.byKey(const ValueKey('reading-heatmap-cell-0')));
+    final firstDay = find.byKey(const ValueKey('reading-heatmap-cell-0'));
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(firstDay), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(firstDay.hitTestable());
     await tester.pump();
     expect(tester.widget<Text>(readout).data, endsWith(' · 未阅读'));
     expect(find.text('今天 · 1分钟'), findsNothing);
@@ -395,67 +398,104 @@ void main() {
   });
 
   for (final media in const {'audio': '听书', 'manga': '漫画'}.entries) {
-    testWidgets('retained ${media.key} time reopens the original content ID', (
-      tester,
-    ) async {
-      await readFor(tester, '${media.key}:shared', media.key);
-      final page = await _openRankedTitle(tester, '${media.value} shared');
-      expect(page.item.id, 'shared');
-      expect(page.item.kind, media.key);
+    testWidgets('${media.value}记录保留内容 ID，删除后只保留实测时长', (tester) async {
+      final store = LibraryStore.instance;
+      final scoped = scopedHistoryStore(store, media.key);
+      await tester.runAsync(() async {
+        await store.addHistory({
+          'id': 'shared',
+          'kind': 'book',
+          'title': '同号小说',
+          'time': 1,
+        });
+        await scoped.addHistory({
+          'id': 'shared',
+          'kind': media.key,
+          'title': '待删除作品',
+          'time': 2,
+        });
+        await scoped.accumulateReadTime('shared', media.key, 840);
+        await store.accumulateReadTime('shared', 'book', 120);
+        await store.accumulateReadTime('orphan-video', 'video', 60);
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await completeReaderIo(tester, Hive.close);
+      });
+      await tester.pumpWidget(const MaterialApp(home: MinePage()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mine-recent-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('14分钟'), findsOneWidget);
+      expect(find.text('orphan-video'), findsNothing);
+      expect(find.text('共 2 条'), findsOneWidget);
+      await tester.longPress(find.text('待删除作品'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      await completeReaderIo(tester, store.drainWritesForTesting);
+      await tester.pumpAndSettle();
+      expect(find.text('共 1 条'), findsOneWidget);
+      expect(find.text('同号小说'), findsOneWidget);
+      expect(find.text('待删除作品'), findsNothing);
+      expect(find.text('${media.value} shared'), findsNothing);
+      expect(find.text('撤销'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await completeReaderIo(tester, Hive.close);
+      await tester.runAsync(() async {
+        Hive.init(directory.path);
+        await store.init();
+      });
+      expect(store.historySnapshot().single['title'], '同号小说');
+      expect(
+        store.readTimeSnapshot()['${media.key}:shared']!.values.single,
+        840,
+      );
+      final stats = ReadingStats.from(
+        history: store.historySnapshot(),
+        readTime: store.readTimeSnapshot(),
+        readTimeKinds: store.readTimeKindSnapshot(),
+      );
+      expect(stats.totalMinutes, 17);
+      expect(stats.rank.single.title, '同号小说');
+      expect(tester.takeException(), isNull);
     });
   }
 
-  testWidgets('read-time-only entries reopen with the recorded kind', (
-    tester,
-  ) async {
-    await readFor(tester, 'orphan-video', 'video');
-    final page = await _openRankedTitle(tester, 'orphan-video');
-    expect(page.item.id, 'orphan-video');
-    expect(page.item.kind, 'video');
-  });
-
-  testWidgets('全部 lists every ranked book and opens the tapped one', (
-    tester,
-  ) async {
-    // Distinct durations keep the order deterministic: book6 ranks last.
-    for (var i = 0; i < 7; i++) {
-      await readFor(tester, 'audio:book$i', 'audio', seconds: (7 - i) * 60.0);
-    }
+  testWidgets('全部记录可滚动到预览外并打开对应听书', (tester) async {
     final observer = _RouteObserver();
+    final audio = scopedHistoryStore(LibraryStore.instance, 'audio');
+    await tester.runAsync(() async {
+      for (var i = 0; i < 7; i++) {
+        await audio.addHistory({
+          'id': 'book$i',
+          'title': '作品$i',
+          'kind': 'audio',
+          'time': 100 - i,
+        });
+        await audio.accumulateReadTime('book$i', 'audio', (7 - i) * 60.0);
+      }
+    });
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(
       MaterialApp(navigatorObservers: [observer], home: const MinePage()),
     );
     await tester.pumpAndSettle();
-    await openMineStatistics(tester);
-    final showAll = find.text('全部');
-    await tester.scrollUntilVisible(
-      showAll,
-      200,
-      scrollable: statisticsScrollable,
-    );
-    expect(find.text('听书 book6'), findsNothing, reason: 'preview stops at 5');
-    await tester.ensureVisible(showAll);
+    expect(find.text('作品6'), findsNothing);
+    await tester.tap(find.byKey(const Key('mine-recent-all')));
     await tester.pumpAndSettle();
-    await tester.tap(showAll);
-    await tester.pumpAndSettle();
-    expect(find.text('全部 7 本'), findsOneWidget);
-    expect(find.byType(HomeSheetFrame), findsOneWidget);
-    expect(find.byTooltip('关闭'), findsOneWidget);
-    final sheet = find.byType(BottomSheet);
-    final last = find.descendant(of: sheet, matching: find.text('听书 book6'));
+    expect(find.text('共 7 条'), findsOneWidget);
+    final last = find.text('作品6');
     await tester.scrollUntilVisible(
       last,
-      200,
-      scrollable: find
-          .descendant(of: sheet, matching: find.byType(Scrollable))
-          .first,
+      160,
+      scrollable: find.byType(Scrollable).first,
     );
     await tester.ensureVisible(last);
     await tester.pumpAndSettle();
-    final context = tester.element(find.byType(ReadingStatisticsPage));
+    final context = tester.element(last);
     await tester.tap(last);
-    await tester.pump();
+    await tester.idle();
     final page =
         (observer.lastRoute! as MaterialPageRoute).builder(context)
             as DetailPage;
@@ -472,26 +512,6 @@ Future<void> _scrollToCalendar(WidgetTester tester) async {
     220,
     scrollable: statisticsScrollable,
   );
-}
-
-/// Taps a 读得最多 row and returns the detail page it pushed.
-Future<DetailPage> _openRankedTitle(WidgetTester tester, String title) async {
-  final observer = _RouteObserver();
-  addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-  await tester.pumpWidget(
-    MaterialApp(navigatorObservers: [observer], home: const MinePage()),
-  );
-  await tester.pumpAndSettle();
-  await openMineStatistics(tester);
-  final row = find.text(title);
-  await tester.scrollUntilVisible(row, 200, scrollable: statisticsScrollable);
-  await tester.ensureVisible(row);
-  await tester.pumpAndSettle();
-  final context = tester.element(find.byType(ReadingStatisticsPage));
-  await tester.tap(row);
-  await tester.pump();
-  return (observer.lastRoute! as MaterialPageRoute).builder(context)
-      as DetailPage;
 }
 
 class _RouteObserver extends NavigatorObserver {

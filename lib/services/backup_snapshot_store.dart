@@ -227,6 +227,7 @@ class BackupSnapshotStore {
     final libSnap = await library.backupSnapshot();
     final readTimeDays = library.readTimeSnapshot();
     final readTimeKinds = library.readTimeKindSnapshot();
+    final estimateMissingReadTime = library.estimateMissingReadTime;
     final shelfRecords = shelfStore.records();
 
     final omittedDomains = <String>[];
@@ -334,6 +335,7 @@ class BackupSnapshotStore {
       'watched': libSnap.watched,
       'readTimeDays': readTimeDays,
       'readTimeKinds': readTimeKinds,
+      'estimateMissingReadTime': estimateMissingReadTime,
       'groups': ?groups,
       if (bookmarks != null)
         'bookmarks': [for (final b in bookmarks) b.toMap()],
@@ -470,6 +472,10 @@ class BackupSnapshotStore {
         }
       }
     }
+    final estimateMissingReadTime = decoded['estimateMissingReadTime'];
+    if (estimateMissingReadTime != null && estimateMissingReadTime is! bool) {
+      throw const FormatException('快照阅读统计估算字段无效');
+    }
 
     final omitted =
         (decoded['omittedDomains'] as List?)?.whereType<String>().toSet() ??
@@ -551,6 +557,7 @@ class BackupSnapshotStore {
       watched: watched,
       readTimeDays: readTimeDays,
       readTimeKinds: readTimeKinds,
+      estimateMissingReadTime: estimateMissingReadTime as bool?,
     );
     if (hasGroups && ShelfGroupStore.instance.isReady) {
       await ShelfGroupStore.instance.replaceOrganizationForRollback(groups);

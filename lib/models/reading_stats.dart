@@ -6,15 +6,44 @@ import 'shuqi_book.dart';
 /// flat estimate until the book records real reading time.
 const double flatBookMinutes = 10;
 
-/// One book in 读得最多, with its measured (or estimated) total minutes.
+/// One real history row with its measured (or estimated) total minutes.
 class ReadingRankItem {
   final Map<String, dynamic> entry;
   final double minutes;
+  final bool estimated;
 
-  const ReadingRankItem({required this.entry, required this.minutes});
+  const ReadingRankItem({
+    required this.entry,
+    required this.minutes,
+    this.estimated = false,
+  });
 
   String get title => entry['title']?.toString() ?? '未知';
 }
+
+/// Always include every history row, even brief previews and sources that
+/// don't measure time. Retained times alone can never create a history row.
+List<ReadingRankItem> readingHistoryItems({
+  required List<Map<String, dynamic>> history,
+  required Map<String, Map<String, double>> readTime,
+  required bool estimateMissingReadTime,
+}) => history
+    .map((entry) {
+      final days = readTime[historyStatisticsId(entry)];
+      final estimated =
+          days == null && estimateMissingReadTime && _canEstimate(entry);
+      return ReadingRankItem(
+        entry: entry,
+        estimated: estimated,
+        minutes: estimated
+            ? flatBookMinutes
+            : (days?.values.fold<double>(0, (a, b) => a + b) ?? 0) / 60,
+      );
+    })
+    .toList(growable: false);
+
+bool _canEstimate(Map<String, dynamic> entry) =>
+    historySource(entry) != shuqiSourceId && entry['quickPreview'] != true;
 
 /// Explicit sort choices for the existing reading-history ranking.
 enum ReadingRankSort {
@@ -125,6 +154,7 @@ class ReadingStats {
     required List<Map<String, dynamic>> history,
     required Map<String, Map<String, double>> readTime,
     Map<String, String> readTimeKinds = const {},
+    bool estimateMissingReadTime = true,
   }) {
     final days = <String, double>{};
     final byActivity = <String, Map<ReadingActivity, double>>{};
@@ -139,7 +169,13 @@ class ReadingStats {
       totals[activity] = (totals[activity] ?? 0) + minutes;
     }
 
-    final rank = _aggregate(history, readTime, readTimeKinds, record);
+    final rank = _aggregate(
+      history,
+      readTime,
+      readTimeKinds,
+      record,
+      estimateMissingReadTime,
+    );
     return ReadingStats._(days, rank, byActivity);
   }
 
@@ -219,6 +255,7 @@ List<ReadingRankItem> _aggregate(
   Map<String, Map<String, double>> readTime,
   Map<String, String> readTimeKinds,
   void Function(String day, double minutes, Object? kind) record,
+  bool estimateMissingReadTime,
 ) {
   final byBook = <String, ReadingRankItem>{};
   // One index instead of scanning the whole history for every read-time row.
@@ -229,22 +266,25 @@ List<ReadingRankItem> _aggregate(
   }
   readTime.forEach((bookId, days) {
     final minutes = days.values.fold<double>(0, (a, b) => a + b) / 60;
-    final entry =
-        historyById[bookId] ??
-        _historyForStatisticsId(bookId, readTimeKinds[bookId]);
-    days.forEach(
-      (day, seconds) =>
-          record(day, seconds / 60, entry['kind'] ?? readTimeKinds[bookId]),
-    );
-    if (minutes <= 0) return;
+    final entry = historyById[bookId];
+    final kind =
+        entry?['kind'] ??
+        readTimeKinds[bookId] ??
+        (bookId.startsWith('audio:') ? 'audio' : null);
+    days.forEach((day, seconds) => record(day, seconds / 60, kind));
+    if (minutes <= 0 || entry == null) return;
     byBook[bookId] = ReadingRankItem(entry: entry, minutes: minutes);
   });
   for (final entry in history) {
-    if (historySource(entry) == shuqiSourceId) continue;
+    if (!_canEstimate(entry)) continue;
     final id = historyStatisticsId(entry);
     // Feed swipes have a known short duration. Don't apply the legacy
     // ten-minute estimate. Measured time was already counted above.
-    if (readTime.containsKey(id) || entry['quickPreview'] == true) continue;
+    if (readTime.containsKey(id)) continue;
+    if (!estimateMissingReadTime) {
+      byBook.putIfAbsent(id, () => ReadingRankItem(entry: entry, minutes: 0));
+      continue;
+    }
     final time = (entry['time'] as num?)?.toInt() ?? 0;
     record(
       readingDayKey(DateTime.fromMillisecondsSinceEpoch(time)),
@@ -255,31 +295,8 @@ List<ReadingRankItem> _aggregate(
     byBook[id] = ReadingRankItem(
       entry: existing?.entry ?? entry,
       minutes: (existing?.minutes ?? 0) + flatBookMinutes,
+      estimated: true,
     );
   }
   return byBook.values.toList()..sort((a, b) => b.minutes.compareTo(a.minutes));
-}
-
-/// A history-shaped entry for read time whose history row was cleared, so
-/// 读得最多 can still reopen the original content and kind.
-Map<String, dynamic> _historyForStatisticsId(String id, [String? storedKind]) {
-  for (final kind in const {'audio': '听书', 'manga': '漫画'}.entries) {
-    final prefix = '${kind.key}:';
-    if (!id.startsWith(prefix) || id.length == prefix.length) continue;
-    final contentId = id.substring(prefix.length);
-    return {
-      'id': id,
-      'bookId': contentId,
-      'contentId': contentId,
-      'kind': kind.key,
-      'title': '${kind.value} $contentId',
-    };
-  }
-  final kind = storedKind?.trim();
-  return {
-    'id': id,
-    'bookId': id,
-    'title': id,
-    if (kind != null && kind.isNotEmpty) 'kind': kind,
-  };
 }

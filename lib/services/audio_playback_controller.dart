@@ -45,6 +45,7 @@ class _AudioPlaybackController extends ChangeNotifier
   VoidCallback? _unsubscribeOrder;
   late int _index;
   late final AudioHistory _history;
+  ReadingDataWriteGuard? _progressGuard;
   int _settingsGeneration = 0;
   Future<void> _settingsReady = Future<void>.value();
   final _subscriptions = <StreamSubscription<dynamic>>[];
@@ -2187,6 +2188,10 @@ class _AudioPlaybackController extends ChangeNotifier
             _wantPlay &&
             position > _position.value) {
           _startupPreferenceFallback = false;
+          // Playback advanced after deletion, even if the next save is a pause.
+          if (_progressGuard?.canWriteHistory == false) {
+            unawaited(_persistProgress());
+          }
         }
         // A playing acknowledgement can precede a delayed native prepare
         // error. Finish the handoff only once playback actually advances.
@@ -2383,7 +2388,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _listenTime.reset();
     final now = DateTime.now().millisecondsSinceEpoch;
     final spoken = _paraRangeAt(position);
-    return _history.save({
+    final entry = <String, dynamic>{
       'id': _bookId,
       'bookId': _bookId,
       'kind': 'audio',
@@ -2421,7 +2426,24 @@ class _AudioPlaybackController extends ChangeNotifier
       'completed': _completed,
       'time': now,
       ...?request.pluginMedia?.historyFields(_chapters[index].itemId),
-    }, listenedSeconds: seconds);
+    };
+    // Keep the deletion boundary across passive saves (background, settings,
+    // close). Only fresh playback or a manual seek can restart the history.
+    final playing =
+        !_closed && _wantPlay && player.playing && !player.buffering;
+    var guard = _progressGuard;
+    if (guard == null ||
+        !guard.matchesEntry(entry) ||
+        (!guard.canWriteHistory && (playing || seekFrom != null))) {
+      guard?.release();
+      guard = ReadingDataWriteGuard.forEntry(_history.store, entry);
+      _progressGuard = guard;
+    }
+    return _history.save(
+      entry,
+      listenedSeconds: seconds,
+      saveProgress: guard.canWriteHistory,
+    );
   }
 
   Future<void> _releasePlayer({
@@ -3041,6 +3063,7 @@ class _AudioPlaybackController extends ChangeNotifier
     NativePlayer.clearRemoteCommandHandler(owner: _mediaOwner);
     ListeningSession.instance.clear();
     final saved = _persistProgress().catchError((Object _) {});
+    _progressGuard?.release();
     final released = _releasePlayer();
     notifyListeners();
     // The foreground-service stop is best-effort: every other call site

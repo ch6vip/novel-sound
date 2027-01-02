@@ -8,7 +8,6 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/reading_stats.dart';
 import '../services/app_style_tokens.dart';
-import '../services/book_open_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
@@ -19,12 +18,10 @@ import '../widgets/home/home_shelf.dart';
 import '../widgets/mine/classic_mine_entries.dart';
 import '../widgets/mine/classic_mine_heatmap.dart';
 import '../widgets/mine/classic_mine_summary.dart';
-import '../widgets/mine/classic_mine_top_books.dart';
 import '../widgets/mine/mine_entries.dart';
 import '../widgets/settings/settings_widgets.dart' show SurfacePanel;
 import '../widgets/mine/minimal_mine_page.dart';
 import '../widgets/wenku/wenku_ui.dart';
-import 'detail_page.dart';
 import 'reading_statistics_page.dart';
 import 'settings_page.dart';
 
@@ -41,6 +38,7 @@ class _MinePageState extends State<MinePage> {
   ReadingStats _stats = ReadingStats.empty;
   Listenable? _historyChanges;
   Listenable? _readTimeChanges;
+  Listenable? _estimateChanges;
   Timer? _reloadTimer;
   bool _visible = false;
   bool _showStats = false;
@@ -59,6 +57,8 @@ class _MinePageState extends State<MinePage> {
     if (_historyChanges != null || !store.isInitialized) return;
     _historyChanges = store.historyListenable..addListener(_scheduleReload);
     _readTimeChanges = store.readTimeListenable..addListener(_timeChanged);
+    _estimateChanges = store.estimateMissingReadTimeListenable
+      ..addListener(_timeChanged);
   }
 
   @override
@@ -105,6 +105,7 @@ class _MinePageState extends State<MinePage> {
           history: _history,
           readTime: store.readTimeSnapshot(),
           readTimeKinds: store.readTimeKindSnapshot(),
+          estimateMissingReadTime: store.estimateMissingReadTime,
         );
       }
     });
@@ -116,16 +117,9 @@ class _MinePageState extends State<MinePage> {
     _reloadTimer?.cancel();
     _historyChanges?.removeListener(_scheduleReload);
     _readTimeChanges?.removeListener(_timeChanged);
+    _estimateChanges?.removeListener(_timeChanged);
     super.dispose();
   }
-
-  // 刷新节奏（250ms 防抖 + TickerMode 可见性门）与 reading_statistics_page
-  // 同构；两处抽取见后续 issue。
-  void _openEntry(Map<String, dynamic> entry) => openBookDetail(
-    context,
-    mineHistoryItem(entry),
-    entry: BookOpenEntry.shelf,
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -135,32 +129,16 @@ class _MinePageState extends State<MinePage> {
     final recent = MineRecentActivity(history: _history);
     if (style.isMinimal) {
       final today = DateUtils.dateOnly(DateTime.now());
-      final rank = _stats.rank
-          .where(
-            (item) => DramaFeaturePreferences.allowsKind(
-              item.entry['kind']?.toString(),
-            ),
-          )
-          .toList();
       return MinimalMinePage(
         recent: recent,
         stats: _stats,
         today: today,
-        rank: rank,
-        onOpenEntry: _openEntry,
         inDesktopFrame: inDesktopFrame,
       );
     }
     if (style.isClassic) {
       final palette = HomePalette.of(context);
       final today = DateUtils.dateOnly(DateTime.now());
-      final rank = _stats.rank
-          .where(
-            (item) => DramaFeaturePreferences.allowsKind(
-              item.entry['kind']?.toString(),
-            ),
-          )
-          .toList();
       if (isWindowsDesktop || TabletLayout.activeOf(context)) {
         return Scaffold(
           backgroundColor: palette.canvas,
@@ -255,10 +233,6 @@ class _MinePageState extends State<MinePage> {
                                           stats: _stats,
                                           today: today,
                                         ),
-                                        ClassicMineTopBooks(
-                                          rank: rank,
-                                          onOpen: _openEntry,
-                                        ),
                                       ],
                                     ),
                                   ),
@@ -295,7 +269,6 @@ class _MinePageState extends State<MinePage> {
                             ClassicMineSummary(stats: _stats, today: today),
                             recent,
                             ClassicMineHeatmap(stats: _stats, today: today),
-                            ClassicMineTopBooks(rank: rank, onOpen: _openEntry),
                             const ClassicMineEntries(),
                           ],
                         ),
@@ -411,13 +384,6 @@ class _MinePageState extends State<MinePage> {
                     ),
                   ] else
                     ClassicMineHeatmap(stats: _stats, today: today),
-                  ClassicMineTopBooks(
-                    rank: rank,
-                    onOpen: _openEntry,
-                    previewCount: phone
-                        ? 3
-                        : ClassicMineTopBooks.defaultPreviewCount,
-                  ),
                   ClassicMineEntries(showTools: !phone),
                 ],
               );

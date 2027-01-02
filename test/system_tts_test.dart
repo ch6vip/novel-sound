@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/narration_sentence.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/system_tts.dart';
@@ -25,6 +27,7 @@ import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:hive_ce/hive.dart';
 
 import 'support/fakes.dart' show MemoryReaderStore;
 
@@ -1655,6 +1658,37 @@ void main() {
       }
     },
   );
+
+  test('a closing speech session cannot recreate deleted progress', () async {
+    final speaking = Completer<void>();
+    messenger.setMockMethodCallHandler(_methods, (call) async {
+      if (call.method == 'initialize') return 4000;
+      if (call.method == 'speak' && !speaking.isCompleted) speaking.complete();
+      return null;
+    });
+    final directory = await Directory.systemTemp.createTemp('tts-history-');
+    final store = LibraryStore.instance;
+    final playback = session();
+    try {
+      Hive.init(directory.path);
+      await store.init();
+      playback.start();
+      await speaking.future.timeout(const Duration(seconds: 5));
+      await store.addHistory({
+        'id': 'local:book',
+        'kind': 'book',
+        'episode': 1,
+      });
+      final closing = playback.close();
+      expect(await store.removeHistoryEntry('local:book', 'book'), isTrue);
+      await closing;
+      expect(await store.historyEntry('local:book'), isNull);
+    } finally {
+      await playback.close();
+      await Hive.close();
+      await directory.delete(recursive: true);
+    }
+  });
 
   testWidgets('EPUB speech drops stale ranges and keeps the saved text', (
     tester,

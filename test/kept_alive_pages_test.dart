@@ -15,6 +15,7 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/lazy_indexed_stack.dart';
+import 'package:fqapp/widgets/mine/mine_summary.dart';
 import 'package:fqapp/widgets/wenku/archive_shelf.dart';
 
 import 'support/temp_dir.dart';
@@ -87,7 +88,7 @@ void main() {
     index.value = 1;
     await tester.pumpAndSettle();
     expect(find.text('10分钟'), findsWidgets);
-    await _showRankedBook(tester, '最新记录 9');
+    _expectLatestStatistics(tester, 9);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -124,7 +125,7 @@ void main() {
     navigator.currentState!.pop();
     await tester.pumpAndSettle();
     expect(find.text('2分钟'), findsWidgets);
-    await _showRankedBook(tester, '最新记录 1');
+    _expectLatestStatistics(tester, 1);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -215,18 +216,15 @@ void _closeCacheOnTearDown(WidgetTester tester) {
   });
 }
 
-Future<void> _showRankedBook(WidgetTester tester, String title) async {
-  await tester.scrollUntilVisible(
-    find.text(title),
-    200,
-    scrollable: find
-        .descendant(
-          of: find.byType(ReadingStatisticsPage),
-          matching: find.byType(Scrollable),
-        )
-        .first,
-  );
-  expect(find.text(title), findsWidgets);
+void _expectLatestStatistics(WidgetTester tester, int update) {
+  // The summary still consumes the refreshed snapshot. Individual titles
+  // are now shown only in reading history.
+  final stats = tester.widget<MineSummary>(find.byType(MineSummary)).stats;
+  final latest = stats.rank.single;
+  expect(latest.title, '最新记录 $update');
+  expect(latest.entry['episode'], update);
+  expect(latest.minutes, update + 1);
+  expect(find.text('读得最多'), findsNothing);
 }
 
 Future<void> _saveProgress(WidgetTester tester, int update) async {

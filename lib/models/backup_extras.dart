@@ -117,6 +117,7 @@ class ReadingStatsBackup {
   const ReadingStatsBackup({
     this.days = const <String, Map<String, double>>{},
     this.kinds = const <String, String>{},
+    this.estimateMissingReadTime,
   });
 
   static const maxBooks = 5000;
@@ -128,7 +129,11 @@ class ReadingStatsBackup {
   final Map<String, Map<String, double>> days;
   final Map<String, String> kinds;
 
-  bool get isEmpty => days.isEmpty;
+  /// A false value preserves an explicit statistics reset across devices.
+  /// Missing values from older backups leave the local choice unchanged.
+  final bool? estimateMissingReadTime;
+
+  bool get isEmpty => days.isEmpty && estimateMissingReadTime != false;
 
   int get bookCount => days.length;
 
@@ -145,6 +150,7 @@ class ReadingStatsBackup {
   factory ReadingStatsBackup.capture({
     required Map<String, Map<String, double>> days,
     Map<String, String> kinds = const {},
+    bool? estimateMissingReadTime,
   }) {
     final cleanDays = <String, Map<String, double>>{};
     final cleanKinds = <String, String>{};
@@ -176,12 +182,17 @@ class ReadingStatsBackup {
     return ReadingStatsBackup(
       days: Map.unmodifiable(cleanDays),
       kinds: Map.unmodifiable(cleanKinds),
+      estimateMissingReadTime: estimateMissingReadTime == false ? false : null,
     );
   }
 
   factory ReadingStatsBackup.fromJson(Object? raw) {
     if (raw is! Map) {
       throw const FormatException('阅读统计备份格式无效');
+    }
+    final estimateMissingReadTime = raw['estimateMissingReadTime'];
+    if (estimateMissingReadTime != null && estimateMissingReadTime is! bool) {
+      throw const FormatException('阅读统计估算字段无效');
     }
     final rawDays = raw['days'];
     if (rawDays is! Map || rawDays.length > maxBooks) {
@@ -239,6 +250,7 @@ class ReadingStatsBackup {
     return ReadingStatsBackup(
       days: Map.unmodifiable(parsedDays),
       kinds: Map.unmodifiable(parsedKinds),
+      estimateMissingReadTime: estimateMissingReadTime == false ? false : null,
     );
   }
 
@@ -255,6 +267,7 @@ class ReadingStatsBackup {
       },
       if (sortedKindIds.isNotEmpty)
         'kinds': {for (final id in sortedKindIds) id: kinds[id]},
+      if (estimateMissingReadTime == false) 'estimateMissingReadTime': false,
     };
   }
 
@@ -275,7 +288,15 @@ class ReadingStatsBackup {
       }
     }
     final mergedKinds = <String, String>{...b.kinds, ...a.kinds};
-    return ReadingStatsBackup.capture(days: mergedDays, kinds: mergedKinds);
+    return ReadingStatsBackup.capture(
+      days: mergedDays,
+      kinds: mergedKinds,
+      estimateMissingReadTime:
+          a.estimateMissingReadTime == false ||
+              b.estimateMissingReadTime == false
+          ? false
+          : null,
+    );
   }
 
   static double _roundSeconds(double value) => (value * 100).round() / 100.0;

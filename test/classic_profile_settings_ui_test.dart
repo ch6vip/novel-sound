@@ -21,7 +21,6 @@ import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/mine/classic_mine_entries.dart';
 import 'package:fqapp/widgets/mine/classic_mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/classic_mine_summary.dart';
-import 'package:fqapp/widgets/mine/classic_mine_top_books.dart';
 import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
@@ -474,35 +473,21 @@ void main() {
         await tester.scrollUntilVisible(find.text('关于'), 200, scrollable: list);
         await tester.pumpAndSettle();
         expect(find.byType(ClassicMineHeatmap), findsOneWidget);
-        expect(find.byType(ClassicMineTopBooks), findsOneWidget);
         expect(find.byType(ClassicMineEntries), findsOneWidget);
         expect(find.byType(ClassicMinePrimaryTools), findsOneWidget);
         expect(find.text('离线缓存'), findsOneWidget);
         expect(find.text('备份与导入'), findsOneWidget);
         expect(find.text('关于'), findsOneWidget);
         expect(
-          tester
-              .widget<ClassicMineTopBooks>(find.byType(ClassicMineTopBooks))
-              .previewCount,
-          3,
-        );
-        expect(
           tester.getTopLeft(find.byType(ClassicMinePrimaryTools)).dy,
           lessThan(tester.getTopLeft(find.byType(ClassicMineHeatmap)).dy),
         );
         expect(
           tester.getTopLeft(find.byType(ClassicMineEntries)).dy,
-          greaterThan(tester.getTopLeft(find.byType(ClassicMineTopBooks)).dy),
+          greaterThan(tester.getTopLeft(find.byType(ClassicMineHeatmap)).dy),
         );
         expect(find.text('阅读热力图'), findsOneWidget);
-        expect(find.text('读得最多'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(ClassicMineTopBooks),
-            matching: find.text('原有阅读记录'),
-          ),
-          findsOneWidget,
-        );
+        expect(find.text('读得最多'), findsNothing);
         expect(find.byKey(const ValueKey('mine-statistics')), findsNothing);
         expect(find.byKey(const ValueKey('mine-local-identity')), findsNothing);
         expect(find.byTooltip('应用设置'), findsOneWidget);
@@ -545,19 +530,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        await tester.scrollUntilVisible(
-          find.byType(ClassicMineTopBooks),
-          200,
-          scrollable: list,
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.descendant(
-            of: find.byType(ClassicMineTopBooks),
-            matching: find.text('原有阅读记录'),
-          ),
-          findsOneWidget,
-        );
+        expect(find.text('读得最多'), findsNothing);
         await tester.tap(find.byTooltip('应用设置'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);

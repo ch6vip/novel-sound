@@ -212,10 +212,13 @@ void main() {
     );
     await tester.tap(data);
     await tester.pumpAndSettle();
+    expect(find.text('清空阅读统计'), findsOneWidget);
+    expect(find.text('删除全部阅读/播放历史，保留实测时长和热力图'), findsOneWidget);
     await tester.tap(find.text('清空历史'));
     await tester.pumpAndSettle();
 
     expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('确定清空全部阅读/播放历史和续读进度吗？实测时长和热力图会保留。'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '清空'), findsOneWidget);
     expect(find.widgetWithText(TextButton, '清空'), findsNothing);
     final confirm = tester.widget<FilledButton>(
@@ -225,6 +228,30 @@ void main() {
       confirm.style?.foregroundColor?.resolve(<WidgetState>{}),
       ShelfTokens.deleteRed,
     );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('清空阅读统计单独确认并保留历史进度', (tester) async {
+    await pumpSettings(tester);
+    final data = find.byKey(const ValueKey('settings-entry-数据与同步'));
+    await tester.scrollUntilVisible(
+      data.hitTestable(),
+      100,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('categories')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(data);
+    await tester.pumpAndSettle();
+    final clearStats = find.text('清空阅读统计');
+    await tester.ensureVisible(clearStats);
+    await tester.tap(clearStats);
+    await tester.pumpAndSettle();
+    expect(find.text('确定清空全部阅读/播放时长和热力图吗？历史和续读进度会保留。'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '清空'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);

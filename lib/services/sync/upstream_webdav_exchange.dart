@@ -298,6 +298,7 @@ class UpstreamWebDavExchange {
           return true;
         }
         if (key.startsWith('rt|') && !remoteHasStats) return true;
+        if (key == SyncDocument.readingStatsEstimateKey) return true;
         if ((key.startsWith('tr|') || key.startsWith('trm|')) &&
             !remoteHasReplacements) {
           return true;

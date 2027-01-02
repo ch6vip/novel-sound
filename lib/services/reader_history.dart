@@ -47,8 +47,8 @@ class ReaderHistory {
     bool requireWrite = false,
     void Function()? onSaved,
   }) {
-    final guard = ReadingDataWriteGuard(store, entry: entry);
     final snapshot = Map<String, dynamic>.from(entry);
+    final guard = ReadingDataWriteGuard.forEntry(store, snapshot);
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous.then((_) async {
       if (!guard.canWriteHistory) {
@@ -84,6 +84,7 @@ class ReaderHistory {
     final pending = requireWrite ? write.catchError((Object _) {}) : write;
     _writes[store] = pending;
     return write.whenComplete(() {
+      guard.release();
       if (identical(_writes[store], pending)) _writes[store] = null;
     });
   }

@@ -708,6 +708,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               _clearHistItem(),
+              _clearStatsItem(),
             ],
           ),
         ],
@@ -1894,12 +1895,26 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.clearHistory,
     icon: CupertinoIcons.trash,
     title: '清空历史',
-    subtitle: '删除全部阅读/播放历史与累计时长',
+    subtitle: '删除全部阅读/播放历史，保留实测时长和热力图',
     onTap: (context, setState) => _confirmClear(
       context,
       '清空历史',
-      '确定清空全部阅读/播放历史与累计时长吗？',
-      LibraryStore.instance.clearReadingData,
+      '确定清空全部阅读/播放历史和续读进度吗？实测时长和热力图会保留。',
+      LibraryStore.instance.clearHistory,
+    ),
+  );
+
+  SettingsItem _clearStatsItem() => SettingsItem(
+    id: SettingsItemId.clearReadingStatistics,
+    icon: CupertinoIcons.chart_bar,
+    title: '清空阅读统计',
+    subtitle: '清除累计时长和热力图，保留历史和续读进度',
+    keywords: const ['统计', '时长', '热力图', '重置'],
+    onTap: (context, setState) => _confirmClear(
+      context,
+      '清空阅读统计',
+      '确定清空全部阅读/播放时长和热力图吗？历史和续读进度会保留。',
+      LibraryStore.instance.clearReadingStatistics,
     ),
   );
 

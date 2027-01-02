@@ -109,9 +109,10 @@ Map<String, int> _vector(Object? raw) {
 /// an explicit re-add after observing the deletion causally supersedes it.
 /// Keep concurrent versions: discarding the apparent loser breaks associativity.
 class SyncDocument {
-  // v1 clients reject an unknown st| key, even for a tombstone. Keep this
-  // optional preference outside their records map on the wire.
+  // v1 clients reject unknown keys, even for tombstones. Keep optional
+  // extensions outside their records map on the wire.
   static const creationFilterKey = 'st|shelfCreationFilter';
+  static const readingStatsEstimateKey = 'rt|meta|estimateMissingReadTime';
 
   SyncDocument({
     Map<String, int>? vector,
@@ -398,11 +399,15 @@ class SyncDocument {
     'vector': vector,
     'records': {
       for (final e in records.entries)
-        if (e.key != creationFilterKey)
+        if (e.key != creationFilterKey && e.key != readingStatsEstimateKey)
           e.key: e.value.map((v) => _encodeRecord(e.key, v)).toList(),
     },
     if (records[creationFilterKey] case final versions?)
       'shelfCreationFilter': [for (final v in versions) v.toJson()],
+    if (records[readingStatsEstimateKey] case final versions?)
+      'readingStatsEstimateMissingReadTime': [
+        for (final v in versions) v.toJson(),
+      ],
   };
   SyncDocument copy() => SyncDocument.fromJson(toJson());
   factory SyncDocument.fromJson(Map<String, dynamic> raw) {
@@ -411,14 +416,17 @@ class SyncDocument {
     if (rows is! Map || rows.length > 150000) {
       throw const FormatException('同步记录数量无效');
     }
-    final filter = raw['shelfCreationFilter'];
-    if (filter != null &&
-        (rows.containsKey(creationFilterKey) || rows.length == 150000)) {
-      throw const FormatException('作品筛选同步记录无效');
+    final records = Map<Object?, Object?>.of(rows);
+    for (final entry in {
+      creationFilterKey: raw['shelfCreationFilter'],
+      readingStatsEstimateKey: raw['readingStatsEstimateMissingReadTime'],
+    }.entries) {
+      if (entry.value == null) continue;
+      if (records.containsKey(entry.key) || records.length == 150000) {
+        throw const FormatException('扩展同步记录无效');
+      }
+      records[entry.key] = entry.value;
     }
-    final records = filter == null
-        ? rows
-        : {...rows, creationFilterKey: filter};
     final result = <String, List<SyncVersion>>{};
     for (final e in records.entries) {
       if (e.key is! String ||

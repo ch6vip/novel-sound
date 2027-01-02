@@ -54,6 +54,9 @@ class SyncSnapshot {
 
     // 1. Reading statistics (one record per book/media id).
     if (backup.readingStats case final stats? when !stats.isEmpty) {
+      if (stats.estimateMissingReadTime == false) {
+        values[SyncDocument.readingStatsEstimateKey] = {'v': false};
+      }
       for (final entry in stats.days.entries) {
         if (!ReadingStatsBackup.isPortableId(entry.key) ||
             entry.value.isEmpty) {
@@ -261,6 +264,12 @@ class SyncSnapshot {
   }
 
   static void validateKey(String key, Map<String, dynamic>? value) {
+    if (key == SyncDocument.readingStatsEstimateKey) {
+      if (value != null && (value.length != 1 || value['v'] != false)) {
+        throw const FormatException('阅读统计估算状态无效');
+      }
+      return;
+    }
     final parts = key.split('|');
     if (parts.isEmpty) throw const FormatException('同步记录标识无效');
     final tag = parts[0];
@@ -364,6 +373,7 @@ class SyncSnapshot {
     final statDays = <String, Map<String, double>>{};
     final statKinds = <String, String>{};
     for (final e in values.entries.where((e) => e.key.startsWith('rt|'))) {
+      if (e.key == SyncDocument.readingStatsEstimateKey) continue;
       final bookId = e.key.substring(3);
       final rawDays = e.value['days'];
       if (rawDays is Map) {
@@ -378,7 +388,12 @@ class SyncSnapshot {
       final kind = e.value['kind'];
       if (kind is String && kind.isNotEmpty) statKinds[bookId] = kind;
     }
-    final stats = ReadingStatsBackup.capture(days: statDays, kinds: statKinds);
+    final stats = ReadingStatsBackup.capture(
+      days: statDays,
+      kinds: statKinds,
+      estimateMissingReadTime:
+          values[SyncDocument.readingStatsEstimateKey]?['v'] as bool?,
+    );
 
     // Shelf groups & assignments.
     final groupMap = groupRecords;

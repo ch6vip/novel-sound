@@ -12,12 +12,6 @@ import '../home/home_design.dart';
 import '../theme_backdrop.dart';
 import '../home/home_shelf.dart';
 import '../settings/settings_widgets.dart';
-import 'classic_mine_top_books.dart';
-import 'reading_rank_controls.dart';
-
-void _ignoreRankQuery(String _) {}
-
-void _ignoreRankSort(ReadingRankSort _) {}
 
 /// 极简主题「我的」页：素净画布 + 无阴影分组卡片 + 中性线性图标。
 class MinimalMinePage extends StatelessWidget {
@@ -26,16 +20,12 @@ class MinimalMinePage extends StatelessWidget {
     this.recent,
     required this.stats,
     required this.today,
-    required this.rank,
-    required this.onOpenEntry,
     required this.inDesktopFrame,
   });
 
   final Widget? recent;
   final ReadingStats stats;
   final DateTime today;
-  final List<ReadingRankItem> rank;
-  final ClassicMineOpenEntry onOpenEntry;
   final bool inDesktopFrame;
 
   @override
@@ -103,13 +93,6 @@ class MinimalMinePage extends StatelessWidget {
               today: today,
             );
             final heatmapCard = MinimalHeatmapCard(stats: stats, today: today);
-            final topBooksCard = rank.isEmpty
-                ? null
-                : MinimalTopBooksCard(
-                    rank: rank,
-                    onOpen: onOpenEntry,
-                    previewCount: wide ? 5 : 3,
-                  );
             final toolsCard = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -196,10 +179,6 @@ class MinimalMinePage extends StatelessWidget {
                                     ?recent,
                                     const SizedBox(height: 12),
                                     heatmapCard,
-                                    if (topBooksCard != null) ...[
-                                      const SizedBox(height: 12),
-                                      topBooksCard,
-                                    ],
                                   ],
                                 ),
                               ),
@@ -246,10 +225,6 @@ class MinimalMinePage extends StatelessWidget {
                         ?recent,
                         const SizedBox(height: 12),
                         heatmapCard,
-                        if (topBooksCard != null) ...[
-                          const SizedBox(height: 12),
-                          topBooksCard,
-                        ],
                         const SizedBox(height: 12),
                         toolsCard,
                         const SizedBox(height: 12),
@@ -634,116 +609,6 @@ String _minimalDayLabel(DateTime day, DateTime today) {
   if (day == today) return '今天';
   if (day == DateTime(today.year, today.month, today.day - 1)) return '昨天';
   return '${day.month}月${day.day}日';
-}
-
-class MinimalTopBooksCard extends StatelessWidget {
-  const MinimalTopBooksCard({
-    super.key,
-    required this.rank,
-    required this.onOpen,
-    required this.previewCount,
-    this.query = '',
-    this.sort = ReadingRankSort.duration,
-    this.onQueryChanged,
-    this.onSortChanged,
-    this.showControls = false,
-  });
-
-  final List<ReadingRankItem> rank;
-  final ClassicMineOpenEntry onOpen;
-  final int previewCount;
-  final String query;
-  final ReadingRankSort sort;
-  final ValueChanged<String>? onQueryChanged;
-  final ValueChanged<ReadingRankSort>? onSortChanged;
-  final bool showControls;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final visible = filterAndSortReadingRank(rank, query: query, sort: sort);
-    final visibleCount = visible.length < previewCount
-        ? visible.length
-        : previewCount;
-    return SurfacePanel(
-      ink: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Row(
-              children: [
-                Text(
-                  '读得最多',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: palette.ink,
-                  ),
-                ),
-                const Spacer(),
-                if (rank.length > previewCount)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => showClassicMineRankSheet(
-                      context,
-                      rank,
-                      onOpen,
-                      query: query,
-                      sort: sort,
-                      onQueryChanged: onQueryChanged,
-                      onSortChanged: onSortChanged,
-                      showControls: showControls,
-                    ),
-                    child: Text(
-                      '全部',
-                      style: TextStyle(fontSize: 12.5, color: palette.muted),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (showControls)
-            ReadingRankControls(
-              query: query,
-              sort: sort,
-              resultCount: visible.length,
-              onQueryChanged: onQueryChanged ?? _ignoreRankQuery,
-              onSortChanged: onSortChanged ?? _ignoreRankSort,
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-            ),
-          if (rank.isEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                '读过的书会按时长排在这里',
-                style: TextStyle(fontSize: 13, color: palette.muted),
-              ),
-            )
-          else if (visible.isEmpty)
-            Padding(
-              key: const ValueKey('reading-rank-no-match'),
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                '没有匹配的阅读记录',
-                style: TextStyle(fontSize: 13, color: palette.muted),
-              ),
-            )
-          else
-            for (var i = 0; i < visibleCount; i++) ...[
-              if (i > 0) Divider(height: 1, indent: 16, color: palette.line),
-              ClassicMineRankRow(
-                rank: i + 1,
-                item: visible[i],
-                onTap: () => onOpen(visible[i].entry),
-              ),
-            ],
-          const SizedBox(height: 6),
-        ],
-      ),
-    );
-  }
 }
 
 void _push(BuildContext context, Widget page) =>

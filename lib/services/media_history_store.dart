@@ -86,22 +86,26 @@ class _MediaHistoryStore implements ReaderStore {
     double? position,
     double? maxScroll,
   }) async {
-    final guard = ReadingDataWriteGuard(this, entry: {'id': id});
-    // A legacy record is copied into the new scope on its first update.
-    if (await delegate.historyEntry(_key(id)) == null) {
-      final saved = await historyEntry(id);
-      if (saved == null || !guard.canWriteHistory) return;
-      await addHistory(saved);
+    final guard = ReadingDataWriteGuard.forStoredEntry(delegate, id, kind);
+    try {
+      // A legacy record is copied into the new scope on its first update.
+      if (await delegate.historyEntry(_key(id)) == null) {
+        final saved = await historyEntry(id);
+        if (saved == null || !guard.canWriteHistory) return;
+        await addHistory(saved);
+      }
+      if (!guard.canWriteHistory) return;
+      await delegate.updateProgress(
+        _key(id),
+        episode,
+        progress,
+        chapterId: chapterId,
+        position: position,
+        maxScroll: maxScroll,
+      );
+    } finally {
+      guard.release();
     }
-    if (!guard.canWriteHistory) return;
-    await delegate.updateProgress(
-      _key(id),
-      episode,
-      progress,
-      chapterId: chapterId,
-      position: position,
-      maxScroll: maxScroll,
-    );
   }
 
   @override

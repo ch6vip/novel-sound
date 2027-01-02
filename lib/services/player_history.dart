@@ -15,8 +15,8 @@ class PlayerHistory {
   }
 
   Future<void> save(Map<String, dynamic> entry, {double watchedSeconds = 0}) {
-    final guard = ReadingDataWriteGuard(store, entry: entry);
     final snapshot = Map<String, dynamic>.from(entry);
+    final guard = ReadingDataWriteGuard.forEntry(store, snapshot);
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous
         .then((_) async {
@@ -34,7 +34,8 @@ class PlayerHistory {
           if (!guard.canWriteHistory) return;
           await store.addHistory(snapshot);
         })
-        .catchError((Object _) {});
+        .catchError((Object _) {})
+        .whenComplete(guard.release);
     _writes[store] = write;
     return write;
   }

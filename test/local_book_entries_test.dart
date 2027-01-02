@@ -16,7 +16,6 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
-import 'package:fqapp/widgets/mine/mine_top_books.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
@@ -38,7 +37,6 @@ import 'package:fqapp/widgets/home/resume_overlay.dart';
 import 'package:fqapp/widgets/shelf/shelf_book_edit_sheet.dart';
 
 import 'support/fakes.dart';
-import 'support/mine_navigation.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -591,12 +589,11 @@ void main() {
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await pumpReaderWidget(tester, const MaterialApp(home: MinePage()));
     await pumpReaderAndSettle(tester);
-    await openMineStatistics(tester);
-    final row = find.descendant(
-      of: find.byType(MineRankRow),
-      matching: find.text(book.title),
-    );
-    await tester.scrollUntilVisible(row, 200, scrollable: statisticsScrollable);
+    final allRecords = find.byKey(const Key('mine-recent-all'));
+    await tester.ensureVisible(allRecords);
+    await tester.tap(allRecords);
+    await pumpReaderAndSettle(tester);
+    final row = find.text(book.title).last;
     await tester.ensureVisible(row);
     await pumpReaderAndSettle(tester);
     await tester.tap(row);

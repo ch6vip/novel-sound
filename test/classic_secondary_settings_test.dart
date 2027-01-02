@@ -29,7 +29,6 @@ import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 import 'package:fqapp/widgets/mine/classic_mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/classic_mine_summary.dart';
-import 'package:fqapp/widgets/mine/classic_mine_top_books.dart';
 import 'package:fqapp/widgets/mine/mine_summary.dart';
 import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
@@ -346,10 +345,11 @@ void main() {
     expect(find.byType(WenkuPage), findsNothing);
     expect(find.byType(ClassicMineSummary), findsOneWidget);
     expect(find.byType(ClassicMineHeatmap), findsOneWidget);
-    expect(find.byType(ClassicMineTopBooks), findsOneWidget);
+    expect(find.text('读得最多'), findsNothing);
+    expect(find.byKey(const ValueKey('reading-rank-sort')), findsNothing);
     expect(find.byType(MineSummary), findsNothing);
     // The current statistics are still a single scroll: overview, rhythm,
-    // calendar, most-read.
+    // calendar. Record management stays in the reading-history page.
     expect(find.textContaining('当前文库'), findsOneWidget);
     expect(find.text('阅读节律'), findsOneWidget);
 

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
+import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/models/reading_stats.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -145,10 +146,14 @@ void main() {
     );
     expect(overview, findsOneWidget);
     expect(_metricValue(tester, 'mine-metric-shelf'), '1');
-    expect(_metricValue(tester, 'mine-metric-reading'), '1');
+    expect(
+      _metricValue(tester, 'mine-metric-reading'),
+      '0',
+      reason: '孤立时长不算现存历史',
+    );
   });
 
-  testWidgets('统计榜单在各主题和完整榜单使用同一搜索排序入口', (tester) async {
+  testWidgets('统一阅读记录在各主题支持搜索和三种排序', (tester) async {
     await tester.runAsync(() async {
       final now = DateTime.now();
       for (var index = 0; index < 6; index++) {
@@ -175,24 +180,15 @@ void main() {
 
     final style = AppThemeStyleStore()..value = AppThemeStyle.archive;
     addTearDown(style.dispose);
-    await tester.pumpWidget(
-      AppUiHost(store: style, home: const ReadingStatisticsPage()),
-    );
+    await tester.pumpWidget(AppUiHost(store: style, home: const MinePage()));
     await tester.pumpAndSettle();
-
-    Future<void> revealSearch() async {
-      final search = find.byKey(const ValueKey('reading-rank-search'));
-      await tester.scrollUntilVisible(
-        search,
-        220,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-    }
-
-    await revealSearch();
+    final all = find.byKey(const Key('mine-recent-all'));
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(find.text('阅读记录'), findsOneWidget);
     expect(find.byKey(const ValueKey('reading-rank-sort')), findsOneWidget);
-    var search = find.byKey(const ValueKey('reading-rank-search')).first;
+    final search = find.byKey(const ValueKey('reading-rank-search')).first;
     await tester.enterText(search, 'target author');
     await tester.pumpAndSettle();
     expect(find.text('Needle book'), findsOneWidget);
@@ -213,46 +209,39 @@ void main() {
     ]) {
       style.value = theme;
       await tester.pumpAndSettle();
-      await revealSearch();
+      expect(find.text('读得最多'), findsNothing);
       expect(find.byKey(const ValueKey('reading-rank-search')), findsOneWidget);
       expect(find.byKey(const ValueKey('reading-rank-sort')), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
 
-    final all = find.text('全部').last;
-    await tester.ensureVisible(all);
-    await tester.pumpAndSettle();
-    await tester.tap(all);
-    await tester.pumpAndSettle();
-
-    final searchFields = find.byKey(const ValueKey('reading-rank-search'));
-    expect(searchFields, findsNWidgets(2));
-    final fullList = find.byType(BottomSheet);
-    await tester.enterText(searchFields.last, 'Target Author');
-    await tester.pumpAndSettle();
+    final sort = find.byKey(const ValueKey('reading-rank-sort'));
     expect(
-      find.descendant(of: fullList, matching: find.text('Needle book')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: fullList,
-        matching: find.byKey(const ValueKey('reading-rank-empty')),
-      ),
-      findsNothing,
-    );
-
-    final fullListSort = find.byKey(const ValueKey('reading-rank-sort')).last;
-    await tester.tap(fullListSort);
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('reading-rank-sort-option-recent')),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<DropdownButton<ReadingRankSort>>(fullListSort).value,
+      tester.widget<DropdownButton<ReadingRankSort>>(sort).value,
       ReadingRankSort.recent,
     );
+    expect(
+      tester.getTopLeft(find.text('Needle book')).dy,
+      lessThan(tester.getTopLeft(find.text('Book 1')).dy),
+    );
+    for (final option in [ReadingRankSort.duration, ReadingRankSort.title]) {
+      await tester.tap(sort);
+      await tester.pumpAndSettle();
+      final label = find.text(option.label).hitTestable();
+      expect(label, findsOneWidget);
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<ReadingRankSort>>(sort).value,
+        option,
+      );
+      final first = option == ReadingRankSort.duration ? 'Book 5' : 'Book 1';
+      expect(
+        tester.getTopLeft(find.text(first)).dy,
+        lessThan(tester.getTopLeft(find.text('Book 3')).dy),
+      );
+      expect(find.text('共 6 条'), findsOneWidget);
+    }
   });
 }
 

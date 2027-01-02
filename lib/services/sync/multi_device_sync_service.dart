@@ -189,6 +189,9 @@ class MultiDeviceSyncService extends ChangeNotifier
       _historySubscription = null;
       LibraryStore.instance.watchedListenable.removeListener(_changed);
       LibraryStore.instance.readTimeListenable.removeListener(_readTimeChanged);
+      LibraryStore.instance.estimateMissingReadTimeListenable.removeListener(
+        _changed,
+      );
       ShelfStore.instance.listenable.removeListener(_changed);
       ShelfGroupStore.instance.listenable.removeListener(_changed);
       TextReplacementStore.instance.changes.removeListener(_changed);
@@ -319,6 +322,9 @@ class MultiDeviceSyncService extends ChangeNotifier
     );
     LibraryStore.instance.watchedListenable.addListener(_changed);
     LibraryStore.instance.readTimeListenable.addListener(_readTimeChanged);
+    LibraryStore.instance.estimateMissingReadTimeListenable.addListener(
+      _changed,
+    );
     ShelfStore.instance.listenable.addListener(_changed);
     ShelfGroupStore.instance.listenable.addListener(_changed);
     TextReplacementStore.instance.changes.addListener(_changed);
@@ -889,6 +895,8 @@ class MultiDeviceSyncService extends ChangeNotifier
         : ReadingStatsBackup.capture(
             days: LibraryStore.instance.readTimeSnapshot(),
             kinds: LibraryStore.instance.readTimeKindSnapshot(),
+            estimateMissingReadTime:
+                LibraryStore.instance.estimateMissingReadTime,
           );
 
     final unavailablePrefixes = _scope.skippedPrefixes;
@@ -1280,6 +1288,7 @@ class MultiDeviceSyncService extends ChangeNotifier
           await LibraryStore.instance.mergeReadTimeBackup(
             days: stats.days,
             kinds: stats.kinds,
+            estimateMissingReadTime: stats.estimateMissingReadTime,
           );
         }
         _baseline.replaceDomain(desired, 'rt|');
@@ -1581,6 +1590,9 @@ class MultiDeviceSyncService extends ChangeNotifier
       _historySubscription = null;
       LibraryStore.instance.watchedListenable.removeListener(_changed);
       LibraryStore.instance.readTimeListenable.removeListener(_readTimeChanged);
+      LibraryStore.instance.estimateMissingReadTimeListenable.removeListener(
+        _changed,
+      );
       ShelfStore.instance.listenable.removeListener(_changed);
       ShelfGroupStore.instance.listenable.removeListener(_changed);
       TextReplacementStore.instance.changes.removeListener(_changed);

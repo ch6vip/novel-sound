@@ -104,6 +104,22 @@ void main() {
   });
 
   for (final kind in ['book', 'manga', 'audio', 'video', 'manju']) {
+    test('$kind deletion cancels only older saves of that identity', () async {
+      await _save(store, kind, 'old');
+      final queued = _save(store, kind, 'old');
+      final other = _save(store, kind, 'other');
+      final removed = await store.removeHistoryEntries([
+        (contentId: 'old', kind: kind, source: 'fanqie'),
+      ]);
+      await Future.wait([queued, other]);
+      expect(removed, 1);
+      expect(historyContentId(store.historySnapshot().single), 'other');
+      if (_hasPlaybackTime(kind)) expect(_totalSeconds(store), 6);
+
+      await _save(store, kind, 'old');
+      expect(store.historySnapshot(), hasLength(2));
+    });
+
     test('$kind save initiated before clear cannot restore history', () async {
       final saved = _save(store, kind, 'old');
       final cleared = store.clearHistory();
@@ -132,6 +148,20 @@ void main() {
   }
 
   for (final kind in ['audio', 'video', 'manju']) {
+    test(
+      '$kind single delete during a Hive time write stays deleted',
+      () async {
+        await _save(store, kind, 'old');
+        final written = Hive.box('read_time').watch().first;
+        final lateSave = _save(store, kind, 'old', seconds: 7);
+        await written;
+        expect(await store.removeHistoryEntry('old', kind), isTrue);
+        await lateSave;
+        expect(store.historySnapshot(), isEmpty);
+        expect(_totalSeconds(store), 9);
+      },
+    );
+
     for (final clearAll in [false, true]) {
       test('$kind clear during statistics write (all: $clearAll)', () async {
         final readingTime = Hive.box('read_time');
@@ -182,6 +212,28 @@ void main() {
   }
 
   for (final kind in ['audio', 'manga']) {
+    test('$kind undo uses the same migrated progress as the list', () async {
+      await Hive.box(
+        'history',
+      ).put('42', {'id': '42', 'kind': kind, 'episode': 0, 'time': 100});
+      await scopedHistoryStore(
+        store,
+        kind,
+      ).addHistory({'id': '42', 'kind': kind, 'episode': 8, 'time': 90});
+      final before = store.historySnapshot().single;
+      expect(before['episode'], 8);
+      final removed = await store.takeHistoryEntries([
+        (contentId: '42', kind: kind, source: 'fanqie'),
+      ]);
+      expect(store.historySnapshot(), isEmpty);
+      expect(await store.restoreHistoryEntries(removed), 1);
+      expect(store.historySnapshot().single, before);
+      await Hive.close();
+      Hive.init(directory.path);
+      await store.init();
+      expect(store.historySnapshot().single, before);
+    });
+
     test(
       '$kind legacy progress copy cannot cross the clear boundary',
       () async {
@@ -198,6 +250,30 @@ void main() {
       },
     );
   }
+
+  test(
+    'deleting a scoped book preserves other saves with the same ID',
+    () async {
+      final reader = ReaderHistory(store);
+      const shuqi = {
+        'id': 'shuqi:42',
+        'source': 'shuqi',
+        'contentId': '42',
+        'kind': 'book',
+      };
+      await reader.save(shuqi);
+      final queued = reader.save({...shuqi, 'episode': 2});
+      final novel = _save(store, 'book', '42');
+      final audio = _save(store, 'audio', '42');
+      final deleted = store.removeHistoryEntry('42', 'book', source: 'shuqi');
+      final newer = reader.save({...shuqi, 'episode': 9});
+      await Future.wait([queued, novel, audio, deleted, newer]);
+      expect(store.historySnapshot(), hasLength(3));
+      expect((await store.historyEntry('shuqi:42'))?['episode'], 9);
+      expect((await store.historyEntry('42'))?['kind'], 'book');
+      expect((await store.historyEntry('audio:42'))?['kind'], 'audio');
+    },
+  );
 
   test('direct reading time started after clearing remains recorded', () async {
     await store.accumulateReadTime('old', 'book', 10);

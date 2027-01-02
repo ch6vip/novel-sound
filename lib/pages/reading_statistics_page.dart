@@ -1,12 +1,8 @@
 // Upstream source: Wenku8_Flutter rev ebcd7f1 `lib/reading_statistics_page.dart`
 // (ArchiveFeaturePage shell, ArchiveSection rhythm, featurePadding).
 //
-// Two presentations, one set of stores. Archive keeps the upstream overview
-// sections (`MineSummary`, `MineLibraryOverview`, `MineHeatmap`,
-// `MineTopBooks`); classic reuses the pre-#291 「我的」 statistics vocabulary
-// from fqapp-backup@f329399 (`ClassicMineSummary`, `ClassicMineHeatmap`,
-// `ClassicMineTopBooks`), so the page reads like the old mine screen while the
-// route, range and store listeners stay current.
+// Statistics share the application's history and measured time across themes.
+// Record management and sorting live in the unified reading-history page.
 //
 // `ReadingStatisticsData` (range picker, bookmarks, collection, touch modules)
 // is not ported wholesale: every section fqapp's stores can fill is rendered,
@@ -20,12 +16,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../models/media_item.dart';
 import '../models/reading_stats.dart';
-import '../services/book_open_preferences.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
-import '../services/media_history_store.dart';
 import '../services/shelf_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
@@ -33,20 +25,17 @@ import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/mine/classic_mine_heatmap.dart';
 import '../widgets/mine/classic_mine_summary.dart';
-import '../widgets/mine/classic_mine_top_books.dart';
 import '../widgets/mine/mine_heatmap.dart';
 import '../widgets/mine/mine_summary.dart';
 import '../widgets/mine/expressive_reading_bars.dart';
 import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/expressive/expressive_choices.dart';
-import '../widgets/mine/mine_top_books.dart';
 import '../widgets/mine/minimal_mine_page.dart';
 import '../widgets/settings/settings_adaptive.dart';
 import '../widgets/settings/settings_archive_page.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/reading_charts.dart';
 import '../widgets/wenku/wenku_ui.dart';
-import 'detail_page.dart';
 
 /// 统计：沿用 Wenku8 Flutter 的档案页骨架与图表语汇，数据来自 fqapp 本机
 /// 阅读历史与阅读时长。
@@ -65,29 +54,22 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   bool _loading = true;
   late final Listenable _historyChanges;
   late final Listenable _readTimeChanges;
+  late final Listenable _estimateChanges;
   late final Listenable _shelfChanges;
   Timer? _reloadTimer;
   bool _visible = false;
   bool _storeDirty = true;
   int _barDays = 7;
   int _rhythmSelected = _rhythmDays - 1;
-  String _rankQuery = '';
-  ReadingRankSort _rankSort = ReadingRankSort.duration;
-
-  List<ReadingRankItem> get _visibleRank => _stats.rank
-      .where(
-        (item) =>
-            DramaFeaturePreferences.allowsKind(item.entry['kind']?.toString()),
-      )
-      .toList();
 
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _historyChanges = LibraryStore.instance.historyListenable
       ..addListener(_scheduleStoreReload);
     _readTimeChanges = LibraryStore.instance.readTimeListenable
+      ..addListener(_scheduleStoreReload);
+    _estimateChanges = LibraryStore.instance.estimateMissingReadTimeListenable
       ..addListener(_scheduleStoreReload);
     _shelfChanges = ShelfStore.instance.listenable
       ..addListener(_scheduleStoreReload);
@@ -108,24 +90,12 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _reloadTimer?.cancel();
     _historyChanges.removeListener(_scheduleStoreReload);
     _readTimeChanges.removeListener(_scheduleStoreReload);
+    _estimateChanges.removeListener(_scheduleStoreReload);
     _shelfChanges.removeListener(_scheduleStoreReload);
     super.dispose();
-  }
-
-  void _onDramaChanged() => setState(() {});
-
-  void _onRankQueryChanged(String query) {
-    if (_rankQuery == query) return;
-    setState(() => _rankQuery = query);
-  }
-
-  void _onRankSortChanged(ReadingRankSort sort) {
-    if (_rankSort == sort) return;
-    setState(() => _rankSort = sort);
   }
 
   void _scheduleStoreReload() {
@@ -146,31 +116,13 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
       history: store.historySnapshot(),
       readTime: store.readTimeSnapshot(),
       readTimeKinds: store.readTimeKindSnapshot(),
+      estimateMissingReadTime: store.estimateMissingReadTime,
     );
     setState(() {
       _stats = stats;
       _shelfBooks = ShelfStore.instance.records().length;
       _loading = false;
     });
-  }
-
-  void _openEntry(Map<String, dynamic> entry) {
-    openBookDetail(
-      context,
-      MediaItem(
-        id: historyContentId(entry),
-        title: '${entry['title'] ?? ''}',
-        cover: '${entry['cover'] ?? ''}',
-        author: '${entry['author'] ?? ''}',
-        badge: '',
-        ep: '',
-        kind: '${entry['kind'] ?? 'book'}',
-        source: historySource(entry),
-        seriesId: entry['seriesId']?.toString(),
-        episodeId: entry['episodeId']?.toString(),
-      ),
-      entry: BookOpenEntry.shelf,
-    );
   }
 
   @override
@@ -202,15 +154,6 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
                 _rhythm(context, today, classic: false),
                 const SizedBox(height: 34),
                 MineHeatmap(stats: _stats, today: today),
-                const SizedBox(height: 34),
-                MineTopBooks(
-                  rank: _visibleRank,
-                  onOpen: _openEntry,
-                  query: _rankQuery,
-                  sort: _rankSort,
-                  onQueryChanged: _onRankQueryChanged,
-                  onSortChanged: _onRankSortChanged,
-                ),
               ],
             ),
     );
@@ -321,17 +264,6 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
         ),
         const SizedBox(height: 12),
         MinimalHeatmapCard(stats: _stats, today: today),
-        const SizedBox(height: 12),
-        MinimalTopBooksCard(
-          rank: _visibleRank,
-          onOpen: _openEntry,
-          previewCount: ClassicMineTopBooks.defaultPreviewCount,
-          query: _rankQuery,
-          sort: _rankSort,
-          onQueryChanged: _onRankQueryChanged,
-          onSortChanged: _onRankSortChanged,
-          showControls: true,
-        ),
       ],
     );
   }
@@ -380,15 +312,6 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
         ),
         const SizedBox(height: 26),
         ClassicMineHeatmap(stats: _stats, today: today),
-        ClassicMineTopBooks(
-          rank: _visibleRank,
-          onOpen: _openEntry,
-          query: _rankQuery,
-          sort: _rankSort,
-          onQueryChanged: _onRankQueryChanged,
-          onSortChanged: _onRankSortChanged,
-          showControls: true,
-        ),
       ],
     );
   }

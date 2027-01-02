@@ -290,6 +290,7 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         backgroundColor: Colors.black,
+        actionTextColor: Colors.white,
         contentTextStyle: const TextStyle(fontSize: 13, color: Colors.white),
       ),
     );
@@ -774,6 +775,7 @@ class AppTheme {
         backgroundColor: isDark
             ? const Color(0xFF2C2C30)
             : const Color(0xFF2C2825),
+        actionTextColor: Colors.white,
         contentTextStyle: const TextStyle(fontSize: 13, color: Colors.white),
         closeIconColor: Colors.white,
       ),

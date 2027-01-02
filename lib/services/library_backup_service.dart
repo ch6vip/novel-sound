@@ -197,6 +197,7 @@ class LibraryBackupService {
       final candidate = ReadingStatsBackup.capture(
         days: library.readTimeSnapshot(),
         kinds: library.readTimeKindSnapshot(),
+        estimateMissingReadTime: library.estimateMissingReadTime,
       );
       if (!candidate.isEmpty) stats = candidate;
     }
@@ -464,6 +465,7 @@ class LibraryBackupService {
         lastStatsRestore = await LibraryStore.instance.mergeReadTimeBackup(
           days: stats.days,
           kinds: stats.kinds,
+          estimateMissingReadTime: stats.estimateMissingReadTime,
         );
       }
       lastAiRestore = aiPlan == null
