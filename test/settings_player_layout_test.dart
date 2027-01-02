@@ -565,10 +565,13 @@ void main() {
       await mountSettings(tester, window: const Size(1280, 800));
       await tester.tap(find.byKey(const ValueKey('settings-entry-听书与短剧')));
       await tester.pumpAndSettle();
+      expect(find.text('首页听书悬浮条'), findsOneWidget);
+      expect(find.text('继续上次听书'), findsOneWidget);
       final row = find.text('音量增强');
       final input = find.byKey(const ValueKey('video-gain-input'));
       Future<void> edit() async {
         await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
         await tester.tap(row);
         await tester.pumpAndSettle();
         expect(input, findsOneWidget);
