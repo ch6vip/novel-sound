@@ -29,7 +29,7 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
  * `PlaybackParams().setPitch(1.0f)` 一致（只变速不变调）。
  */
 @OptIn(UnstableApi::class)
-internal class WsolaProcessorChain(private val tempoProcessor: SpeechTempoProcessor) : DefaultAudioSink.AudioProcessorChain {
+internal class WsolaProcessorChain(private val tempoProcessor: SpeechTempoProcessor, private val thought: ThoughtAudioProcessor? = null) : DefaultAudioSink.AudioProcessorChain {
 
     /**
      * 按设备原生输出采样率建链。
@@ -39,8 +39,8 @@ internal class WsolaProcessorChain(private val tempoProcessor: SpeechTempoProces
      * AudioTrack 再做一次隐式重采样。这里由 Media3 的 `AudioCapabilities`
      * 提供同一个值。
      */
-    constructor(nativeOutputSampleRate: Int) : this(
-        SpeechTempoProcessor(targetSampleRate = nativeOutputSampleRate)
+    constructor(nativeOutputSampleRate: Int, thought: ThoughtAudioProcessor? = null) : this(
+        SpeechTempoProcessor(targetSampleRate = nativeOutputSampleRate), thought
     )
 
     private val silenceSkipping = SilenceSkippingAudioProcessor()
@@ -62,6 +62,7 @@ internal class WsolaProcessorChain(private val tempoProcessor: SpeechTempoProces
         add(silenceSkipping)
         addAll(appProcessors)
         add(toInt16Pcm)
+        if (thought != null) add(thought)
     }.toTypedArray()
 
     override fun getAudioProcessors(): Array<AudioProcessor> = processors

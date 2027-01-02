@@ -2145,6 +2145,7 @@ class AiBudgetProjection {
     this.reservedRequestIds = const [],
     this.reservedTaskIds = const [],
     this.reservedRunIds = const {},
+    this.reservedTokenEstimates = const {},
   });
 
   final String bucketDay;
@@ -2165,6 +2166,11 @@ class AiBudgetProjection {
 
   /// requestId -> the Run that was already persisted before the reservation.
   final Map<String, String> reservedRunIds;
+
+  /// Opt-in token planning reservations for automatic requests. The estimate
+  /// includes the advertised maximum output. Ordinary manual requests retain
+  /// their existing admission and confirmation policy.
+  final Map<String, int> reservedTokenEstimates;
   final int tokenSum;
   final int unknownUsageCount;
   final int costMicros;
@@ -2179,6 +2185,10 @@ class AiBudgetProjection {
 
   int get totalRequestCount => requestCount + reservedRequestCount;
   int get totalTaskCount => taskCount + reservedTaskCount;
+  int get reservedTokenSum => reservedRequestIds.fold(
+    0,
+    (sum, id) => sum + (reservedTokenEstimates[id] ?? 0),
+  );
 
   int costFor(String currency) =>
       costsByCurrency[currency] ??
@@ -2192,6 +2202,7 @@ class AiBudgetProjection {
     List<String>? reservedRequestIds,
     List<String>? reservedTaskIds,
     Map<String, String>? reservedRunIds,
+    Map<String, int>? reservedTokenEstimates,
     int? tokenSum,
     int? unknownUsageCount,
     int? costMicros,
@@ -2208,6 +2219,8 @@ class AiBudgetProjection {
     reservedRequestIds: reservedRequestIds ?? this.reservedRequestIds,
     reservedTaskIds: reservedTaskIds ?? this.reservedTaskIds,
     reservedRunIds: reservedRunIds ?? this.reservedRunIds,
+    reservedTokenEstimates:
+        reservedTokenEstimates ?? this.reservedTokenEstimates,
     tokenSum: tokenSum ?? this.tokenSum,
     unknownUsageCount: unknownUsageCount ?? this.unknownUsageCount,
     costMicros: costMicros ?? this.costMicros,
@@ -2226,6 +2239,8 @@ class AiBudgetProjection {
     if (reservedRequestIds.isNotEmpty) 'reservedRequestIds': reservedRequestIds,
     if (reservedTaskIds.isNotEmpty) 'reservedTaskIds': reservedTaskIds,
     if (reservedRunIds.isNotEmpty) 'reservedRunIds': reservedRunIds,
+    if (reservedTokenEstimates.isNotEmpty)
+      'reservedTokenEstimates': reservedTokenEstimates,
     'tokenSum': tokenSum,
     'unknownUsageCount': unknownUsageCount,
     'costMicros': costMicros,
@@ -2252,6 +2267,9 @@ class AiBudgetProjection {
       }
     }
     if (costs.isEmpty && costMicros > 0) costs[currency] = costMicros;
+    final reservedIds = _stringList(map['reservedRequestIds']);
+    final tokenEstimates =
+        _mapOrNull(map['reservedTokenEstimates']) ?? const {};
     return AiBudgetProjection(
       bucketDay: day,
       bookId: map['bookId'] is String ? map['bookId'] as String : null,
@@ -2259,9 +2277,14 @@ class AiBudgetProjection {
       taskCount: _intOrNull(map['taskCount']) ?? 0,
       reservedRequestCount: _intOrNull(map['reservedRequestCount']) ?? 0,
       reservedTaskCount: _intOrNull(map['reservedTaskCount']) ?? 0,
-      reservedRequestIds: _stringList(map['reservedRequestIds']),
+      reservedRequestIds: reservedIds,
       reservedTaskIds: _stringList(map['reservedTaskIds']),
       reservedRunIds: _stringMap(map['reservedRunIds']),
+      reservedTokenEstimates: Map.unmodifiable({
+        for (final id in reservedIds)
+          if (_intOrNull(tokenEstimates[id]) case final estimate?)
+            if (estimate > 0) id: estimate,
+      }),
       tokenSum: _intOrNull(map['tokenSum']) ?? 0,
       unknownUsageCount: _intOrNull(map['unknownUsageCount']) ?? 0,
       costMicros: costMicros,

@@ -14,6 +14,44 @@ class NativeNarration {
     return result;
   }
 
+  static Future<Map<String, dynamic>> cacheUsage({
+    String? bookId,
+    int? capacityBytes,
+  }) async =>
+      await channel.invokeMapMethod<String, dynamic>(
+        'nativeNarrationCacheUsage',
+        {'bookId': ?bookId, 'capacityBytes': ?capacityBytes},
+      ) ??
+      const {};
+
+  static Future<Map<String, dynamic>> clearBookCache(String bookId) async =>
+      await channel.invokeMapMethod<String, dynamic>(
+        'nativeNarrationCacheClearBook',
+        {'bookId': bookId},
+      ) ??
+      const {};
+
+  /// Filesystem work is guarded until the current Dart leases are published.
+  static Future<bool> cacheMaintenance({
+    required bool begin,
+    required String session,
+    required int operation,
+    required String path,
+    required Set<String> pins,
+    required int capacityBytes,
+  }) async =>
+      await channel.invokeMethod<bool>(
+        begin ? 'nativeNarrationCacheBegin' : 'nativeNarrationCacheEnd',
+        {
+          'session': session,
+          'operation': operation,
+          'path': path,
+          'pins': pins.toList(),
+          'capacityBytes': capacityBytes,
+        },
+      ) ==
+      true;
+
   static Future<bool> command(
     String owner,
     String action, {
@@ -30,6 +68,16 @@ class NativeNarration {
       }) ==
       true;
 
+  static Future<bool> configure(
+    String owner,
+    Map<String, dynamic> options,
+  ) async =>
+      await channel.invokeMethod<bool>('nativeNarrationConfigure', {
+        'owner': owner,
+        'options': options,
+      }) ==
+      true;
+
   static Future<void> start(
     String plan, {
     required int chapter,
@@ -38,6 +86,7 @@ class NativeNarration {
     bool autoplay = true,
     int? sleepRemainingMs,
     int sleepChapter = -1,
+    Map<String, dynamic>? options,
   }) async {
     await channel.invokeMethod<bool>('nativeNarrationStart', {
       'plan': plan,
@@ -47,6 +96,7 @@ class NativeNarration {
       'autoplay': autoplay,
       'sleepRemainingMs': sleepRemainingMs,
       'sleepChapter': sleepChapter,
+      'options': ?options,
     });
   }
 }

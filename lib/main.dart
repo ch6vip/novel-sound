@@ -41,6 +41,7 @@ import 'pages/home_page.dart';
 import 'pages/windows_immersive_page.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
+import 'services/narration_checkpoint.dart';
 import 'pages/cached_library_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
@@ -594,12 +595,12 @@ class _FqAppState extends State<FqApp> {
     if (!_localDataReady.isCompleted) _localDataReady.complete();
   }
 
-  Future<RecentListen?> _loadRecentListenWhenReady() async {
+  Future<Map<String, dynamic>?> _liveNarrationWhenReady() async {
     // Keep the Navigator and playback owner mounted during startup/retries,
-    // but read history only after the local stores have opened successfully.
+    // and attach the live service only once local preferences are ready.
     await _localDataReady.future;
     if (!mounted) return null;
-    return loadRecentListen();
+    return NarrationCheckpointStore.instance.liveSession();
   }
 
   @override
@@ -682,7 +683,7 @@ class _FqAppState extends State<FqApp> {
                         final playback = AudioPlaybackScope(
                           key: _audioScopeKey,
                           navigatorKey: _navigatorKey,
-                          recentListen: _loadRecentListenWhenReady,
+                          liveNarration: _liveNarrationWhenReady,
                           child: TabletLayout(
                             preference: TabletPreferences.instance.enabled,
                             child: child ?? const SizedBox.shrink(),

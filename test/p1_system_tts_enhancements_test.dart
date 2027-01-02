@@ -23,6 +23,8 @@ import 'package:fqapp/services/legado_http_tts_rule.dart';
 import 'package:fqapp/services/legado_http_tts_cache.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/music/music_models.dart';
+import 'package:fqapp/services/read_aloud_online_music.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/narration_delivery.dart';
@@ -40,6 +42,31 @@ const _methods = MethodChannel('fqapp/system_tts');
 const _eventMethods = MethodChannel('fqapp/system_tts_events');
 const _playerMethods = MethodChannel('fqapp/native_player');
 const _codec = StandardMethodCodec();
+
+class _OnlineMusic extends ReadAloudOnlineMusic {
+  final sources = <String, MusicPlaybackSource>{};
+  int attempts = 0;
+  bool offline = false;
+
+  @override
+  MusicPlaybackSource? peek(
+    LocalNarrationTrack track, {
+    bool preview = false,
+  }) => sources[track.queueKey];
+
+  @override
+  Future<MusicPlaybackSource> resolve(
+    LocalNarrationTrack track, {
+    bool preview = false,
+  }) async {
+    attempts++;
+    if (offline) throw const SocketException('offline');
+    return sources[track.queueKey] = MusicPlaybackSource(
+      url: 'https://example.invalid/${track.platform.name}/${track.id}',
+      headers: const {'Referer': 'https://example.invalid/'},
+    );
+  }
+}
 
 class _RejectFirstFocusWrite extends InMemorySharedPreferencesStore {
   _RejectFirstFocusWrite() : super.withData({});
@@ -141,6 +168,128 @@ void main() {
     messenger.setMockMethodCallHandler(_eventMethods, null);
     messenger.setMockMethodCallHandler(_methods, null);
     messenger.setMockMethodCallHandler(_playerMethods, null);
+  });
+
+  group('在线配乐', () {
+    const mix = NarrationMix(
+      localEnabled: true,
+      localQueue: [
+        LocalNarrationTrack(
+          id: '111',
+          title: '甲',
+          path: '',
+          platform: MusicPlatform.netease,
+        ),
+        LocalNarrationTrack(
+          id: '111',
+          title: '乙',
+          path: '',
+          platform: MusicPlatform.qq,
+        ),
+      ],
+    );
+    late _OnlineMusic music;
+    late SystemTtsPlayback playback;
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 150 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(playback.error, isNull);
+      expect(done(), isTrue);
+    }
+
+    Map getMix() =>
+        calls.lastWhere((c) => c.method == 'narrationMix').arguments as Map;
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final previous = ReadAloudOnlineMusic.instance;
+      music = _OnlineMusic();
+      ReadAloudOnlineMusic.instance = music;
+      addTearDown(() => ReadAloudOnlineMusic.instance = previous);
+      await mix.save('online');
+      playback = SystemTtsPlayback(
+        SystemTtsBook(
+          bookId: 'online',
+          title: '配乐',
+          chapters: [Chapter(itemId: 'c', title: '', volumeName: '')],
+          startIndex: 0,
+          initialContent: ChapterContent.fromCacheText('夜色已深。'),
+          historyStore: MemoryReaderStore(),
+        ),
+        beforePlay: () async {},
+        onStop: () {},
+      );
+      addTearDown(playback.close);
+    });
+
+    Future<void> start() async {
+      playback.start();
+      await until(
+        () => calls.any((c) => c.method == 'speak') && music.attempts > 0,
+      );
+    }
+
+    test('恢复保存的在线队列时使用 Android 播放器读取的 headers', () async {
+      await start();
+      await until(() => getMix()['musicOnline'] == true);
+      expect(getMix()['headers'], {'Referer': 'https://example.invalid/'});
+    });
+
+    for (final manual in [false, true]) {
+      test('${manual ? "独立播放" : "正文伴奏"}按平台标识切歌并保存进度', () async {
+        await start();
+        await until(() => getMix()['musicOnline'] == true);
+        final first = getMix();
+        expect(first['musicTrackId'], 'netease:111');
+        if (manual) await playback.pause();
+        Future<void> complete(String id) => emitTtsEvent({
+          'type': manual ? 'mixMusicManualCompleted' : 'mixMusicCompleted',
+          if (manual)
+            'owner': playback.musicOwner
+          else
+            'request': first['request'],
+          'trackId': id,
+        });
+        await complete('qq:111');
+        expect(playback.mix.localIndex, 0);
+        await complete(first['musicTrackId'] as String);
+        await until(() => playback.mix.localIndex == 1);
+        if (!manual) {
+          await until(
+            () => getMix()['musicPath'] == 'https://example.invalid/qq/111',
+          );
+        }
+        expect(
+          (await NarrationMix.load('online')).localTrack?.queueKey,
+          'qq:111',
+        );
+      });
+    }
+
+    for (final resume in [true, false]) {
+      test('取址失败后${resume ? "主动恢复正文" : "重新启用配乐"}可重试同曲', () async {
+        music.offline = true;
+        await start();
+        await until(() => playback.mixError != null);
+        await playback.setMix(mix.copyWith(musicVolume: .3));
+        expect(music.attempts, 1);
+        expect(playback.mixError, isNotNull);
+        music.offline = false;
+        if (resume) {
+          await playback.pause();
+          await playback.resume();
+        } else {
+          await playback.setMix(mix.copyWith(localEnabled: false));
+          await playback.setMix(mix);
+        }
+        await until(() => getMix()['musicOnline'] == true);
+        expect(music.attempts, 2);
+        expect(playback.mixError, isNull);
+      });
+    }
   });
 
   test('按句纠正对话，AI 只接收有效编号，正文变化后不沿用旧标注', () async {

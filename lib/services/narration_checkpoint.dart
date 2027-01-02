@@ -40,20 +40,46 @@ class NarrationCheckpointStore {
     return _writes;
   }
 
+  static bool matchesLiveSession(
+    Map<String, dynamic> saved,
+    Map<String, dynamic>? state,
+  ) =>
+      saved['nativeActive'] == true &&
+      saved['nativeOwner'] is String &&
+      (saved['nativeOwner'] as String).isNotEmpty &&
+      saved['nativeOwner'] == state?['owner'] &&
+      saved['bookId'] == state?['bookId'] &&
+      saved['nativePlan'] is String &&
+      saved['nativePlan'] == state?['plan'];
+
+  Future<Map<String, dynamic>?> liveSession() async {
+    if (!isAndroidPlatform) return null;
+    final state = await NativeNarration.snapshot();
+    if (state == null) return null;
+    final saved = await load();
+    return saved != null && matchesLiveSession(saved, state) ? saved : null;
+  }
+
+  // Only used after an explicit resume action.
   static bool shouldOffer(
     Map<String, dynamic> saved,
     List<Map<String, dynamic>> history,
   ) {
     if (history.isEmpty ||
         !history.any(
-          (entry) => (entry['bookId'] ?? entry['id']) == saved['bookId'],
+          // A scoped audiobook or comic may share a raw ID with a deleted
+          // novel. Only a book history row can keep its narration eligible.
+          (entry) =>
+              (entry['kind'] == null || entry['kind'] == 'book') &&
+              (entry['bookId'] ?? entry['id']) == saved['bookId'],
         )) {
       return false;
     }
-    final latest = history.first;
-    return (latest['kind'] == 'book' &&
-            (latest['bookId'] ?? latest['id']) == saved['bookId']) ||
-        ((latest['time'] as num?) ?? 0) <= ((saved['time'] as num?) ?? 0);
+    final audio = history
+        .where((entry) => entry['kind'] == 'audio')
+        .firstOrNull;
+    return audio == null ||
+        ((audio['time'] as num?) ?? 0) <= ((saved['time'] as num?) ?? 0);
   }
 
   Future<Map<String, dynamic>?> load() async {

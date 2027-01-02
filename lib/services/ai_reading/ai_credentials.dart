@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart';
+
 import '../native_secure_key_storage.dart';
+import '../read_aloud_board_recovery.dart';
 import '../secure_key_provider.dart';
 
 /// API keys live only in platform secure storage. The settings box stores a
 /// random `credentialRef`; backups and logs never contain this value.
-class AiCredentialStore {
+class AiCredentialStore extends ChangeNotifier {
   AiCredentialStore({SecureKeyStorage? storage})
     : _storage = storage ?? defaultSecureKeyStorage();
 
@@ -11,6 +14,8 @@ class AiCredentialStore {
   static const _prefix = 'fqapp_ai_credential_';
 
   final SecureKeyStorage _storage;
+  final _revisions = <String, int>{};
+  int revision(String? ref) => _revisions[ref] ?? 0;
 
   String _key(String ref) => '$_prefix$ref';
 
@@ -24,10 +29,25 @@ class AiCredentialStore {
     }
   }
 
-  Future<void> write(String ref, String key) =>
-      _storage.write(_key(ref), key.trim());
+  // Editing a provider can replace its key without changing the reference.
+  // Retire the previous approval before a new account could be charged.
+  Future<void> _changing(String ref) async {
+    if (identical(this, instance)) {
+      await ReadAloudBoardRecovery().revokeAll(credentialRef: ref);
+    }
+    _revisions[ref] = revision(ref) + 1;
+    notifyListeners();
+  }
 
-  Future<void> delete(String ref) => _storage.delete(_key(ref));
+  Future<void> write(String ref, String key) async {
+    await _changing(ref);
+    await _storage.write(_key(ref), key.trim());
+  }
+
+  Future<void> delete(String ref) async {
+    await _changing(ref);
+    await _storage.delete(_key(ref));
+  }
 
   Future<bool> has(String? ref) async => await read(ref) != null;
 }

@@ -1862,26 +1862,8 @@ class _AudioPlaybackController extends ChangeNotifier
     String itemId,
     String toneId, {
     required String bookId,
-  }) async {
-    final store = request.downloadStore ?? HiveAudioDownloadStore.instance;
-    if (!store.isReady) return null;
-    try {
-      final cached = await store.chapter(itemId, toneId: toneId);
-      if (cached == null ||
-          cached.bookId != bookId ||
-          cached.itemId != itemId ||
-          cached.toneId != toneId) {
-        return null;
-      }
-      final stat = await File(cached.filePath).stat();
-      if (stat.type != FileSystemEntityType.file || stat.size != cached.bytes) {
-        return null;
-      }
-      return cached;
-    } catch (_) {
-      return null;
-    }
-  }
+  }) => (request.downloadStore ?? HiveAudioDownloadStore.instance)
+      .validDownload(itemId, toneId, bookId: bookId);
 
   /// First non-default voice the page knows, for books without a default one.
   String? _firstSelectableTone() {
