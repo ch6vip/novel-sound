@@ -10,6 +10,7 @@ import '../wenku/src/performance_preferences.dart';
 import 'classic_home_rank_rail.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'home_discovery.dart';
 import 'home_rank_shelf.dart';
 import 'home_shelf.dart';
 
@@ -131,25 +132,98 @@ class _HomeRankCellState extends State<HomeRankCell> {
   /// Guards against a slow response for an older board overwriting a newer one.
   int _generation = 0;
 
-  Future<void> _select(int index) async {
-    if (index == _index) return;
+  bool _paged = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ShellLayoutStore.instance.addListener(_syncStyle);
+    _syncStyle();
+  }
+
+  @override
+  void dispose() {
+    ShellLayoutStore.instance.removeListener(_syncStyle);
+    super.dispose();
+  }
+
+  void _syncStyle() {
+    final paged =
+        ShellLayoutStore.instance.value.rankStyle == HomeRankStyle.pages;
+    if (_paged == paged) return;
+    _paged = paged;
+    if (paged || _index != 0) {
+      _loadPreview();
+    } else {
+      _generation++;
+      setState(() {
+        _loaded = null;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(HomeRankCell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cell == widget.cell) return;
+    final old = oldWidget.cell;
+    final algos = homeRankAlgos(old);
+    final same = homeRankId(old) == homeRankId(widget.cell);
+    final next = same && _index < algos.length
+        ? homeRankAlgos(widget.cell).indexOf(algos[_index])
+        : -1;
+    // 刷新会替换榜单区块，首书未变化也需重取当前榜的后续页。
+    if (!_paged &&
+        next == _index &&
+        old.flatten().firstOrNull?.id ==
+            widget.cell.flatten().firstOrNull?.id) {
+      return;
+    }
+    final keepBooks = _paged && next >= 0;
+    _index = next < 0 ? 0 : next;
+    _generation++;
+    if (!keepBooks) _loaded = null;
+    _loading = false;
+    if (_paged || _index != 0) _loadPreview();
+  }
+
+  void _loadPreview() {
+    final names = homeRankNames(widget.cell);
+    if (_index >= names.length || !_allowsBoard(names[_index])) {
+      _loaded = null;
+      _index = names.indexWhere(_allowsBoard);
+      if (_index < 0) {
+        _index = 0;
+        return;
+      }
+    }
+    _select(_index, automatic: true);
+  }
+
+  Future<void> _select(int index, {bool automatic = false}) async {
+    if (!automatic &&
+        index == _index &&
+        (!_paged || _loading || _loaded != null)) {
+      return;
+    }
+    final generation = ++_generation;
     final algos = homeRankAlgos(widget.cell);
     final loader = widget.loadBoard;
     final rankId = homeRankId(widget.cell);
     setState(() {
+      if (!automatic || index != _index) _loaded = null;
       _index = index;
       _loading = false;
-      _loaded = null;
     });
     // Nothing to fetch with: fall back to the rank page like 「更多」 does.
     if (loader == null ||
         index >= algos.length ||
         algos[index] < 0 ||
         rankId.isEmpty) {
-      widget.onMore();
+      if (!automatic) widget.onMore();
       return;
     }
-    final generation = ++_generation;
     setState(() => _loading = true);
     try {
       final books = await loader(rankId, algos[index]);
@@ -264,7 +338,14 @@ class HomeRankPreview extends StatelessWidget {
             onSelect: onSelect,
           ),
         const SizedBox(height: 8),
-        if (loading)
+        if (style == HomeRankStyle.pages)
+          DiscoveryRank(
+            key: ValueKey(selectedIndex),
+            books: books,
+            loading: loading,
+            onOpen: onOpen,
+          )
+        else if (loading)
           LayoutBuilder(
             builder: (context, constraints) => SizedBox(
               height: HomeRankShelf.loadingHeight(

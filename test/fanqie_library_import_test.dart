@@ -21,6 +21,255 @@ void main() {
           ],
         });
 
+    Map<String, dynamic> snapshot(
+      List<dynamic> rows, {
+      int limit = 20000,
+      Map<String, dynamic> data = const {},
+    }) => {
+      ...source('shelf_list', {'book_shelf_info_all': rows, ...data}),
+      'offset': 0,
+      'snapshotLimit': limit,
+    };
+
+    test('a short snapshot reconciles 492 rows as 486 unique identities', () {
+      final rows = [
+        for (var id = 1; id <= 486; id++) {'book_id': '$id', 'book_type': 0},
+        for (var id = 1; id <= 6; id++) {'book_id': '$id', 'book_type': 1},
+      ];
+      for (final ordered in [rows, rows.reversed.toList()]) {
+        final parser = FanqieLibraryImport()
+          ..addSource(snapshot(ordered))
+          ..addSource(source('shelf_info', {'book_shelf_info': ordered}));
+        expect(parser.shelfCoverage.expected, 486);
+        expect(parser.shelfCoverage.received, 486);
+        expect(parser.shelfCoverage.verified, isTrue);
+        expect(parser.shelfIds, {for (var id = 1; id <= 486; id++) '$id'});
+      }
+    });
+
+    test('#1105 reconciles 486 identities but offers only 481 novels', () {
+      // IDs 476–481 occur in both types. IDs 482–486 are non-novels only.
+      final rows = [
+        for (var id = 1; id <= 481; id++) {'book_id': '$id', 'book_type': 0},
+        for (var id = 476; id <= 486; id++) {'book_id': '$id', 'book_type': 1},
+      ];
+      expect(rows, hasLength(492));
+      final parser = FanqieLibraryImport()
+        ..addSource(snapshot(rows, data: {'is_all': true, 'limit': 2000}))
+        ..addSource(
+          source('shelf_info', {'book_shelf_info': rows.reversed.toList()}),
+        );
+      expect(parser.shelfCoverage.expected, 486);
+      expect(parser.shelfCoverage.received, 486);
+      expect(parser.shelfCoverage.verified, isTrue);
+      expect(parser.shelfIds, {for (var id = 1; id <= 481; id++) '$id'});
+    });
+
+    test(
+      'snapshot counts retain non-novels and exclude deleted identities',
+      () {
+        final rows = [
+          {'book_id': '1', 'book_type': 0},
+          {'book_id': '1', 'book_type': 1},
+          {'book_id': '2', 'book_type': 1},
+          {'book_id': '2', 'book_type': 1},
+          {'book_id': '3', 'book_type': 0},
+          {'book_id': '3', 'book_type': 0, 'is_delete': 1},
+        ];
+        for (final ordered in [rows, rows.reversed.toList()]) {
+          final parser = FanqieLibraryImport()..addSource(snapshot(ordered));
+          expect(parser.shelfCoverage.expected, 2);
+          expect(parser.shelfCoverage.received, 2);
+          expect(parser.shelfCoverage.verified, isTrue);
+          expect(parser.shelfIds, {'1'});
+        }
+      },
+    );
+
+    test('short snapshots still reject malformed rows', () {
+      for (final malformed in [
+        {'book_id': '0', 'book_type': 0},
+        {'book_id': '2'},
+        {'book_id': '2', 'book_type': 'invalid'},
+        <String, dynamic>{},
+        null,
+        7,
+        'invalid',
+      ]) {
+        final parser = FanqieLibraryImport()
+          ..addSource(
+            snapshot([
+              {'book_id': '1', 'book_type': 0},
+              malformed,
+            ]),
+          );
+        expect(parser.shelfCoverage.verified, isFalse, reason: '$malformed');
+      }
+    });
+
+    test('other sources cannot fill the row count left by duplicate IDs', () {
+      final rows = [
+        {'book_id': '1', 'book_type': 0},
+        {'book_id': '1', 'book_type': 0},
+      ];
+      final complete = snapshot(rows);
+      final more = {
+        'book_shelf_info': [
+          {'book_id': '2', 'book_type': 0},
+        ],
+      };
+      final extra = source('shelf_info', more);
+      for (final ordered in [
+        [complete, extra],
+        [extra, complete],
+        [snapshot(rows, data: more)],
+      ]) {
+        final parser = FanqieLibraryImport();
+        for (final page in ordered) {
+          parser.addSource(page);
+        }
+        expect(parser.shelfCoverage.expected, 1);
+        expect(parser.shelfCoverage.received, 2);
+        expect(parser.shelfCoverage.verified, isFalse);
+      }
+    });
+
+    test('an equal count cannot hide a replacement across sources', () {
+      final complete = snapshot([
+        {'book_id': '1', 'book_type': 0},
+        {'book_id': '1', 'book_type': 1},
+        {'book_id': '2', 'book_type': 0},
+      ]);
+      final changes = [
+        {'book_id': '1', 'is_delete': 1},
+        {'book_id': '3', 'book_type': 0},
+      ];
+      for (final other in [
+        source('shelf_info', {'book_shelf_info': changes}),
+        source('folder_detail', {'items': changes}),
+        snapshot([
+          {'book_id': '2', 'book_type': 0},
+          ...changes,
+        ]),
+      ]) {
+        for (final pair in [
+          [complete, other],
+          [other, complete],
+        ]) {
+          final parser = FanqieLibraryImport()
+            ..addSource(pair.first)
+            ..addSource(pair.last);
+          expect(parser.shelfCoverage.expected, 2);
+          expect(parser.shelfCoverage.received, 2);
+          expect(parser.shelfCoverage.incomplete, isTrue);
+          expect(parser.shelfCoverage.verified, isFalse);
+        }
+      }
+    });
+
+    test('conflicting IDs in one shelf row cannot supply extra books', () {
+      final one = {'book_id': '1', 'book_type': 0};
+      final two = {'book_id': '2', 'book_type': 0};
+      for (final row in [
+        {'book': one, 'book_info': two},
+        {'book_info': two, 'book': one},
+        {
+          'book': one,
+          'related_books': [two],
+        },
+        {...one, 'book_info': two},
+      ]) {
+        for (final data in [
+          <String, dynamic>{},
+          {'total': 2},
+        ]) {
+          final parser = FanqieLibraryImport()
+            ..addSource(snapshot([row], data: data));
+          expect(parser.shelfCoverage.problem, isNotNull, reason: '$row');
+          expect(parser.shelfCoverage.verified, isFalse);
+          expect(parser.records, isEmpty);
+        }
+        final folder = FanqieLibraryImport()
+          ..addSource(
+            source('folder_detail', {
+              'items': [row],
+            }),
+          );
+        expect(folder.shelfCoverage.incomplete, isTrue);
+        expect(folder.records, isEmpty);
+      }
+    });
+
+    test('matching detail IDs and multiple books in a folder stay valid', () {
+      final one = {'book_id': '1', 'book_type': 0};
+      final two = {'book_id': '2', 'book_type': 0};
+      final parser = FanqieLibraryImport()
+        ..addSource(
+          snapshot([
+            {
+              'book': one,
+              'book_info': {...one, 'book_type': 1},
+            },
+            {
+              'folder_id': '8',
+              'book_list': [one, two],
+            },
+          ]),
+        )
+        ..addSource(
+          source('folder_detail', {
+            'folder_name': '小说',
+            'book_list': [two, one],
+          }),
+        );
+      expect(parser.shelfCoverage.verified, isTrue);
+      expect(parser.shelfIds, {'1', '2'});
+      expect(parser.bookFolders, {'1': '小说', '2': '小说'});
+    });
+
+    test(
+      'snapshot bounds and explicit totals are checked before deduplication',
+      () {
+        final rows = [
+          {'book_id': '1', 'book_type': 0},
+          {'book_id': '1', 'book_type': 0},
+        ];
+        for (final page in [
+          snapshot(rows, limit: 2),
+          snapshot(rows, data: {'has_more': true, 'next_offset': 2}),
+          snapshot(rows, data: {'total': 2}),
+        ]) {
+          final parser = FanqieLibraryImport()..addSource(page);
+          expect(parser.shelfCoverage.verified, isFalse);
+        }
+      },
+    );
+
+    test('a short nested items snapshot ignores recommendation identities', () {
+      final parser = FanqieLibraryImport()
+        ..addSource({
+          ...source('shelf_list', {
+            'items': [
+              {
+                'book': {'book_id': '1', 'book_type': 0},
+                'booklist': [
+                  {'book_id': '99', 'book_type': 0},
+                ],
+              },
+              {
+                'book': {'book_id': '2', 'book_type': 1},
+              },
+            ],
+          }),
+          'offset': 0,
+          'snapshotLimit': 20000,
+        });
+      expect(parser.shelfCoverage.expected, 2);
+      expect(parser.shelfCoverage.received, 2);
+      expect(parser.shelfCoverage.verified, isTrue);
+      expect(parser.shelfIds, {'1'});
+    });
+
     test('neither is_all nor limit proves a snapshot is complete', () {
       for (final count in [1000, 2000]) {
         final parser = FanqieLibraryImport()..addSource(page(1, count));

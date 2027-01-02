@@ -230,6 +230,8 @@ void main() {
       PlatformChannels.invoke = DesktopPlatform.instance.invoke;
       final requests = <bool>[];
       var failNext = true;
+      final retriedOn = Completer<void>();
+      final retriedOff = Completer<void>();
       binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('fqapp/windows_awake'),
         (call) async {
@@ -239,6 +241,8 @@ void main() {
             failNext = false;
             throw PlatformException(code: 'AWAKE_UNAVAILABLE');
           }
+          final retry = on ? retriedOn : retriedOff;
+          if (!retry.isCompleted) retry.complete();
           return {
             'threadId': 101,
             'ownerThreadId': 101,
@@ -260,16 +264,19 @@ void main() {
               ),
           isTrue,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        // Wait for the actual retry, then join its in-flight channel call.
+        await retriedOn.future.timeout(const Duration(seconds: 10));
+        await NativePlayer.setKeepScreenOn(true);
         expect(requests, [true, true]);
         failNext = true;
         await NativePlayer.setKeepScreenOn(false);
-        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        expect(requests, [true, true, false]);
+        await retriedOff.future.timeout(const Duration(seconds: 10));
+        await NativePlayer.setKeepScreenOn(false);
         expect(requests, [true, true, false, false]);
       } finally {
         failNext = false;
         await NativePlayer.setKeepScreenOn(false);
-        await Future<void>.delayed(const Duration(milliseconds: 2100));
         debugDefaultTargetPlatformOverride = null;
       }
     },
@@ -1391,6 +1398,34 @@ void main() {
         unorderedEquals(paths),
       );
     });
+
+    test(
+      'a competing file appearing after name selection is never replaced',
+      () async {
+        final outer = Zone.current;
+        File? winner;
+        final saved = await IOOverrides.runZoned(
+          () => save(),
+          fseGetTypeSync: (path, followLinks) => outer.run(() {
+            final type = FileSystemEntity.typeSync(
+              path,
+              followLinks: followLinks,
+            );
+            if (winner == null &&
+                path.endsWith('渡口.epub') &&
+                type == FileSystemEntityType.notFound) {
+              winner = File(path)..writeAsStringSync('other export');
+            }
+            return type;
+          }),
+        );
+        expect(await winner!.readAsString(), 'other export');
+        final file = File(saved['path'] as String);
+        expect(file.path, endsWith('渡口_1.epub'));
+        expect(await file.readAsBytes(), bytes);
+        expect(directory.listSync(), hasLength(2));
+      },
+    );
 
     test('a locked staging directory cannot undo a completed save', () async {
       final outer = Zone.current;

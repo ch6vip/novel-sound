@@ -1,50 +1,64 @@
 part of '../../pages/audio_page.dart';
 
-/// The last-listened book offered by the idle capsule after a cold start.
+/// A manual resume request. Never creates an idle player at startup.
 class RecentListen {
-  const RecentListen({
-    required this.bookId,
-    required this.title,
-    required this.cover,
-    required this.progress,
-    required this.request,
-  });
-
-  final String bookId;
-  final String title;
-  final String cover;
-
-  /// Whole-book listened fraction, 0..1.
-  final double progress;
+  const RecentListen({this.request, this.narration})
+    : assert((request == null) != (narration == null));
 
   /// Builds the listening request; loading the directory may fail.
-  final Future<AudioPage> Function() request;
+  final Future<AudioPage> Function()? request;
+  final Map<String, dynamic>? narration;
 }
 
 typedef RecentListenLoader = Future<RecentListen?> Function();
 
-/// Official cold start (`recentread/j0.java` `m0`): when the newest reading
-/// record is a listen-type book, the home shell shows the idle capsule with
-/// its saved progress. Returns null otherwise.
 Future<RecentListen?> loadRecentListen() async {
   final history = await LibraryStore.instance.history();
-  if (history.isEmpty) return null;
-  final entry = history.first;
-  if (entry['kind'] != 'audio') return null;
+  final saved = await NarrationCheckpointStore.instance.load();
+  // An unrelated reading/video record must not hide the last listening
+  // position. Only use a checkpoint while its book remains in history.
+  final audio = history.where((entry) => entry['kind'] == 'audio').firstOrNull;
+  if (saved != null && NarrationCheckpointStore.shouldOffer(saved, history)) {
+    return RecentListen(narration: saved);
+  }
+  return audio == null
+      ? null
+      : audioHistoryRequest(audio, HiveAudioDownloadStore.instance);
+}
+
+RecentListen? audioHistoryRequest(
+  Map<String, dynamic> entry,
+  HiveAudioDownloadStore store,
+) {
   final bookId = historyContentId(entry);
   if (bookId.isEmpty) return null;
-  final chapter = (entry['progress'] as num?)?.toDouble() ?? 0;
-  final episode = (entry['episode'] as num?)?.toDouble() ?? 0;
-  final count = (entry['chapterCount'] as num?)?.toDouble() ?? 0;
-  final progress = count > 0 ? (episode + chapter) / count : chapter;
   final title = entry['title']?.toString() ?? '';
   final cover = entry['cover']?.toString() ?? '';
   return RecentListen(
-    bookId: bookId,
-    title: title,
-    cover: cover,
-    progress: progress.isFinite ? progress.clamp(0.0, 1.0) : 0,
     request: () async {
+      final tone = entry['toneId'];
+      final chapter = entry['chapterId'] ?? entry['episodeId'];
+      if (tone is String &&
+          tone.isNotEmpty &&
+          chapter is String &&
+          chapter.isNotEmpty) {
+        if (!store.isReady) await store.warmUp();
+        final book = await store
+            .resumeBook(bookId, tone, chapter)
+            .catchError((Object _) => null);
+        if (book != null) {
+          return AudioPage(
+            bookId: bookId,
+            title: title,
+            cover: cover,
+            chapters: book.chapters,
+            startIndex: book.chapters.indexWhere((c) => c.itemId == chapter),
+            initialToneId: tone,
+            preferDownloadedStart: true,
+            downloadStore: store,
+          );
+        }
+      }
       final volumes = await ApiClient.instance.directoryChapters(
         bookId,
         tab: '听书',
@@ -74,26 +88,38 @@ Future<RecentListen?> loadRecentListen() async {
 /// The capsule half of [_AudioPlaybackScopeState]: it lives in the
 /// Navigator's Overlay, while the state owns sessions and their queue.
 extension _AudioCapsule on _AudioPlaybackScopeState {
-  Future<void> _resumeRecent(RecentListen recent, {required bool open}) async {
+  Future<void> _resumeRecent() async {
     if (_resuming) return;
+    if (_session case final session?) return _openAudio(session);
+    if (_tts case final tts?) return _openTts(tts);
     _resuming = true;
-    _changed();
+    final revision = ++_revision;
     try {
-      final request = await recent.request();
-      if (!mounted || !identical(_recent, recent)) return;
-      final navigator = widget.navigatorKey.currentState;
-      if (open && navigator != null) {
-        unawaited(
-          navigator.push<void>(MaterialPageRoute(builder: (_) => request)),
-        );
+      final recent = await widget.recentListen();
+      if (!_available(revision)) return;
+      if (recent == null) {
+        _toast('暂无可恢复的听书记录');
+        return;
+      }
+      if (recent.narration case final checkpoint?) {
+        if (await _restoreNarration(checkpoint, revision, paused: false) &&
+            mounted &&
+            _tts != null &&
+            _revision == revision + 1) {
+          _openTts(_tts!);
+        }
       } else {
-        await acquire(request);
+        final request = await recent.request!();
+        if (!_available(revision)) return;
+        final session = await acquire(request, expectedRevision: revision);
+        if (mounted && session != null && _revision == revision + 1) {
+          _openAudio(session);
+        }
       }
     } catch (_) {
-      _toast('暂时无法继续收听，请稍后重试');
+      if (_available(revision)) _toast('暂时无法继续收听，请稍后重试');
     } finally {
       _resuming = false;
-      _changed();
     }
   }
 
@@ -131,7 +157,6 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     }
     if (identical(_openingAudio, session)) return;
     _openingAudio = session;
-    final request = session.request;
     Route<void> route(WidgetBuilder builder) {
       // Platform transitions own the Cupertino edge swipe and Android predictive back.
       final platform = Theme.of(navigator.context).platform;
@@ -160,33 +185,9 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     }
 
     unawaited(
-      navigator
-          .push<void>(
-            route(
-              (_) => AudioPage(
-                bookId: session._bookId,
-                title: session._title,
-                cover: session._cover,
-                chapters: session._sourceChapters,
-                startIndex: session._canonicalIndex,
-                historyStore: request.historyStore,
-                playerFactory: request.playerFactory,
-                sourceLoader: request.sourceLoader,
-                sourceLoaderToneId: request.sourceLoaderToneId,
-                sourcePreferences: request.sourcePreferences,
-                voicesLoader: request.voicesLoader,
-                extrasLoader: request.extrasLoader,
-                subtitleLoader: request.subtitleLoader,
-                timePointLoader: request.timePointLoader,
-                excerptLoader: request.excerptLoader,
-                directoryLoader: request.directoryLoader,
-                downloadStore: request.downloadStore,
-              ),
-            ),
-          )
-          .whenComplete(() {
-            if (identical(_openingAudio, session)) _openingAudio = null;
-          }),
+      navigator.push<void>(route((_) => session.reopenPage())).whenComplete(() {
+        if (identical(_openingAudio, session)) _openingAudio = null;
+      }),
     );
   }
 
@@ -363,8 +364,13 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   Future<void> _showListenEngineSheet(
     BuildContext context, {
     SystemTtsPlayback? pausedTts,
+    Future<void> Function(ListenEngine)? onReadAloudEngine,
   }) async {
-    final current = AudioPreferences.instance.listenEngine.value;
+    final current = onReadAloudEngine == null
+        ? AudioPreferences.instance.listenEngine.value
+        : _tts?.isHttpTts == true
+        ? ListenEngine.http
+        : ListenEngine.system;
     var expand = false;
     Future<Object?>? sheetClosed;
     final previous = _tts;
@@ -378,7 +384,9 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             Navigator.pop(context);
           }),
         for (final engine in ListenEngine.values.where(
-          (engine) => engine != ListenEngine.system || supportsSystemTts,
+          (engine) =>
+              (engine != ListenEngine.system || supportsSystemTts) &&
+              (engine != ListenEngine.smart || onReadAloudEngine == null),
         ))
           Builder(
             builder: (tileContext) {
@@ -436,6 +444,10 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     // overlay first so its accessibility tree cannot outlive that route.
     if (previous != null) await sheetClosed;
     if (!mounted || !context.mounted || previous != _tts) return;
+    if (onReadAloudEngine != null) {
+      await onReadAloudEngine(picked);
+      return;
+    }
     await AudioPreferences.instance.setListenEngine(picked);
     if (!mounted || !context.mounted) return;
     // 暂停态换引擎要立刻接上：以前只记偏好，当前会话还挂着旧引擎，用户
@@ -459,8 +471,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   }
 
   void _openTtsSettings(BuildContext context) {
-    if (_tts?.isHttpTts == true ||
-        AudioPreferences.instance.listenEngine.value == ListenEngine.http) {
+    if (_tts?.isHttpTts ??
+        (AudioPreferences.instance.listenEngine.value == ListenEngine.http)) {
       Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => const LegadoHttpTtsPage()),
       );
@@ -489,7 +501,11 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
       builder: (context, _) {
         final session = _session;
         final tts = _tts;
-        final recent = _recent;
+        if (!inReaderMenu &&
+            routes?.atRoot == true &&
+            !AudioPreferences.instance.showHomeCapsule.value) {
+          return const SizedBox.shrink();
+        }
         // The reader's menu/route owns visibility; popup sheets cover it.
         final visible = inReaderMenu || (routes?.visible ?? false);
         Widget? player;
@@ -533,6 +549,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
         } else if (tts != null && !tts.closed) {
           player = AudioFloatingPlayer(
             key: ObjectKey(tts),
+            readAloud: true,
+            outputStarted: tts.outputStarted,
             inReaderMenu: inReaderMenu,
             monochrome: monochrome,
             keyPrefix: inReaderMenu ? 'reader-menu' : 'audio-floating',
@@ -553,35 +571,6 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
                 ? () => unawaited(_showTtsMore(context, tts))
                 : null,
             onClose: () => unawaited(stopTts(tts)),
-          );
-        } else if (recent != null) {
-          player = AudioFloatingPlayer(
-            key: ObjectKey(recent),
-            inReaderMenu: inReaderMenu,
-            monochrome: monochrome,
-            keyPrefix: inReaderMenu ? 'reader-menu' : 'audio-floating',
-            title: recent.title,
-            cover: recent.cover,
-            progress: _tick,
-            readProgress: () => recent.progress,
-            playing: false,
-            loading: _resuming,
-            canToggle: !_resuming,
-            // The reader can borrow the home shell's recoverable idle player.
-            visible: visible && (inReaderMenu || (routes?.atRoot ?? false)),
-            bottomInset: routes?.bottomInset ?? 0,
-            onOpen: () => unawaited(_resumeRecent(recent, open: true)),
-            onToggle: () => unawaited(_resumeRecent(recent, open: false)),
-            // 没有会话＝没在播：三点给「选择播放引擎」，不摆音色。
-            onMore: inReaderMenu
-                ? () => unawaited(_showListenEngineSheet(context))
-                : null,
-            onClose: () {
-              if (identical(_recent, recent)) {
-                _recent = null;
-                _changed();
-              }
-            },
           );
         }
         if (player == null) return const SizedBox.shrink();

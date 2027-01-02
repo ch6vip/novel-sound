@@ -226,9 +226,31 @@ class LegadoHttpStatusError extends StateError {
   final int statusCode;
 }
 
+/// A local resource limit, not a failed search rule or retryable HTTP error.
+class LegadoResponseTooLarge extends StateError {
+  LegadoResponseTooLarge() : super('批量书源响应超过 4 MiB，已停止读取');
+}
+
 /// One source operation, including queued session work and JS requests.
 /// WebView policy is independent of cancellation (see LegadoBackgroundProbe).
 class LegadoHttpCancellation extends BackendRequest {
+  LegadoHttpCancellation({this.batch = false});
+
+  /// Only bound batch probes and aggregate searches, not downloads or reading.
+  final bool batch;
+  static const maxBatchBytes = 4 * 1024 * 1024;
+  final _slice = Stopwatch();
+
+  /// Microtasks alone do not let cancellation, timeouts or frames run.
+  Future<void> checkpoint() async {
+    check();
+    if (!_slice.isRunning) _slice.start();
+    if (_slice.elapsedMilliseconds < 8) return;
+    await Future<void>.delayed(Duration.zero);
+    _slice.reset();
+    check();
+  }
+
   static final _key = Object();
   static LegadoHttpCancellation? get current =>
       Zone.current[_key] as LegadoHttpCancellation?;
@@ -1362,7 +1384,20 @@ class LegadoHttpClient {
         await response.stream.listen((_) {}).cancel();
         throw http.RequestAbortedException(uri);
       }
-      return (response, await response.stream.toBytes());
+      if (cancellation?.batch != true) {
+        return (response, await response.stream.toBytes());
+      }
+      // Count decoded chunks: Content-Length may be absent or compressed.
+      final buffer = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        if (abort.isCompleted) throw http.RequestAbortedException(uri);
+        if (chunk.length >
+            LegadoHttpCancellation.maxBatchBytes - buffer.length) {
+          throw LegadoResponseTooLarge();
+        }
+        buffer.add(chunk);
+      }
+      return (response, buffer.takeBytes());
     });
     late final (http.StreamedResponse, Uint8List) result;
     try {

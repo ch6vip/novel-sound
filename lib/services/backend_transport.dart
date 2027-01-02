@@ -7,6 +7,7 @@ import '../src/rust/api.dart' as rust;
 import '../src/rust/frb_generated.dart';
 import 'app_log.dart';
 import 'core_library_manager.dart';
+import 'device_pool_diagnostics.dart';
 import 'rust_bootstrap.dart';
 import 'secure_key_provider.dart';
 
@@ -416,10 +417,8 @@ class RustBackendTransport implements BackendTransport {
                 _publish(shared);
                 return 'running';
               }
-              // P1-2: provision the device-pool encryption key before init, so the
-              // Rust core reads an encrypted pool file on its first load. A null
-              // key (secure storage unavailable) keeps the old plaintext behavior;
-              // a provisioning failure never blocks startup.
+              // Provision before the core opens the pool. Linux requires a
+              // confirmed key. Other platforms retain legacy null-key behavior.
               final poolKey = await SecureKeyProvider().devicePoolKey();
               checkCurrent();
               if (poolKey == null &&
@@ -587,7 +586,10 @@ class RustBackendTransport implements BackendTransport {
     final failure = failureOf();
     if (failure != null) {
       // 核心没起来是终局失败：重试同一个请求只会把同一个失败再跑一遍。
-      throw BackendRequestAborted('本地服务启动失败：$failure', fatal: true);
+      throw BackendRequestAborted(
+        '本地服务启动失败：${devicePoolHint(failure) ?? failure}',
+        fatal: true,
+      );
     }
     if (callerBudget == null) return null;
     final remaining = callerBudget - stopwatch.elapsed;

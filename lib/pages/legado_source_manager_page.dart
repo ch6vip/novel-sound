@@ -210,6 +210,22 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   bool _descending = false;
   final Map<LegadoBookSource, LegadoSourceCheckResult> _pendingChecks = {};
   final _runningChecks = <LegadoBookSource>{};
+  Timer? _progressTimer;
+
+  void _refreshCheckProgress() {
+    if (_checkingSources.length < 32) {
+      setState(() {});
+      return;
+    }
+    _progressTimer ??= Timer(
+      Duration(milliseconds: _checkingSources.length >= 256 ? 350 : 100),
+      () {
+        _progressTimer = null;
+        if (mounted && _checking != null) setState(() {});
+      },
+    );
+  }
+
   List<LegadoSourceCheckResult> _lastChecks = const [];
   LegadoCheckMode _mode = LegadoCheckMode.custom;
   LegadoCheckOptions _batchOptions = const LegadoCheckOptions();
@@ -258,6 +274,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
 
   @override
   void dispose() {
+    _progressTimer?.cancel();
     _checking?.close();
     _checking = null;
     _store.removeListener(_onChanged);
@@ -477,25 +494,38 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     }
   }
 
-  Future<void> _previewImport(Future<String> Function() read) async {
+  Future<void> _previewImport(
+    Future<String> Function()? read, {
+    Stream<List<int>> Function()? openFile,
+  }) async {
     if (_busy) return;
     FocusScope.of(context).unfocus();
     try {
       await _store.init();
       if (!mounted) return;
-      final selected = await showLegadoImportPreview(context, read: read);
-      if (selected == null || selected.rows.isEmpty || !mounted) return;
-      await _save(() async {
-        final result = await _store.importSelected(
-          selected.rows,
-          selected.options,
-        );
-        if (!mounted) return;
-        _resetFilters();
-        _snack(
-          '已导入 ${selected.rows.length} 个书源，新增 ${result.added} 个，更新 ${result.updated} 个',
-        );
-      });
+      final selected = await showLegadoImportPreview(
+        context,
+        read: read,
+        openFile: openFile,
+      );
+      if (selected == null) return;
+      try {
+        if (selected.rows.isEmpty || !mounted) return;
+        await _save(() async {
+          final result = await _store.importSelected(
+            selected.rows,
+            selected.options,
+            reader: selected.session?.ruleReader,
+          );
+          if (!mounted) return;
+          _resetFilters();
+          _snack(
+            '已导入 ${selected.rows.length} 个书源，新增 ${result.added} 个，更新 ${result.updated} 个',
+          );
+        });
+      } finally {
+        await selected.session?.close();
+      }
     } catch (e) {
       _snack('导入失败：$e');
     }
@@ -565,14 +595,16 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             );
       final file = await openFile(acceptedTypeGroups: [group]);
       if (file == null || !mounted) return;
+      if (!qr) {
+        await _previewImport(null, openFile: () => file.openRead());
+        return;
+      }
       await _previewImport(() async {
         if (await file.length() > LegadoSourceIo.maxImportBytes) {
           throw const FormatException('文件超过 32 MB');
         }
         final bytes = await file.readAsBytes();
-        return qr
-            ? LegadoSourceIo.decodeQrImageBytes(bytes)
-            : LegadoSourceIo.decodeBytes(bytes);
+        return LegadoSourceIo.decodeQrImageBytes(bytes);
       });
     } catch (e) {
       _snack('文件导入失败：$e');
@@ -746,15 +778,15 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       validator: quick ? null : widget.validator,
       onStart: (source) {
         if (mounted && _checking == service) {
-          setState(() => _runningChecks.add(source));
+          _runningChecks.add(source);
+          _refreshCheckProgress();
         }
       },
       onResult: (source, result) {
         if (mounted && _checking == service) {
-          setState(() {
-            _runningChecks.remove(source);
-            _pendingChecks[source] = result;
-          });
+          _runningChecks.remove(source);
+          _pendingChecks[source] = result;
+          _refreshCheckProgress();
         }
       },
     );
@@ -794,6 +826,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     if (service == null) return;
     final quick = _mode == LegadoCheckMode.quick;
     _checking = null;
+    _progressTimer?.cancel();
+    _progressTimer = null;
     service.close();
     final results = Map.of(_pendingChecks);
     setState(() {

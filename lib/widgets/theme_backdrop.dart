@@ -130,6 +130,7 @@ class ThemeContainerSurface extends StatelessWidget {
     this.borderRadius,
     this.surfaceColor,
     this.enabled = true,
+    this.hideBackground = false,
   });
 
   final String slot;
@@ -137,6 +138,10 @@ class ThemeContainerSurface extends StatelessWidget {
   final BorderRadius? borderRadius;
   final Color? surfaceColor;
   final bool enabled;
+
+  /// Hide just the paint layers while retaining the clip, stack and foreground
+  /// element. Replacing the stack mid-gesture would dispose the active slider.
+  final bool hideBackground;
 
   /// Returns the active customized container spec for [slot], or `null` when
   /// e-ink mode is active, [enabled] is false, or the slot is uncustomized.
@@ -184,7 +189,7 @@ class ThemeContainerSurface extends StatelessWidget {
     final Widget content = Stack(
       fit: StackFit.passthrough,
       children: [
-        if (bgImage != null)
+        if (!hideBackground && bgImage != null)
           Positioned.fill(
             child: IgnorePointer(
               child: RepaintBoundary(
@@ -200,20 +205,21 @@ class ThemeContainerSurface extends StatelessWidget {
               ),
             ),
           ),
-        Positioned.fill(
-          child: IgnorePointer(
-            child: spec.glassBlur > 0 && allowBlur
-                ? BackdropFilter(
-                    key: ValueKey('theme-container-glass-$slot'),
-                    filter: ImageFilter.blur(
-                      sigmaX: spec.glassBlur,
-                      sigmaY: spec.glassBlur,
-                    ),
-                    child: veil,
-                  )
-                : veil,
+        if (!hideBackground)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: spec.glassBlur > 0 && allowBlur
+                  ? BackdropFilter(
+                      key: ValueKey('theme-container-glass-$slot'),
+                      filter: ImageFilter.blur(
+                        sigmaX: spec.glassBlur,
+                        sigmaY: spec.glassBlur,
+                      ),
+                      child: veil,
+                    )
+                  : veil,
+            ),
           ),
-        ),
         child,
       ],
     );

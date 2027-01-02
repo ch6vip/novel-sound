@@ -11,6 +11,7 @@ import 'app_log.dart';
 import 'desktop_platform.dart'
     show isAndroidPlatform, isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
+import 'legado_tts_speech_marks.dart';
 import 'audio_preferences.dart';
 import 'book_cover_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
@@ -235,6 +236,9 @@ class NativePlayer {
   static String? _remoteOwner;
   static String? _remoteChapterId;
   static int _foregroundGeneration = 0;
+  // Progress refreshes share a lifecycle; an explicit stop or owner change retires it.
+  static int _androidServiceGeneration = 0;
+  static String? _androidServiceOwner;
   static bool ownsRemoteOwner(String owner) => _remoteOwner == owner;
 
   static bool ownsRemoteChapter(String owner, String chapterId) =>
@@ -252,6 +256,85 @@ class NativePlayer {
   final String _defaultIosMediaOwner = allocateRemoteOwner();
   late String iosMediaOwner = _defaultIosMediaOwner;
   String? narrationFocusOwner;
+  double? thoughtRate;
+  bool thoughtEnabled = false;
+  bool readAloudProcessing = false;
+  double readAloudPitch = 1;
+  double readAloudVolumeGain = 1;
+  double? readAloudSourceLufs;
+  static int _nextLoudnessRequest = 0;
+
+  /// Android reads only an app-owned local narration file on a worker thread.
+  /// Unsupported formats and bounded measurement failures return null.
+  static Future<double?> analyzeReadAloudLoudness(
+    String filePath, {
+    String? requestId,
+  }) async {
+    if (!isAndroidPlatform) return null;
+    final id = requestId ?? 'native-loudness-${++_nextLoudnessRequest}';
+    try {
+      final result = await _channel
+          .invokeMethod<num>('analyzeReadAloudLoudness', {
+            'filePath': filePath,
+            'requestId': id,
+          })
+          .timeout(_methodTimeout);
+      final lufs = result?.toDouble();
+      return lufs?.isFinite == true ? lufs : null;
+    } on TimeoutException {
+      unawaited(cancelReadAloudLoudness(id));
+      return null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  static Future<({double? lufs, LegadoTtsSpeechWindow? speech})?>
+  analyzeReadAloudSpeech(String filePath, {String? requestId}) async {
+    if (!isAndroidPlatform) return null;
+    final id = requestId ?? 'native-speech-${++_nextLoudnessRequest}';
+    try {
+      final result = await _channel
+          .invokeMapMethod<String, dynamic>('analyzeReadAloudSpeech', {
+            'filePath': filePath,
+            'requestId': id,
+          })
+          .timeout(_methodTimeout);
+      if (result == null) return null;
+      final value = result['lufs'];
+      final lufs = value is num && value.isFinite ? value.toDouble() : null;
+      return (
+        lufs: lufs,
+        speech: LegadoTtsSpeechWindow.fromJson(result['speech']),
+      );
+    } on TimeoutException {
+      unawaited(cancelReadAloudLoudness(id));
+      return null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  static Future<void> cancelReadAloudLoudness(String requestId) async {
+    if (!isAndroidPlatform) return;
+    try {
+      await _channel
+          .invokeMethod<void>('cancelReadAloudLoudness', {
+            'requestId': requestId,
+          })
+          .timeout(_methodTimeout);
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    } on TimeoutException {
+      return;
+    }
+  }
 
   static Future<bool> requestNarrationFocus(
     String owner, {
@@ -436,6 +519,12 @@ class NativePlayer {
               (chapterId is! String || chapterId != _remoteChapterId)) {
             return null;
           }
+        }
+        if (isAndroidPlatform &&
+            action == 'serviceStopped' &&
+            (raw is! Map ||
+                raw['clientRevision'] != _androidServiceGeneration)) {
+          return null;
         }
         if (isAndroidPlatform && raw is Map && raw['positions'] is List) {
           for (final position in raw['positions'] as List) {
@@ -665,6 +754,16 @@ class NativePlayer {
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
             if (audioOnly) ...{
               'audioOnly': true,
+              if (isAndroidPlatform && readAloudProcessing) ...{
+                'readAloudProcessing': true,
+                'readAloudPitch': readAloudPitch,
+                'readAloudVolumeGain': readAloudVolumeGain,
+                'readAloudSourceLufs': readAloudSourceLufs,
+              },
+              if (isAndroidPlatform && thoughtRate != null) ...{
+                'thoughtRate': thoughtRate,
+                'thoughtEnabled': thoughtEnabled,
+              },
               'audioRateEngine': _audioRateEngine!.name,
             },
           })
@@ -850,6 +949,13 @@ class NativePlayer {
   Future<void> setVolume(double volume) =>
       _invoke('setVolume', {'volume': volume});
 
+  Future<void> setThoughtEnabled(bool value) async {
+    thoughtEnabled = value;
+    if (isAndroidPlatform && thoughtRate != null && _playerId != null) {
+      await _invoke('setThoughtEnabled', {'enabled': value});
+    }
+  }
+
   Future<void> setRate(double rate) => _invoke('setRate', {'rate': rate});
 
   Future<void> _invoke(
@@ -979,6 +1085,11 @@ class NativePlayer {
       claimRemoteOwner(owner);
     }
     final generation = ++_foregroundGeneration;
+    if (isAndroidPlatform && _androidServiceOwner != owner) {
+      _androidServiceOwner = owner;
+      ++_androidServiceGeneration;
+    }
+    final serviceGeneration = _androidServiceGeneration;
     _remoteChapterId = chapterId;
     try {
       Map? settings;
@@ -998,6 +1109,7 @@ class NativePlayer {
           isBookCover &&
           BookCoverPreferences.instance.value.wifiOnly;
       await _channel.invokeMethod<void>('startListenForeground', {
+        if (isAndroidPlatform) 'clientRevision': serviceGeneration,
         if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
         if (isLinuxDesktop || isAndroidPlatform || isIOSPlatform) ...{
@@ -1058,6 +1170,9 @@ class NativePlayer {
         return;
       }
       _remoteChapterId = null;
+      ++_foregroundGeneration;
+      _androidServiceOwner = null;
+      ++_androidServiceGeneration;
     }
     try {
       // Stop synchronously retires pending Android foreground receipts.

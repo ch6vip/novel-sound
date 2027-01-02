@@ -31,6 +31,11 @@ internal class ForegroundStartGate(
         return request.owner == owner && this.owner == owner
     }
 
+    // Never overtake a still queued start intent. The service and channel run
+    // on the main thread; only the current, already published owner can refresh.
+    fun canRefresh(id: Long, runningOwner: String): Boolean =
+        runningOwner.isNotBlank() && pending.size == 1 && accepts(id, runningOwner)
+
     fun finish(id: Long, error: String? = null) {
         val request = pending.remove(id) ?: return
         cancelTimer(request.expiry)

@@ -104,11 +104,15 @@ class LegadoBookSource {
   /// Preserves any non-standard fields present in imported community JSON.
   final Map<String, dynamic> extraFields;
 
+  static final _keys = Expando<String>();
+
   /// Stable collision-resistant ID derived from [sourceId] for isolated
   /// cookie/session/variable storage and scoped book/shelf IDs.
   String get sourceKey {
+    final cached = _keys[this];
+    if (cached != null) return cached;
     final digest = sha256.convert(utf8.encode(sourceId.trim())).toString();
-    return 'legado_${digest.substring(0, 16)}';
+    return _keys[this] = 'legado_${digest.substring(0, 16)}';
   }
 
   /// Parsed group tags split by `,` / `，` / `;` / `；`.

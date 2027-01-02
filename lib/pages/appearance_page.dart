@@ -254,11 +254,10 @@ class _AppearancePageState extends State<AppearancePage> {
       final presentation = store.selectedPackage?.presentation(
         Theme.of(context).brightness,
       );
-      final family = presentation?.typography;
-      final font = prefs.font == 'theme'
-          ? family?.customFontFamily ??
-                AppearancePreferences.fonts[family?.fontFamily ?? 'system']
-          : AppearancePreferences.fonts[prefs.font];
+      final fonts = AppearancePreferences.fontOptions;
+      final font = prefs.systemFontUnavailable
+          ? '已用默认字体，重新选择可重试'
+          : fonts[prefs.font]!;
       final iconName = ThemeLauncherIconService.activeIcon.value;
       final iconMismatch =
           _supportsIcons == true && iconName != store.desiredLauncherIcon;
@@ -321,6 +320,19 @@ class _AppearancePageState extends State<AppearancePage> {
                         title: '墨水屏模式',
                         subtitle: '切换到跟随系统以恢复彩色外观',
                         onTap: () => _display(ThemeMode.system),
+                      ),
+                    if (ink)
+                      SettingsRow(
+                        icon: Icons.swap_vert,
+                        title: '悬浮滚动按钮',
+                        subtitle: '点按上下滚动，拖动贴边。适用于首页、书评、书架和搜索结果',
+                        trailing: SettingsSwitch(
+                          semanticLabel: '悬浮滚动按钮',
+                          value: prefs.einkScroll,
+                          onChanged: (v) => _run(() => prefs.setEinkScroll(v)),
+                        ),
+                        onTap: () =>
+                            _run(() => prefs.setEinkScroll(!prefs.einkScroll)),
                       ),
                     if (builtIn &&
                         !ink &&
@@ -534,12 +546,13 @@ class _AppearancePageState extends State<AppearancePage> {
                     _Option(
                       icon: LucideIcons.type,
                       title: '界面字体',
-                      value: font ?? '系统默认字体',
+                      value: font,
                       onTap: () => _choose(
                         '界面字体',
                         prefs.font,
-                        AppearancePreferences.fonts,
+                        fonts,
                         prefs.setFont,
+                        retryCurrent: prefs.systemFontUnavailable,
                       ),
                     ),
                     SettingsRow(

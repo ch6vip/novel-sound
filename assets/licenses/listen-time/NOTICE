@@ -1,0 +1,82 @@
+Listen Time
+
+Copyright (c) 2026 Listen Time contributors
+
+This application is licensed under the GNU Affero General Public License,
+version 3 or later (SPDX: AGPL-3.0-or-later). See LICENSE. There is no
+warranty.
+
+It is an independent reimplementation of three free software projects. Their
+behaviour is ported rule for rule from their sources; their authors' work is
+what makes this application possible. It is not affiliated with, endorsed by
+or supported by any of those projects, and it is not related to Ximalaya in any
+way beyond speaking their client protocol.
+
+XMPlus 1.2.6
+    A third-party client for Ximalaya, written in Flutter.
+    https://github.com/teikengstudio/XMPlus
+    Licensed under AGPL-3.0-or-later; see that project's LICENSE and NOTICE.
+
+    Ported from lib/:
+        api/xmly_crypto.dart, api/xmly_client.dart and the other api modules:
+            the Ximalaya Lite protocol — request signing, AES, the paid audio
+            link rebuild — and the request and retry rules
+        services/usage_ledger.dart: the listening-time ledger, its journal
+            states and its settlement rules
+        services/download_service.dart, services/download_paths.dart,
+            api/xmly_catalogue.dart: the download pipeline, cost prepayment
+            and file naming
+        services/playback_policy.dart and the player pages: playback order,
+            resume rules, intro and outro skip, sleep timer, episode end
+
+    Constants in core/protocol come from the protocol layer above. XMPlus in
+    turn credits Ximalaya-Downloader-Next (https://github.com/sld272/
+    Ximalaya-Downloader-Next) for its SMS login algorithms and protocol
+    constants; that credit is carried here.
+
+    Not carried over: the Windows build, the 莘应用 update source, the
+    Telegram link, Sentry error reporting, and the PiliPlus-derived UI.
+    Listen Time has its own name, icon, theme, navigation and interface.
+
+MusicFree 0.6.2
+    A plugin-based music player.
+    https://github.com/maotoumao/MusicFree
+    Licensed under AGPL-3.0-or-later; see that project's LICENSE.
+
+    Ported from src/:
+        core/pluginManager/plugin.ts, index.ts, meta.ts and types/plugin.d.ts:
+            the plugin runtime, the injected environment and methods wrapper,
+            and the install, update and meta rules
+        core/trackPlayer/, utils/qualities.ts: the media source order, quality
+            choice, cache control and lyric order
+        core/musicSheet/, core/downloader.ts: the music library and its
+            download rules
+
+    The plugin runtime reports MusicFree's own version to plugins, so plugins
+    written for MusicFree run unchanged. No plugin, subscription link or
+    plugin source is included with this application.
+
+    The runtime bundles these packages unchanged, at the versions MusicFree
+    pins. Each keeps its own license; the bundle is
+    core/plugin/src/main/assets/musicfree/packages.js:
+        axios, big-integer, buffer, cheerio, compare-versions, crypto-js,
+        dayjs, he, qs, webdav, whatwg-url-without-unicode
+
+Legado / Legado with MD3
+    An open-source book-source reader for Android.
+    https://github.com/gedoor/legado
+    https://github.com/HapeLee/legado-with-MD3
+    Licensed under GPL-3.0; combined here under AGPL-3.0-or-later.
+
+    Ported from modules/rhino/ and app/src/main/java/io/legado/app/:
+        modules/rhino/: Rhino script engine wrapper, RhinoClassShutter
+            allowlist and coroutine cancellation
+        model/analyzeRule/ and model/webBook/: Legado v3 BookSource rule
+            parsing (Jsoup CSS, JSONPath, XPath, Regex and embedded JS),
+            URL templates, pagination and JS extension helpers
+
+    No book source, subscription link or book-source site is included with
+    this application.
+
+Source comments mark ported code with:
+    Ported rule for rule from the reference implementation; see NOTICE.

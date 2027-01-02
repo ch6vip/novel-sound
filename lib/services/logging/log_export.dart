@@ -1,3 +1,4 @@
+import '../app_build_info.dart';
 import 'log_codec.dart';
 import 'log_models.dart';
 
@@ -31,6 +32,9 @@ class CombinedLogExportSnapshot {
     required Iterable<LogEntry>? rustEntries,
     required this.time,
     this.windowsEnvironment,
+    this.runtimeVersion,
+    this.imported = false,
+    this.routeMode,
     this.previousCount = 0,
   }) : appEntries = List<LogEntry>.unmodifiable(appEntries),
        rustEntries = rustEntries == null
@@ -38,6 +42,29 @@ class CombinedLogExportSnapshot {
            : List<LogEntry>.unmodifiable(rustEntries);
 
   final String? windowsEnvironment;
+  final String? runtimeVersion;
+  final bool imported;
+  final String? routeMode;
+
+  // Imported libraries can return arbitrary text. Only emit known version
+  // shapes, never a path, URL, or arbitrary diagnostic from native code.
+  String get _runtimeSummary {
+    final version = runtimeVersion;
+    if (version == null) return '未获取';
+    final source = imported ? '导入核心' : '内置核心';
+    final safe = RegExp(
+      r'^fqapi_core [0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}( · [0-9a-fA-F]{12})?$',
+    );
+    return safe.hasMatch(version) ? '$source · $version' : '$source · 版本未知';
+  }
+
+  String get _mode => switch (routeMode) {
+    'auto' => '自动',
+    'local_only' => '仅本地',
+    'vps_only' => '仅远程',
+    _ => '未获取',
+  };
+
   final int previousCount;
   final List<LogEntry> appEntries;
   final List<LogEntry>? rustEntries;
@@ -67,6 +94,9 @@ class CombinedLogExportSnapshot {
 
   String get text =>
       'fqapp 应用 + 核心日志\n'
+      '应用构建：${AppBuildInfo.label}\n'
+      '本次运行核心：$_runtimeSummary\n'
+      '导出时线路设置：$_mode\n'
       '导出时间：${time.toIso8601String()}\n'
       '范围：应用与核心全部可用日志，不受筛选影响\n'
       '应用日志：${appEntries.length} 条\n'

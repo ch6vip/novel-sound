@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_log.dart';
 import 'backend_transport.dart';
+import 'comic_chapter_response.dart';
 import 'vps_backend_transport.dart';
 import 'vps_fallback_preferences.dart';
 
@@ -152,6 +153,9 @@ class FailoverBackendTransport implements BackendTransport {
     if (raw.isEmpty || raw == '/') return '/';
     return raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
   }
+
+  static bool _isComicChapter(Uri url) =>
+      _normalizePath(url).startsWith('/api/v1/manga/');
 
   static bool _isHealthPath(String path) => path == '/health';
 
@@ -370,9 +374,9 @@ class FailoverBackendTransport implements BackendTransport {
         nextFailure >= config.failureThreshold &&
         _canUseVpsFor(url) &&
         request?.isCancelled != true;
-    // Only reserve time for a VPS retry when this failure can actually trip
-    // the circuit; healthy/non-tripping requests keep the caller's timeout.
-    final localTimeout = willReachThreshold
+    // The core downloads a whole comic chapter before responding. The normal
+    // 45s cap would cancel healthy downloads just as the circuit can trip.
+    final localTimeout = willReachThreshold && !_isComicChapter(url)
         ? _splitLocalTimeout(totalBudget - watch.elapsed)
         : timeout;
 
@@ -389,7 +393,7 @@ class FailoverBackendTransport implements BackendTransport {
         timeout: localTimeout,
         request: request,
       );
-      failureReason = _localFailureReasonForResponse(response);
+      failureReason = _localFailureReasonForResponse(url, response);
       if (failureReason == null) {
         if (_stateEpoch == epoch && !_closed) {
           if (state.value.consecutiveLocalFailures != 0 ||
@@ -418,7 +422,7 @@ class FailoverBackendTransport implements BackendTransport {
           method,
           url,
           body: body,
-          timeout: _remainingVpsTimeout(timeout, totalBudget, watch),
+          timeout: _remainingVpsTimeout(url, timeout, totalBudget, watch),
           request: request,
         );
       }
@@ -452,7 +456,7 @@ class FailoverBackendTransport implements BackendTransport {
     // Threshold reached: immediately retry this request via VPS with remaining
     // budget. Only trip the circuit if VPS actually responds successfully
     // enough (401/403/5xx are not evidence the VPS route works).
-    final vpsTimeout = _remainingVpsTimeout(timeout, totalBudget, watch);
+    final vpsTimeout = _remainingVpsTimeout(url, timeout, totalBudget, watch);
     BackendResponse? vpsResponse;
     Object? vpsError;
     StackTrace? vpsStack;
@@ -582,9 +586,13 @@ class FailoverBackendTransport implements BackendTransport {
         totalBudget - watch.elapsed,
         request,
       );
-      // The /health probe is finished; release the single-flight slot before
-      // any fallback VPS request so a stale probe cannot block later requests.
-      releaseProbe();
+      // Hold the slot throughout a long comic trial, otherwise concurrent
+      // GETs can each start another local chapter download during recovery.
+      final chapter = _isComicChapter(url);
+      if (!healthHealthy || !chapter) releaseProbe();
+      if (chapter && (_closed || _stateEpoch != epoch)) {
+        throw BackendRequestAborted('线路已变更');
+      }
       if (request != null && request.isCancelled) {
         throw BackendRequestAborted('请求已取消');
       }
@@ -600,13 +608,15 @@ class FailoverBackendTransport implements BackendTransport {
           method,
           url,
           body: body,
-          timeout: _remainingVpsTimeout(timeout, totalBudget, watch),
+          timeout: _remainingVpsTimeout(url, timeout, totalBudget, watch),
           request: request,
         );
       }
 
       // Local `/health` answered 200: trial THIS GET request on local.
-      final trialTimeout = _halfOpenTrialTimeout(totalBudget - watch.elapsed);
+      final trialTimeout = chapter
+          ? _remainingComicTimeout(totalBudget, watch)
+          : _halfOpenTrialTimeout(totalBudget - watch.elapsed);
       try {
         final localResponse = await localTransport.send(
           method,
@@ -615,8 +625,12 @@ class FailoverBackendTransport implements BackendTransport {
           timeout: trialTimeout,
           request: request,
         );
-        final failureReason = _localFailureReasonForResponse(localResponse);
+        final failureReason = _localFailureReasonForResponse(
+          url,
+          localResponse,
+        );
         if (failureReason == null) {
+          releaseProbe();
           if (_stateEpoch == epoch && !_closed) {
             _stateEpoch++;
             _routeEpoch++;
@@ -642,6 +656,10 @@ class FailoverBackendTransport implements BackendTransport {
       }
 
       // Trial failed: stay on VPS and transparently serve this request via VPS.
+      releaseProbe();
+      if (chapter && (_closed || _stateEpoch != epoch)) {
+        throw BackendRequestAborted('线路已变更');
+      }
       if (_stateEpoch == epoch && !_closed) {
         state.value = state.value.copyWith(
           lastRecoveryProbeAt: _clock(),
@@ -653,7 +671,7 @@ class FailoverBackendTransport implements BackendTransport {
         method,
         url,
         body: body,
-        timeout: _remainingVpsTimeout(timeout, totalBudget, watch),
+        timeout: _remainingVpsTimeout(url, timeout, totalBudget, watch),
         request: request,
       );
     } finally {
@@ -717,11 +735,26 @@ class FailoverBackendTransport implements BackendTransport {
     return clamped > Duration.zero ? clamped : const Duration(milliseconds: 50);
   }
 
+  static Duration _remainingComicTimeout(
+    Duration totalBudget,
+    Stopwatch watch,
+  ) {
+    final remaining = totalBudget - watch.elapsed;
+    // Rust treats zero milliseconds as unlimited. Do not launch a fresh
+    // chapter download with a rounded-down or already exhausted deadline.
+    if (remaining.inMilliseconds <= 0) {
+      throw BackendRequestAborted('请求超时', timedOut: true);
+    }
+    return remaining;
+  }
+
   static Duration? _remainingVpsTimeout(
+    Uri url,
     Duration? callerTimeout,
     Duration totalBudget,
     Stopwatch watch,
   ) {
+    if (_isComicChapter(url)) return _remainingComicTimeout(totalBudget, watch);
     if (callerTimeout == null) return null;
     final remaining = totalBudget - watch.elapsed;
     if (remaining > Duration.zero) return remaining;
@@ -737,8 +770,21 @@ class FailoverBackendTransport implements BackendTransport {
         error is BackendRequestAborted;
   }
 
-  static String? _localFailureReasonForResponse(BackendResponse response) {
+  static String? _localFailureReasonForResponse(
+    Uri url,
+    BackendResponse response,
+  ) {
     if (response.statusCode >= 500) {
+      if (_isComicChapter(url)) {
+        try {
+          final envelope = jsonDecode(utf8.decode(response.body));
+          if (ComicRejection.fromEnvelope(envelope)?.definitive == true) {
+            return null;
+          }
+        } on FormatException {
+          // A non-JSON server failure still counts against the local route.
+        }
+      }
       return 'HTTP ${response.statusCode}';
     }
     if (response.statusCode == 200 && response.body.isNotEmpty) {

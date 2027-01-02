@@ -23,9 +23,11 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import com.fqapp.fqapp.readaloud.ReadAloudPlaybackPolicy
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URL
@@ -117,7 +119,7 @@ class ListenKeepAliveService : Service() {
                 cpuLock?.acquire(timeout)
                 // Wi-Fi protection is optional on devices which reject Wi-Fi locks.
                 try {
-                    wifiLock?.acquire()
+                    wifiLock?.let { if (!it.isHeld) it.acquire() }
                 } catch (error: RuntimeException) {
                     Log.w("ListenKeepAlive", "Wi-Fi wake lock unavailable", error)
                 }
@@ -185,18 +187,33 @@ class ListenKeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        PlaybackRuntimeHost.retainForService(this)
         createNotificationChannel()
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
+    private fun retire() {
+        if (running?.get() === this) running = null
         wakeLease.clear()
+    }
+
+    private var serviceToken: ListenServiceLease.Token? = null
+
+    private fun endPlaybackSession() {
+        try {
+            serviceToken?.let { NativePlayerPlugin.listenServiceStopped(it) }
+        } finally {
+            retire()
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        endPlaybackSession()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        wakeLease.clear()
+        endPlaybackSession()
         mainHandler.removeCallbacksAndMessages(null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -210,6 +227,7 @@ class ListenKeepAliveService : Service() {
         coverLoader.shutdownNow()
         coverCloser.shutdown()
         super.onDestroy()
+        PlaybackRuntimeHost.release(this)
     }
 
     private fun createNotificationChannel() {
@@ -263,9 +281,7 @@ class ListenKeepAliveService : Service() {
                 }
 
                 ACTION_STOP -> {
-                    NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
-                    wakeLease.clear()
-                    dispatchTransport(ACTION_NAME_STOP)
+                    endPlaybackSession()
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -274,62 +290,82 @@ class ListenKeepAliveService : Service() {
 
         val receipt = intent?.getLongExtra(EXTRA_RECEIPT, -1) ?: -1
         val receiptOwner = intent?.getStringExtra(EXTRA_OWNER).orEmpty()
-        if (!NativePlayerPlugin.foregroundStarts.accepts(receipt, receiptOwner)) {
+        if (intent == null || !NativePlayerPlugin.foregroundStarts.accepts(receipt, receiptOwner)) {
             if (mediaSession.owner.isBlank()) stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+        applyUpdate(intent, receipt, startId)
+        return START_NOT_STICKY
+    }
+
+    private fun applyUpdate(intent: Intent, receipt: Long, startId: Int? = null) {
+        // Both a new service intent and a direct in-process refresh must
+        // belong to the current client revision, even for the same owner.
+        val token = NativePlayerPlugin.serviceLease.match(
+            intent.getStringExtra(EXTRA_OWNER).orEmpty(),
+            intent.getLongExtra(EXTRA_LEASE, -1),
+        )
+        if (token == null) {
+            NativePlayerPlugin.foregroundStarts.finish(receipt, "FOREGROUND_SERVICE_CANCELLED")
+            if (startId != null && mediaSession.owner.isBlank()) stopSelf(startId)
+            return
+        }
+        serviceToken = token
+        try {
+            publishPlayback(intent)
+            if (running?.get() !== this) running = WeakReference(this)
+        } catch (error: RuntimeException) {
+            Log.w("ListenKeepAlive", "Foreground update failed", error)
+            retire()
+            NativePlayerPlugin.foregroundStarts.finish(receipt, "FOREGROUND_SERVICE_FAILED")
+            if (startId != null) stopSelf(startId) else stopSelf()
+            return
+        }
+        NativePlayerPlugin.foregroundStarts.finish(receipt)
+    }
+
+    private fun publishPlayback(intent: Intent) {
+        val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
             ?: currentTitle.takeIf { it.isNotBlank() }
             ?: getString(R.string.listen_notification_title)
-        val episode = intent?.getStringExtra(EXTRA_EPISODE)
+        val episode = intent.getStringExtra(EXTRA_EPISODE)
             ?: currentEpisode
-        val playing = intent?.getBooleanExtra(EXTRA_PLAYING, false) == true
+        val playing = intent.getBooleanExtra(EXTRA_PLAYING, false)
         val now = SystemClock.elapsedRealtime()
         progress = ListenProgress(
-            intent?.getLongExtra(EXTRA_POSITION_MS, 0) ?: 0,
-            intent?.getLongExtra(EXTRA_DURATION_MS, 0) ?: 0,
-            intent?.getFloatExtra(EXTRA_SPEED, 1f) ?: 1f,
+            intent.getLongExtra(EXTRA_POSITION_MS, 0),
+            intent.getLongExtra(EXTRA_DURATION_MS, 0),
+            intent.getFloatExtra(EXTRA_SPEED, 1f),
             playing,
             now,
-            intent?.getBooleanExtra(EXTRA_PLAY_WHEN_READY, playing) ?: playing
+            intent.getBooleanExtra(EXTRA_PLAY_WHEN_READY, playing)
         )
-        textPercent = intent?.getIntExtra(EXTRA_TEXT_PERCENT, -1)?.takeIf { it in 0..100 }
+        textPercent = intent.getIntExtra(EXTRA_TEXT_PERCENT, -1)?.takeIf { it in 0..100 }
 
         currentTitle = title
         currentEpisode = episode
-        val session = mediaSession.update(intent?.getStringExtra(EXTRA_OWNER).orEmpty())
-        chapterId = intent?.getStringExtra(EXTRA_CHAPTER_ID).orEmpty()
-        hasPrev = intent?.getBooleanExtra(EXTRA_HAS_PREV, true) == true
-        hasNext = intent?.getBooleanExtra(EXTRA_HAS_NEXT, true) == true
-        seekSupported = intent?.getBooleanExtra(EXTRA_SEEK_SUPPORTED, false) == true
-        if (intent != null) {
-            val policy = when {
-                intent.getBooleanExtra(EXTRA_COVER_OFFLINE_ONLY, false) -> CoverNetwork.OFFLINE
-                intent.getBooleanExtra(EXTRA_COVER_WIFI_ONLY, false) -> CoverNetwork.WIFI
-                else -> CoverNetwork.ANY
-            }
-            ensureCover(intent.getStringExtra(EXTRA_COVER_URL).orEmpty(), policy)
+        val session = mediaSession.update(intent.getStringExtra(EXTRA_OWNER).orEmpty())
+        chapterId = intent.getStringExtra(EXTRA_CHAPTER_ID).orEmpty()
+        hasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, true)
+        hasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, true)
+        seekSupported = intent.getBooleanExtra(EXTRA_SEEK_SUPPORTED, false)
+        val policy = when {
+            intent.getBooleanExtra(EXTRA_COVER_OFFLINE_ONLY, false) -> CoverNetwork.OFFLINE
+            intent.getBooleanExtra(EXTRA_COVER_WIFI_ONLY, false) -> CoverNetwork.WIFI
+            else -> CoverNetwork.ANY
         }
+        ensureCover(intent.getStringExtra(EXTRA_COVER_URL).orEmpty(), policy)
         // Position corrections still reach the system clock even when none
         // of the visible notification fields have changed.
+        refreshNotification(now)
         try {
-            refreshNotification(now)
-        } catch (error: RuntimeException) {
-            wakeLease.clear()
-            NativePlayerPlugin.foregroundStarts.finish(receipt, "FOREGROUND_SERVICE_FAILED")
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        try {
-            wakeLease.update(progress.playWhenReady)
+            wakeLease.update(progress.playWhenReady && ReadAloudPlaybackPolicy.shouldHoldWake(mediaSession.owner))
         } catch (error: RuntimeException) {
             Log.w("ListenKeepAlive", "Wake protection unavailable", error)
         }
         syncPlaybackState(session)
         scheduleProgress(now)
-        NativePlayerPlugin.foregroundStarts.finish(receipt)
-        return START_NOT_STICKY
     }
 
     private fun buildNotification(session: MediaSessionCompat, subtitle: String, percent: Int?): Notification {
@@ -536,8 +572,8 @@ class ListenKeepAliveService : Service() {
 
     /**
      * 通知用的媒体会话：系统媒体卡片、锁屏控制与耳机/蓝牙按键都靠它路由。
-     * 回调与通知按钮共用 [NativePlayerPlugin.dispatchNotificationAction] 这一条通路，
-     * 不另起一套控制逻辑。
+     * 普通回调与通知按钮共用 [NativePlayerPlugin.dispatchNotificationAction]；
+     * 停止操作统一收尾会话，避免服务销毁后丢失停止事件。
      */
     private fun createMediaSession(owner: String, isCurrent: () -> Boolean): MediaSessionCompat {
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
@@ -572,7 +608,11 @@ class ListenKeepAliveService : Service() {
                 )
             }
 
-            override fun onStop() = dispatchTransport(ACTION_NAME_STOP)
+            override fun onStop() {
+                if (!isCurrent()) return
+                endPlaybackSession()
+                stopSelf()
+            }
         })
         session.setSessionActivity(contentIntent())
         session.isActive = true
@@ -619,12 +659,42 @@ class ListenKeepAliveService : Service() {
     }
 
     companion object {
+        // Main thread only. Service readiness cannot be inferred from notification
+        // permission, pending starts, or the presence of a MediaSession alone.
+        private var running: WeakReference<ListenKeepAliveService>? = null
+
+        internal fun refreshIfRunning(intent: Intent): Boolean {
+            val service = running?.get() ?: return false
+            val owner = service.mediaSession.owner
+            if (intent.getStringExtra(EXTRA_OWNER) != owner) return false
+            val receipt = intent.getLongExtra(EXTRA_RECEIPT, -1)
+            if (!NativePlayerPlugin.foregroundStarts.canRefresh(receipt, owner)) return false
+            service.applyUpdate(intent, receipt)
+            return true
+        }
+
+        internal fun retireRunning() {
+            running?.get()?.retire()
+        }
+
+        internal fun playbackStatus(): Map<String, Boolean> {
+            val service = running?.get()
+            return mapOf(
+                "listenServiceRunning" to (service != null),
+                "listenPlayWhenReady" to (service?.progress?.playWhenReady == true),
+                "listenPlaying" to (service?.progress?.advancing == true),
+                "listenCpuLockHeld" to (service?.cpuLock?.isHeld == true),
+                "listenWifiLockHeld" to (runCatching { service?.wifiLock?.isHeld }.getOrNull() == true)
+            )
+        }
+
         const val CHANNEL_ID = "listen_playback"
         const val NOTIFICATION_ID = 47
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_EPISODE = "episode"
         const val EXTRA_RECEIPT = "foregroundReceipt"
+        const val EXTRA_LEASE = "serviceLease"
         const val EXTRA_OWNER = "owner"
         const val EXTRA_CHAPTER_ID = "chapterId"
         const val EXTRA_SEEK_SUPPORTED = "seekSupported"

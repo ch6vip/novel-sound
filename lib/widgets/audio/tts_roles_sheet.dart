@@ -191,11 +191,7 @@ class _RolesSheetState extends State<_RolesSheet> {
         await widget.tts.stopRoleSample();
         if (!mounted || voice == null) return;
         for (final name in selected) {
-          if (voice.isEmpty) {
-            script.voices.remove(name);
-          } else {
-            script.voices[name] = voice;
-          }
+          script.bindVoice(name, voice.isEmpty ? null : voice);
         }
         _message = '已修改 ${selected.length} 个角色，请检查后应用';
       } else {
@@ -261,7 +257,7 @@ class _RolesSheetState extends State<_RolesSheet> {
     var source = sources.first;
     String? tone, emotion;
     try {
-      final saved = HttpTtsVoiceBinding.decode(script.voices[name] ?? '');
+      final saved = HttpTtsVoiceBinding.decode(script.roleVoice(name) ?? '');
       source = sources.firstWhere((s) => s.id == saved.sourceId);
       tone = source.speakers.any((s) => s.id == saved.toneId)
           ? saved.toneId
@@ -381,7 +377,7 @@ class _RolesSheetState extends State<_RolesSheet> {
       return showSystemTtsVoiceSheet(
         context,
         voices: widget.voices,
-        selectedVoice: script.voices[name],
+        selectedVoice: script.roleVoice(name),
         inheritLabel: NarrationRoles.inheritLabel(name),
         onSample: _sampleVoice,
       );
@@ -455,7 +451,7 @@ class _RolesSheetState extends State<_RolesSheet> {
     return showSystemTtsVoiceSheet(
       context,
       voices: refs,
-      selectedVoice: script.voices[name],
+      selectedVoice: script.roleVoice(name),
       inheritLabel: NarrationRoles.inheritLabel(name),
       onSample: _sampleVoice,
     );
@@ -473,11 +469,7 @@ class _RolesSheetState extends State<_RolesSheet> {
     if (!mounted || choice == null) return;
     final selected = choice;
     setState(() {
-      if (selected.isEmpty) {
-        script.voices.remove(name);
-      } else {
-        script.voices[name] = selected;
-      }
+      script.bindVoice(name, selected.isEmpty ? null : selected);
     });
   }
 
@@ -663,14 +655,16 @@ class _RolesSheetState extends State<_RolesSheet> {
                       : LucideIcons.user,
                   title: name == NarrationRoles.fallback ? '默认对话' : name,
                   subtitle:
-                      script.voices[name] != null &&
-                          (HttpTtsVoiceBinding.isEncoded(script.voices[name]) ||
+                      script.roleVoice(name) != null &&
+                          (HttpTtsVoiceBinding.isEncoded(
+                                script.roleVoice(name),
+                              ) ||
                               SystemTtsVoiceBinding.isEncoded(
-                                script.voices[name],
+                                script.roleVoice(name),
                               ))
-                      ? widget.tts.roleVoiceLabel(script.voices[name])
+                      ? widget.tts.roleVoiceLabel(script.roleVoice(name))
                       : widget.voices
-                                .where((v) => v.name == script.voices[name])
+                                .where((v) => v.name == script.roleVoice(name))
                                 .firstOrNull
                                 ?.displayLabel ??
                             NarrationRoles.inheritLabel(name),

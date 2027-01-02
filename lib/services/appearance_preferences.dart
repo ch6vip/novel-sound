@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'platform_channel.dart';
+import 'system_theme_font.dart';
 import 'theme_package.dart';
 
 enum ComponentMaterial {
@@ -19,6 +22,29 @@ enum ComponentMaterial {
 /// supply a bundled typeface when the user has not chosen a local override.
 class AppearancePreferences extends ChangeNotifier {
   static final instance = AppearancePreferences();
+  static const _scrollKey = 'appearance_eink_scroll';
+  static const _positionKey = 'appearance_eink_scroll_position';
+  bool _einkScroll = false;
+  bool get einkScroll => _einkScroll;
+  bool _left = false;
+  bool get einkScrollLeft => _left;
+  double _y = .52;
+  double get einkScrollY => _y;
+
+  Future<void> setEinkScroll(bool enabled) => _write(
+    (sp) => sp.setBool(_scrollKey, enabled),
+    () => _einkScroll = enabled,
+  );
+
+  Future<void> setEinkScrollPosition(bool left, double y) => _write(
+    (sp) =>
+        sp.setStringList(_positionKey, [left ? 'left' : 'right', y.toString()]),
+    () {
+      _left = left;
+      _y = y;
+    },
+  );
+
   static const _fontKey = 'appearance_font';
   static const _scaleKey = 'appearance_scale';
   static const _predictiveBackKey = 'appearance_predictive_back';
@@ -82,6 +108,38 @@ class AppearancePreferences extends ChangeNotifier {
   };
   static const scales = [90, 95, 100, 105, 110, 115, 120];
   String _font = 'theme';
+  String? _systemFamily;
+  bool _fontLoading = false;
+  bool _fontFailed = false;
+  bool get systemFontUnavailable => _font == 'system' && _fontFailed;
+  static Map<String, String> get fontOptions =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+      ? {...fonts, 'system': '跟随手机主题字体'}
+      : fonts;
+
+  void _requestSystemFont() {
+    if (_fontLoading ||
+        _systemFamily != null ||
+        _font != 'system' ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    _fontLoading = true;
+    _fontFailed = false;
+    // Avoid native I/O before the first frame, even on a cold start.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(
+        SystemThemeFont.load().then((family) {
+          _fontLoading = false;
+          _fontFailed = family == null;
+          _systemFamily = family;
+          if (hasListeners && _font == 'system') notifyListeners();
+        }),
+      );
+    });
+  }
+
   int _scale = 100;
   ComponentMaterial _material = ComponentMaterial.liquid;
   String get font => _font;
@@ -89,6 +147,17 @@ class AppearancePreferences extends ChangeNotifier {
   ComponentMaterial get material => _material;
 
   void load(SharedPreferences prefs) {
+    _einkScroll = prefs.get(_scrollKey) == true;
+    final position = prefs.get(_positionKey);
+    _left = false;
+    _y = .52;
+    if (position is List && position.length == 2) {
+      final y = double.tryParse(position.last.toString());
+      if (y != null && y >= 0 && y <= 1) {
+        _left = position.first == 'left';
+        _y = y;
+      }
+    }
     _predictiveBack = prefs.get(_predictiveBackKey) != false;
     _useSystemColor = prefs.get(_systemColorKey) != false;
     final rgb = prefs.get(_seedKey);
@@ -98,6 +167,7 @@ class AppearancePreferences extends ChangeNotifier {
     final font = prefs.get(_fontKey);
     final scale = prefs.get(_scaleKey);
     _font = font is String && fonts.containsKey(font) ? font : 'theme';
+    _requestSystemFont();
     _scale = scale is int && scales.contains(scale) ? scale : 100;
     _material = ComponentMaterial.values.firstWhere(
       (v) => v.name == prefs.get(_materialKey),
@@ -120,7 +190,10 @@ class AppearancePreferences extends ChangeNotifier {
 
   Future<void> setFont(String value) {
     if (!fonts.containsKey(value)) throw ArgumentError.value(value);
-    return _write((sp) => sp.setString(_fontKey, value), () => _font = value);
+    return _write((sp) => sp.setString(_fontKey, value), () {
+      _font = value;
+      _requestSystemFont();
+    });
   }
 
   Future<void> setScale(int value) {
@@ -135,7 +208,8 @@ class AppearancePreferences extends ChangeNotifier {
 
   ThemeData applyFont(ThemeData theme) {
     if (font == 'theme') return theme;
-    return InterfaceFont(font == 'system' ? 'Roboto' : font).apply(theme);
+    final family = font == 'system' ? (_systemFamily ?? 'Roboto') : font;
+    return InterfaceFont(family).apply(theme);
   }
 
   TextScaler textScaler(TextScaler system) =>

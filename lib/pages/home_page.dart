@@ -4,8 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../widgets/home/personalized_recommend_strip.dart';
 import '../widgets/app_refresh_indicator.dart';
+import '../widgets/eink_scroll_area.dart';
 import '../services/shell_layout.dart';
+import '../widgets/home/home_discovery.dart';
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
 import '../models/media_item.dart';
@@ -259,8 +262,19 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   bool? _showDefault;
 
+  // 小爱同学的经典首页书源入口。仅在书源变化时检查插件文件，避免滚动时重复访问磁盘。
+  bool _hasAlternative = hasAlternativeHomeSource;
+
   void _onSourceChanged() {
-    if (!mounted || _showDefault == usingDefaultBookSource) return;
+    if (!mounted) return;
+    final hasAlternative = hasAlternativeHomeSource;
+    if (_showDefault == usingDefaultBookSource) {
+      if (_hasAlternative != hasAlternative) {
+        setState(() => _hasAlternative = hasAlternative);
+      }
+      return;
+    }
+    _hasAlternative = hasAlternative;
     final firstMount = _showDefault == null;
     setState(() => _showDefault = usingDefaultBookSource);
     _loadMoreTimer?.cancel();
@@ -633,7 +647,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     if (AppStyleTokens.of(context).isClassic)
                       HomeHero(
                         key: ValueKey(usingDefaultBookSource),
-                        leading: usingDefaultBookSource
+                        leading: usingDefaultBookSource && !_hasAlternative
                             ? null
                             : const BookSourceSwitcherChip(embedded: true),
                         onSearch: _openSearch,
@@ -675,10 +689,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                         final activeLegado =
                             LegadoSourceStore.instance.activeSource;
                         if (activeLegado != null) {
-                          return LegadoSourceHomeBody(
-                            source: activeLegado,
-                            hasHomeToolbar: true,
-                            exploreLoader: widget.legadoExploreLoader,
+                          return EinkScrollArea(
+                            bottomInset: homeBottomClearance(context),
+                            child: LegadoSourceHomeBody(
+                              source: activeLegado,
+                              hasHomeToolbar: true,
+                              exploreLoader: widget.legadoExploreLoader,
+                            ),
                           );
                         }
                         final effectivePlugin =
@@ -687,9 +704,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                           final hasToolbar =
                               !(isWindowsDesktop &&
                                   DesktopShellScope.hasFrameOf(context));
-                          return PluginSourceHomeBody(
-                            plugin: effectivePlugin,
-                            hasHomeToolbar: hasToolbar,
+                          return EinkScrollArea(
+                            bottomInset: homeBottomClearance(context),
+                            child: PluginSourceHomeBody(
+                              plugin: effectivePlugin,
+                              hasHomeToolbar: hasToolbar,
+                            ),
                           );
                         }
                         return LayoutBuilder(
@@ -825,11 +845,14 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (kind == 'ugc') {
       return ValueListenableBuilder<int?>(
         valueListenable: shellVisibleTab,
-        builder: (context, shellTab, _) => UgcStoryFeed(
-          scrollController: _scrollFor(target),
-          active:
-              (shellTab == null || shellTab == widget.shellIndex) &&
-              ref.read(homeProvider).tabIndex == target,
+        builder: (context, shellTab, _) => EinkScrollArea(
+          bottomInset: homeBottomClearance(context),
+          child: UgcStoryFeed(
+            scrollController: _scrollFor(target),
+            active:
+                (shellTab == null || shellTab == widget.shellIndex) &&
+                ref.read(homeProvider).tabIndex == target,
+          ),
         ),
       );
     }
@@ -854,13 +877,39 @@ class _HomePageState extends ConsumerState<HomePage> {
       child: AppRefreshIndicator(
         loading: saved == null || _refreshBlocked(saved),
         onRefresh: () => _refresh(target: target),
-        child: CustomScrollView(
-          key: const Key('home_feed'),
-          controller: _scrollFor(target),
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
+        child: EinkScrollArea(
+          bottomInset: homeBottomClearance(context),
+          child: CustomScrollView(
+            key: const Key('home_feed'),
+            controller: _scrollFor(target),
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            slivers: [
+              if (target == 0 && kind == 'book' && saved != null)
+                SliverToBoxAdapter(
+                  child: ValueListenableBuilder(
+                    valueListenable: ShellLayoutStore.instance,
+                    builder: (context, layout, _) => layout.personalized
+                        ? ValueListenableBuilder<int?>(
+                            valueListenable: shellVisibleTab,
+                            child: PersonalizedRecommendStrip(
+                              key: ValueKey(layout.legadoRecommendations),
+                              allowLegado: layout.legadoRecommendations,
+                            ),
+                            builder: (context, tab, strip) => TickerMode(
+                              enabled:
+                                  (tab == null || tab == widget.shellIndex) &&
+                                  ref.read(homeProvider).tabIndex == target,
+                              child: strip!,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ...body,
+            ],
           ),
-          slivers: body,
         ),
       ),
     );
@@ -1192,6 +1241,20 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// One book grid: cover, title, one meta line, nothing else.
   Widget _gridBody(List<MediaItem> entries, double gridWidth) {
+    return ValueListenableBuilder(
+      valueListenable: ShellLayoutStore.instance,
+      child: _regularGrid(entries, gridWidth),
+      builder: (context, layout, child) => layout.masonry
+          ? DiscoveryMasonry(
+              items: entries,
+              width: gridWidth,
+              onOpen: (item, tag) => _openItem(item, coverTag: tag),
+            )
+          : child!,
+    );
+  }
+
+  Widget _regularGrid(List<MediaItem> entries, double gridWidth) {
     final cardWidth = homeShelfCardWidth(context, gridWidth);
     final tokens = AppStyleTokens.of(context);
     final classic = tokens.isClassic;
@@ -1299,8 +1362,18 @@ class _HomePageState extends ConsumerState<HomePage> {
   ///
   /// Official flow: `RankMixContentHolder.K7` fetches the picked board through
   /// the same rank endpoint and swaps the preview in place, so the page stays
-  /// put. Only the first page is needed — the rail scrolls the rest.
+  /// put. Only the paged style requests additional pages.
   Future<List<MediaItem>> _loadRankPreview(String rankId, int algo) async {
+    if (ShellLayoutStore.instance.value.rankStyle == HomeRankStyle.pages) {
+      return loadDiscoveryRank(
+        (offset) => ApiClient.instance.rankBoard(
+          rankId: rankId,
+          algo: algo,
+          offset: offset,
+          startAt: offset + 1,
+        ),
+      );
+    }
     final board = await ApiClient.instance.rankBoard(
       rankId: rankId,
       algo: algo,
@@ -1315,9 +1388,16 @@ class _HomePageState extends ConsumerState<HomePage> {
       DramaFeaturePreferences.visible ||
       (!item.fromDramaCell && DramaFeaturePreferences.allowsKind(item.kind));
 
+  // 追加卡片或旋转时复用原榜单对应的过滤结果，避免误触发分页榜单刷新。
+  final _filteredRanks = Expando<HomeCell>();
+
   HomeCell? _visibleCell(HomeCell cell) {
     if (DramaFeaturePreferences.visible) return cell;
     if (!DramaFeaturePreferences.allowsLabel(cell.name)) return null;
+    if (cell.showType == kHomeCellRank) {
+      final cached = _filteredRanks[cell];
+      if (cached != null) return cached;
+    }
     final items = cell.items.where(_allowsCard).toList();
     final children = [for (final child in cell.children) ?_visibleCell(child)];
     if (items.isEmpty &&
@@ -1325,7 +1405,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         (cell.showType != kHomeCellRank || !hasVisibleRankChoices(cell))) {
       return null;
     }
-    return HomeCell(
+    final filtered = HomeCell(
       id: cell.id,
       name: cell.name,
       showType: cell.showType,
@@ -1335,6 +1415,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       children: children,
       url: cell.url,
     );
+    if (cell.showType == kHomeCellRank) _filteredRanks[cell] = filtered;
+    return filtered;
   }
 
   void _openItem(MediaItem item, {Object? coverTag}) {

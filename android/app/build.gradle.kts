@@ -178,6 +178,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("dev.epubflux:epubflux-engine-android:0.2.0-rc.6")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // On-device recognition of clear playback and downloaded narration. The model is opt-in.
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
@@ -203,6 +205,9 @@ dependencies {
     implementation("androidx.core:core:1.17.0")
     implementation("androidx.media:media:1.7.0")
 
+    // Flutter integration_test brings an older runner into debugRuntimeClasspath.
+    // AGP resolves the test APK consistently with its target app, so align both.
+    debugImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

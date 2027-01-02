@@ -589,7 +589,8 @@ class _DirectPage {
     required this.response,
     required this.tocOnly,
   }) : sourceJson = jsonEncode(source.toJson()) {
-    _expiry = Timer(const Duration(minutes: 1), discard);
+    // A discarded check result must not keep a page alive for a minute.
+    _expiry = _expire(WeakReference(this));
   }
 
   final LegadoSourceStore store;
@@ -599,6 +600,9 @@ class _DirectPage {
   final DateTime createdAt = DateTime.now();
   LegadoHttpResponse? response;
   Timer? _expiry;
+
+  static Timer _expire(WeakReference<_DirectPage> page) =>
+      Timer(const Duration(minutes: 1), () => page.target?.discard());
 
   void discard() {
     _expiry?.cancel();
@@ -719,16 +723,36 @@ class LegadoBookService {
         String,
         ({
           String url,
+          String rules,
           int login,
           Map<String, String> variables,
           LegadoBookVariable? raw,
         })
       >{};
 
+  // A rule edit retains sourceKey. Do not reuse another revision's script
+  // state or the chapter links it produced.
+  static final _initializers = Expando<String>();
+  static String _initializer(LegadoBookSource source) =>
+      _initializers[source] ??= sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                source.ruleBookInfo?.toJson(),
+                source.jsLib,
+                source.header,
+                source.loginCheckJs,
+                source.ruleSearch?.toJson(),
+              ]),
+            ),
+          )
+          .toString();
+
   bool _hasInitialization(LegadoBookSource source, LegadoBookItem book) {
     final state = _initializedBooks[source.sourceKey];
     return state != null &&
         state.url == book.requestUrl &&
+        state.rules == _initializer(source) &&
         state.login == _store.loginVersion(source.sourceKey);
   }
 
@@ -804,6 +828,7 @@ class LegadoBookService {
 
   void close() {
     _tocCache.clear();
+    _tailChecks.clear();
     _initializedBooks.clear();
     _tocCacheDirFuture = null;
     _http.close();
@@ -870,6 +895,7 @@ class LegadoBookService {
           'type': source.bookSourceType,
         },
       book.scopedBookId,
+      if (source.needsBookInitialization) _initializer(source),
       book.name,
       book.author,
       book.tocUrl.isNotEmpty ? book.tocUrl : book.requestUrl,
@@ -904,6 +930,45 @@ class LegadoBookService {
       if (source.loginCheckJs.isNotEmpty) source.loginCheckJs,
     ];
     return sha256.convert(utf8.encode(jsonEncode(inputs))).toString();
+  }
+
+  // Share the cooldown with explicit refreshes and shelf update checks.
+  final _tailChecks = <String, DateTime>{};
+  final _pendingTailChecks = <String, Completer<void>>{};
+
+  // A page turn can cancel the previous probe. Let the new page retry once
+  // that request has settled, without issuing concurrent directory requests.
+  Future<T?> runTailCheck<T>(
+    String id,
+    bool Function() current,
+    Future<T> Function() check,
+  ) async {
+    while (_pendingTailChecks.containsKey(id)) {
+      await _pendingTailChecks[id]!.future;
+      if (!current()) return null;
+    }
+    if (!current()) return null;
+    final last = _tailChecks[id];
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 10)) {
+      return null;
+    }
+    final pending = _pendingTailChecks[id] = Completer<void>();
+    try {
+      final result = await check();
+      if (!current()) return null;
+      _markChecked(id);
+      return result;
+    } finally {
+      _pendingTailChecks.remove(id);
+      pending.complete();
+    }
+  }
+
+  void _markChecked(String id) {
+    _tailChecks.remove(id);
+    _tailChecks[id] = DateTime.now();
+    if (_tailChecks.length > 128) _tailChecks.remove(_tailChecks.keys.first);
   }
 
   void _rememberToc(String cacheKey, List<LegadoChapterItem> chapters) {
@@ -1383,11 +1448,17 @@ class LegadoBookService {
     int page = 1,
   }) => _search(source, keyword, page: page);
 
+  Future<List<LegadoBookItem>> probeSearch(
+    LegadoBookSource source,
+    String keyword,
+  ) => _search(source, keyword, sample: true);
+
   Future<List<LegadoBookItem>> _search(
     LegadoBookSource source,
     String keyword, {
     int page = 1,
     bool legacyListing = false,
+    bool sample = false,
   }) async {
     final rule = source.ruleSearch;
     if (!source.supportsSearch) {
@@ -1449,6 +1520,7 @@ class LegadoBookService {
       resp,
       sessionVersion,
       directUrl: directUrl,
+      sample: sample,
       legacyListing: legacyListing,
       onEmpty: hasDetailPattern
           ? null
@@ -1463,6 +1535,7 @@ class LegadoBookService {
     int sessionVersion, {
     String? directUrl,
     String? channelUrl,
+    bool sample = false,
     bool legacyListing = false,
     List<String> choices = const [],
     Future<List<LegadoBookItem>> Function()? onEmpty,
@@ -1502,7 +1575,9 @@ class LegadoBookService {
     late final needsRow = _mayReadListVariables(page.source);
     _DirectPage? directPage;
     final reported = <String>{};
+    final request = LegadoHttpCancellation.current;
     for (final (index, element) in elements.indexed) {
+      if (request != null && request.batch) await request.checkpoint();
       final row = page.row();
       final el = _rules.bindRow(element, row);
       Future<String> field(String rule, {bool isUrl = false}) =>
@@ -1613,6 +1688,8 @@ class LegadoBookService {
         );
       }
       items.add(book);
+      // Reversed lists need the last distinct URL in document order.
+      if (sample && !reverse) break;
     }
     final books = mergeLegadoSearchBooks(items);
     // A duplicate row can supply the author. Identify the merged listing,
@@ -2239,6 +2316,7 @@ class LegadoBookService {
     if (!source.needsBookInitialization) return;
     _initializedBooks[source.sourceKey] = (
       url: info.requestUrl,
+      rules: _initializer(source),
       login: _store.loginVersion(source.sourceKey),
       variables: info.ruleVariables,
       raw: info.bookVariable,
@@ -2291,13 +2369,16 @@ class LegadoBookService {
     final chapters = await probeToc(source, book);
     LegadoBackgroundProbe.current?.check();
     _checkLogin(source, login);
+    final readable = chapters.any((chapter) => !chapter.isVolume);
     if (cacheKey != null &&
         version == _store.sessionVersion(source.sourceKey) &&
-        chapters.any((chapter) => !chapter.isVolume)) {
+        readable) {
       _rememberToc(cacheKey, chapters);
       await _writeDiskToc(cacheKey, chapters);
       _checkLogin(source, login);
     }
+    LegadoBackgroundProbe.current?.check();
+    if (readable) _markChecked(book.scopedBookId);
     return chapters;
   }
 
@@ -2587,7 +2668,9 @@ class LegadoBookService {
         pages.addAll(nextUrls.where((url) => url != resp.url));
       }
       final controls = _TocControls(resp.url, body);
+      final request = LegadoHttpCancellation.current;
       for (final element in elements) {
+        if (request != null && request.batch) await request.checkpoint();
         final row = ctx.row(isChapter: true);
         final el = _rules.bindRow(element, row);
         final title = await _rules.evalString(

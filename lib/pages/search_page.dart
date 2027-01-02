@@ -6,6 +6,8 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_3_expressive/material_3_expressive.dart'
     show M3ESearchBar;
 import 'package:material_ui/material_ui.dart';
+
+import '../widgets/eink_scroll_area.dart';
 import '../widgets/expressive/expressive_feedback.dart';
 
 import 'package:flutter/rendering.dart';
@@ -1109,7 +1111,10 @@ class _SearchPageState extends State<SearchPage> {
           offstage: _refining,
           child: TickerMode(
             enabled: !_refining,
-            child: ExcludeFocus(excluding: _refining, child: results),
+            child: ExcludeFocus(
+              excluding: _refining,
+              child: EinkScrollArea(child: results),
+            ),
           ),
         ),
         if (_refining) discovery(),

@@ -16,6 +16,7 @@ import '../author_liked_badge.dart';
 import '../comment_byline.dart';
 import '../comment_emoji.dart';
 import '../comment_images.dart';
+import '../eink_scroll_area.dart';
 import '../system_insets_scope.dart';
 import 'reader_panel_scroll_anchor.dart';
 import 'reader_theme.dart';
@@ -592,44 +593,47 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             'row:$i',
       ];
     }
-    final list = NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: ListView.builder(
-        key: const Key('reader-ideas-comments'),
-        controller: _scroll,
-        padding: EdgeInsets.fromLTRB(16, _hideImages ? 0 : 10, 16, 20),
-        // One extra footer slot while more pages exist or the last fetch failed.
-        itemCount:
-            comments.length +
-            ((_page!.hasMore || _moreStatus == _MoreStatus.failed) ? 1 : 0),
-        addAutomaticKeepAlives: true,
-        itemBuilder: (context, index) {
-          if (index >= comments.length) {
-            return _moreFooter();
-          }
-          final row = _CommentRow(
-            key: ValueKey((index, comments[index].id)),
-            comment: comments[index],
-            memory: widget.memory,
-            bookAuthorId: _authorId,
-            // 官方发布条配置里的 textColor 与 mentionColor：正文与 @提及随主题走。
-            textColor: widget.preset.paletteOf(context).paraCommentTextColor,
-            mutedColor: _mutedColor,
-            mentionColor: widget.preset
-                .paletteOf(context)
-                .paraCommentMentionColor,
-            hideImages: _hideImages,
-            docked: widget.onDockClose != null,
-            replyLoader: widget.replyLoader,
-            pagedReplyLoader: widget.pagedReplyLoader,
-          );
-          final anchor = _anchor;
-          if (anchor == null) return row;
-          return KeyedSubtree(
-            key: anchor.keyFor(_rowIds[index], index: index),
-            child: SizeChangedLayoutNotifier(child: row),
-          );
-        },
+    final list = EinkScrollArea(
+      reserveMargin: true,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: ListView.builder(
+          key: const Key('reader-ideas-comments'),
+          controller: _scroll,
+          padding: EdgeInsets.fromLTRB(16, _hideImages ? 0 : 10, 16, 20),
+          // One extra footer slot while more pages exist or the last fetch failed.
+          itemCount:
+              comments.length +
+              ((_page!.hasMore || _moreStatus == _MoreStatus.failed) ? 1 : 0),
+          addAutomaticKeepAlives: true,
+          itemBuilder: (context, index) {
+            if (index >= comments.length) {
+              return _moreFooter();
+            }
+            final row = _CommentRow(
+              key: ValueKey((index, comments[index].id)),
+              comment: comments[index],
+              memory: widget.memory,
+              bookAuthorId: _authorId,
+              // 官方发布条配置里的 textColor 与 mentionColor：正文与 @提及随主题走。
+              textColor: widget.preset.paletteOf(context).paraCommentTextColor,
+              mutedColor: _mutedColor,
+              mentionColor: widget.preset
+                  .paletteOf(context)
+                  .paraCommentMentionColor,
+              hideImages: _hideImages,
+              docked: widget.onDockClose != null,
+              replyLoader: widget.replyLoader,
+              pagedReplyLoader: widget.pagedReplyLoader,
+            );
+            final anchor = _anchor;
+            if (anchor == null) return row;
+            return KeyedSubtree(
+              key: anchor.keyFor(_rowIds[index], index: index),
+              child: SizeChangedLayoutNotifier(child: row),
+            );
+          },
+        ),
       ),
     );
     if (_anchor == null) return list;

@@ -337,6 +337,42 @@ class _ReleaseRow extends StatelessWidget {
   }
 }
 
+class _SourceLinks extends StatelessWidget {
+  const _SourceLinks();
+
+  @override
+  Widget build(BuildContext context) {
+    final repo =
+        RegExp(
+          r'^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$',
+        ).hasMatch(AppBuildInfo.repository)
+        ? AppBuildInfo.repository
+        : 'ch6vip/novel-sound';
+    final app = 'https://github.com/$repo';
+    final revision = AppBuildInfo.shortRevision == null
+        ? ''
+        : '/tree/${AppBuildInfo.revision}';
+    final core = AppBuildInfo.version
+        .replaceFirst(' (', '+')
+        .replaceFirst(')', '');
+    return Wrap(
+      alignment: WrapAlignment.center,
+      children: [
+        for (final entry in {
+          '应用源码': '$app$revision',
+          '核心源码': 'https://github.com/ui70/novel-core/tree/core-v$core',
+          'Listen Time 源码':
+              'https://github.com/marckuku/listen-time/tree/0198717516c770a42bf493650399d55f55f02833',
+        }.entries)
+          TextButton(
+            onPressed: () => launchExternalUrl(context, entry.value),
+            child: Text(entry.key),
+          ),
+      ],
+    );
+  }
+}
+
 List<Widget> _projectRows(BuildContext context) => [
   _InfoRow(
     icon: isWindowsDesktop ? LucideIcons.scale : Icons.file_open_outlined,
@@ -344,10 +380,14 @@ List<Widget> _projectRows(BuildContext context) => [
     subtitle: isWindowsDesktop ? 'GPL-3.0 与第三方组件许可' : null,
     onTap: () => showLicensePage(
       context: context,
+      applicationIcon: const _SourceLinks(),
       applicationName: '什锦铺',
       applicationVersion: AboutPage.versionText,
       applicationLegalese:
-          '什锦铺基于 GPL-3.0 协议开源，第三方组件遵循其各自的许可协议。'
+          '什锦铺和 novel-core 采用 GPL-3.0。朗读功能参考 Listen Time，来自该项目的部分保留 AGPL-3.0-or-later。'
+          '\nCopyright (c) 2026 Listen Time contributors.\n'
+          '朗读适配于 2026-12-30 至 2026-12-31 修改。软件不附带担保，可依相应许可再分发。'
+          '完整声明见 Listen Time (TTS)。第三方组件遵循各自许可。'
           'Wenku8 Flutter 界面来源与许可文本见 assets/licenses/wenku8。',
     ),
   ),

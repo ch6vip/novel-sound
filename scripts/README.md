@@ -19,7 +19,7 @@
 
 ## 成品准备与宿主集成
 
-无需 Rust 工具链或私仓访问权限。公开仓构建直接使用 `prebuilt/core/`：
+无需单独编译 Rust 核心。公开仓构建直接使用 `prebuilt/core/`：
 
 ```powershell
 flutter pub get --enforce-lockfile
@@ -73,7 +73,7 @@ merge base 为起点，同时包含暂存、未暂存和未被 Git 忽略的新�
 | JavaScript | `scripts/` 中的 `.js`、`.cjs`、`.mjs` | `.prettierrc.json`：80 列、2 空格、单引号、分号、尾逗号 |
 
 `lib/src/rust/`、Dart 的 `.g.dart` / `.freezed.dart`、第三方代码、
-构建目录及 Git 忽略的本地资料不在范围内。Rust 格式检查在私仓执行。
+构建目录及 Git 忽略的本地资料不在范围内。Rust 格式检查在 [novel-core](https://github.com/ui70/novel-core) 执行。
 `.editorconfig` 与 `.gitattributes` 保持支持语言的缩进和 LF 换行一致；旧 Windows
 工作区保留的 CRLF 也会被 `--check` 报告，格式化后统一为 LF。
 Dart 原生格式器保留原换行，因此入口会额外检查，并在格式化成功后规范为 LF；
@@ -119,7 +119,7 @@ python scripts/make_test_media.py --seconds 12 --size 640x360 --force
 
 顺带说清上游身份参数的位置：`version_name`/`version_code`/UA 这类**设备注册**用的值改
 `assets/config/config.json` 的 `upstream` 段、重新打包即可（缺省值与改动前一致）。范围仅限
-设备注册：正文 / 目录 / 搜索 / 短剧端点的版本号由私仓核心实现维护，通用请求 UA
+设备注册：正文 / 目录 / 搜索 / 短剧端点的版本号由核心仓库实现维护，通用请求 UA
 由核心的 `DEFAULT_USER_AGENT` 决定。`config.json` 随包发布，设备上的部署
 副本每次启动都会被包内副本覆盖；身份在后端每次启动时重新读取，但要换配置仍需重新打包并重启
 App。上游改的是签名算法或注册协议（逻辑）时同样要发版。

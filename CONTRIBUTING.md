@@ -54,7 +54,7 @@
 
 ## 三、提交代码
 
-请在独立分支修改 App 壳，并通过 PR 提交，提交信息跟现有历史保持一致（如 `feat(search): persist the rating threshold (#90)`）。App 本体以 GPL-3.0 开源；核心源码不公开，以 `prebuilt/core/` 中的预编译二进制随仓分发。贡献者今后只修改壳和本仓公开的原生适配，本地构建直接使用仓内成品，不需要 Rust 工具链或私仓权限。
+请在独立分支修改 App 壳，并通过 PR 提交，提交信息跟现有历史保持一致（如 `feat(search): persist the rating threshold (#90)`）。App 本体以 GPL-3.0 开源；核心源码在 [novel-core](https://github.com/ui70/novel-core) 公开，以 `prebuilt/core/` 中的预编译二进制随仓分发。贡献者今后只修改壳和本仓公开的原生适配，本地构建直接使用仓内成品，无需单独编译 Rust 核心。
 
 先运行 `flutter pub get --enforce-lockfile`，再执行 `flutter analyze --no-pub`、`flutter test --no-pub` 以及改动涉及的平台检查。核心成品直接存放在 [prebuilt/core/](prebuilt/core/)，构建按当前 App 版本选择文件，不依赖校验清单。维护者更新核心时须在同一个 PR 中同步六库与对应的 FRB 绑定，保持与 App 版本及接口契约一致。
 
@@ -83,6 +83,6 @@ adb shell run-as com.fqapp.fqapp cat files/logs/<文件名>
 
 ## 五、许可
 
-提交 App 壳代码即表示你同意贡献以 GPL-3.0 发布。核心按预编译二进制随仓分发、源码不公开；第三方组件保留各自许可。详见 [README.md](README.md) 的「致谢与许可」。
+新提交的原创 App 壳代码以 GPL-3.0 发布。引入或改编第三方代码时请保留适用的上游许可和署名，记录来源版本及修改范围。朗读部分详见[适配说明](assets/licenses/listen-time/PORTING.md)。核心源码见 [novel-core](https://github.com/ui70/novel-core)，本仓分发预编译库；第三方组件保留各自许可。详见 [README.md](README.md) 的「致谢与许可」。
 
 本项目是第三方客户端，与内容提供方无隶属关系。请勿提交用于绕过上游付费、权限或风控的代码。

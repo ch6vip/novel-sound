@@ -2,9 +2,10 @@ package com.fqapp.fqapp
 
 /** One focus lease per narration session, independent of its clip decoders. */
 internal class NarrationFocus(
-    private val request: ((Int) -> Unit) -> Boolean,
+    private val request: (Boolean, (Int) -> Unit) -> Boolean,
     private val abandon: () -> Unit,
-    private val notify: (String, String) -> Unit
+    private val notify: (String, String) -> Unit,
+    private val pauseWhenDucked: () -> Boolean = { false }
 ) {
     var owner: String? = null
         private set
@@ -20,25 +21,26 @@ internal class NarrationFocus(
         owner = id
         val current = epoch
         val accepted = try {
-            request { change ->
+            val pauseForDuck = pauseWhenDucked()
+            val interruption = NarrationInterruption(pauseForDuck)
+            request(pauseForDuck) { change ->
                 if (epoch == current && owner == id) {
-                    when (change) {
-                        1 -> if (interrupted) {
+                    when (interruption.change(change)) {
+                        NarrationInterruption.Action.RESUME -> {
                             interrupted = false
                             granted = true
                             notify(id, "interruptionResume")
                         }
-                        -1 -> {
+                        NarrationInterruption.Action.STOP -> {
                             clear()
                             notify(id, "interruptionStop")
                         }
-                        -2, -3 -> {
+                        NarrationInterruption.Action.PAUSE -> {
                             granted = false
-                            if (!interrupted) {
-                                interrupted = true
-                                notify(id, "interruptionPause")
-                            }
+                            interrupted = true
+                            notify(id, "interruptionPause")
                         }
+                        NarrationInterruption.Action.NONE -> Unit
                     }
                 }
             }

@@ -7,6 +7,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/device_pool_diagnostics.dart';
 import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/services/backend_service.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
@@ -48,7 +49,7 @@ String pooledDevicesJson() => jsonEncode({
   'android': [
     for (var i = 0; i < 5; i++)
       {
-        'device_id': i.toString().padLeft(16, '0'),
+        'device_id': (i + 1).toString().padLeft(16, '0'),
         'install_id': '${9000000000000000000 + i}',
         'secret_key': i.toRadixString(16).padLeft(32, '0'),
         'platform': 'android',
@@ -178,6 +179,159 @@ void main() {
     );
     return ApiClient(transport: transport);
   }
+
+  test(
+    'mixed device history reports readiness without exposing identities',
+    () async {
+      final seed = jsonDecode(pooledDevicesJson()) as Map;
+      seed['android'][0]['secret_key'] = '';
+      File(
+        '${root.path}/config/device_pool.json',
+      ).writeAsStringSync(jsonEncode(seed));
+      expect(await startCore(), 'running');
+      final basic = await rust.request(
+        requestId: 'mixed-basic',
+        method: 'GET',
+        path: '/health',
+        query: '',
+        body: Uint8List(0),
+        timeoutMs: 0,
+      );
+      expect(basic.status, 200);
+      final basicData = jsonDecode(bodyOf(basic)) as Map;
+      expect(basicData.keys, unorderedEquals(['status', 'devices']));
+      final response = await rust.request(
+        requestId: 'mixed-health',
+        method: 'GET',
+        path: '/health',
+        query: 'device_pool=1',
+        body: Uint8List(0),
+        timeoutMs: 0,
+      );
+      expect(response.status, 200);
+      final data = jsonDecode(bodyOf(response)) as Map;
+      expect(data['devices'], basicData['devices']);
+      expect(bodyOf(response), isNot(contains('secret_key')));
+      expect(bodyOf(response), isNot(contains('device_id')));
+      expect(mockRequests, isEmpty);
+      if (!data.containsKey('device_pool')) {
+        // Pre-upgrade binaries only expose a raw count. Never infer eligibility.
+        expect(poolHealthSummary(data), ' · 设备池 5 个设备');
+        return;
+      }
+      expect(data['devices'], 4);
+      expect(poolHealthSummary(data), ' · 设备池可用 4/5 · 待修复 1');
+      final items = await rust.request(
+        requestId: 'mixed-items',
+        method: 'GET',
+        path: '/api/v1/items/7507512821328904729',
+        query: '',
+        body: Uint8List(0),
+        timeoutMs: 5000,
+      );
+      expect(items.status, 200);
+      expect(jsonDecode(bodyOf(items))['data']['served_by'], 'mock-upstream');
+    },
+  );
+
+  test(
+    'comic directory, chapter rejection and empty body survive the real bridge',
+    () async {
+      final api = await startApiClient();
+      const bookId = '12345';
+      const chapterId = '2222222222222222222';
+      mockPayload = jsonEncode({
+        'code': 0,
+        'data': {
+          'comic_data': {'book_id': bookId, 'book_name': 'Fixture'},
+        },
+      });
+      await api.detail(bookId, tab: '漫画');
+      expect(
+        mockRequests.single.path,
+        '/reading/bookapi/comic_tab/comic_detail/v',
+      );
+      expect(mockRequests.single.queryParameters['book_id'], bookId);
+      mockRequests.clear();
+      mockPayload = jsonEncode({
+        'code': 0,
+        'data': {
+          'item_data_list': [
+            {'item_id': '1111111111111111111', 'title': 'First'},
+            {'item_id': chapterId, 'title': 'Second'},
+          ],
+        },
+      });
+      final volumes = await api.directoryChapters(bookId, tab: '漫画');
+      expect(volumes.expand((v) => v).map((c) => c.itemId), [
+        '1111111111111111111',
+        chapterId,
+      ]);
+      expect(
+        mockRequests.single.path,
+        '/reading/bookapi/directory/all_items/v',
+      );
+      expect(mockRequests.single.queryParameters['book_type'], '1');
+      expect(mockRequests.single.queryParameters['book_id'], bookId);
+      // No primary content. The batch reply has two chapters, with the
+      // wrong chapter first. Only the requested page may reach the UI.
+      mockRequests.clear();
+      mockPayload = jsonEncode({
+        'code': 0,
+        'data': {
+          'novel_data': {'book_id': bookId, 'item_id': chapterId},
+          'item_infos': [
+            for (final chapter in volumes.expand((v) => v))
+              {
+                'item_id': chapter.itemId,
+                'content':
+                    '<img src="https://example.org/${chapter.itemId}.jpg">',
+              },
+          ],
+        },
+      });
+      final pages = await api.comicImages(
+        volumes.last.last.itemId,
+        bookId: bookId,
+      );
+      expect(pages.single.url, 'https://example.org/$chapterId.jpg');
+      expect(mockRequests.map((uri) => uri.path), [
+        '/reading/reader/full/v',
+        '/novelfm/playerapi/full/mget/v1/',
+      ]);
+      for (final rejected in [true, false]) {
+        mockRequests.clear();
+        mockPayload = rejected
+            ? '{"code":0,"data":{"code":"110","message":"private detail"}}'
+            : '   ';
+        final failure = isA<ApiException>()
+            .having(
+              (e) => e.message,
+              'safe message',
+              isNot(contains('private')),
+            )
+            .having(
+              (e) => e.message,
+              'reason',
+              contains(rejected ? '110' : '空响应'),
+            )
+            .having((e) => e.upstreamCode, 'code', rejected ? 110 : null);
+        await expectLater(
+          api.comicImages(chapterId, bookId: bookId),
+          throwsA(failure),
+        );
+        expect(mockRequests.map((uri) => uri.path), [
+          '/reading/reader/full/v',
+          if (!rejected) '/novelfm/playerapi/full/mget/v1/',
+          if (!rejected) '/api/novel/book/reader/content/v1',
+        ]);
+        final params = mockRequests.first.queryParametersAll;
+        expect(params['book_id'], [bookId]);
+        expect(params['item_id'], [chapterId]);
+        expect(params['req_type'], ['0']);
+      }
+    },
+  );
 
   test('failed paragraph fallback surfaces the original error', () async {
     final api = await startApiClient();

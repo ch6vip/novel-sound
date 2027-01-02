@@ -2,6 +2,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../pages/search_page.dart';
+import '../models/legado_book_source.dart';
 import '../models/search_scope.dart';
 import '../pages/legado_source_manager_page.dart';
 import '../pages/plugin_manager_page.dart';

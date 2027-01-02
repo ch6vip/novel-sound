@@ -221,6 +221,7 @@ jobs:
                   'test/**',
                   'integration_test/**',
                   'scripts/run_rust_host_tests.sh',
+                  'scripts/test_native_narration_device.sh',
                   'scripts/run_rust_host_tests.ps1',
                   'scripts/check_native_alignment.cjs',
                   'scripts/prepare_core.cjs',
@@ -964,6 +965,18 @@ jobs:
           (cd out && sha256sum * > SHA256SUMS)
           built_at=$(date -u '+%Y-%m-%d %H:%M UTC')
           echo "built_at=$built_at" >> "$GITHUB_OUTPUT"
+          # A rolling release can reuse different platform commits.
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            echo '### 对应源码与构建脚本'
+            echo
+            echo "[Android]($repo_url/tree/$ANDROID_SHA) · [Windows]($repo_url/tree/$WINDOWS_SHA) · [Linux]($repo_url/tree/$LINUX_SHA) · [发布基准及 iOS]($repo_url/tree/$SHA)"
+            echo
+            echo "[Rust 核心及构建工作流](https://github.com/ui70/novel-core/tree/core-v$pubspec_version) · [应用构建说明]($repo_url/blob/$SHA/DEVELOPMENT.md)"
+            echo
+            echo '应用和核心采用 GPL-3.0。第三方许可及朗读来源说明见应用内「关于 → 开源许可」。'
+            echo
+          } > sources.md
           {
             echo "# 发布核验（自动生成）"
             echo
@@ -1000,7 +1013,7 @@ jobs:
           # Keep the Android build identity independent of the rolling preview title.
           python3 scripts/android_update_metadata.py "$base_version" "$RELEASE_TAG" \
             "$ANDROID_SHA" '${{ needs.runs.outputs.android_id }}' > android-update.txt
-          cat android-update.txt >> out/VALIDATION.md
+          cat sources.md android-update.txt >> out/VALIDATION.md
 
           # Final completeness check shared by both preview and formal releases.
           python3 - "$base_version" <<'PY'
@@ -1143,6 +1156,7 @@ jobs:
             echo
             echo "Android 与正式版同一签名，可互相覆盖安装。校验值见 \`SHA256SUMS\`，核验见 \`VALIDATION.md\`。"
             echo
+            cat sources.md
             echo "### 自上个正式版以来的变更"
             echo
           } > notes.md

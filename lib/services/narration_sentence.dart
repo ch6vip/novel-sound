@@ -37,17 +37,9 @@ const String _sentenceTrailers = '」』”’"\'）)》〉】';
       piece;
 }
 
-/// The next utterance to hand the engine, starting at [cursor].
-///
-/// One sentence per utterance, because a longer slice is exactly what made the
-/// 句高亮 paint whole paragraphs: an engine that never calls `onRangeStart` can
-/// only report the slice it was given, so the slice has to be the sentence.
-///
-/// [maxLength] is the engine's input limit; an unusually long sentence is cut
-/// there and continues as the following slice. The cut never lands inside a
-/// surrogate pair. Returns null when only whitespace is left, which callers
-/// read as "this chapter is done".
-({int start, int end})? nextSentenceRange(
+// Historical dialogue IDs are indexed by the 1.0.209 slices. Even a
+// punctuation-only slice counts here. Never use this for speech scheduling.
+({int start, int end})? legacyDialogueRange(
   String text,
   int cursor, {
   required int maxLength,
@@ -82,6 +74,70 @@ const String _sentenceTrailers = '」』”’"\'）)》〉】';
   return (start: start, end: end);
 }
 
+final _spokenUnit = RegExp(r'[\p{L}\p{N}]', unicode: true);
+final _silentControls = RegExp(
+  r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]',
+);
+
+bool hasSpeech(String text) => _spokenUnit.hasMatch(text);
+
+/// Preserve engine range offsets by replacing each BMP control in place.
+String speechInput(String text) => text.replaceAll(_silentControls, ' ');
+
+int lastSpeechOffset(String text) {
+  for (int i = text.length - 1; i >= 0; i--) {
+    if (_low(text.codeUnitAt(i)) && i > 0) i--;
+    if (_spokenUnit.matchAsPrefix(text, i) != null) return i;
+  }
+  return -1;
+}
+
+bool _low(int u) => u >= 0xdc00 && u <= 0xdfff;
+
+/// Select an audible slice in original UTF-16 coordinates. Do not consume
+/// the next line's opening quote as the previous line's closing quote.
+({int start, int end})? nextSentenceRange(
+  String text,
+  int cursor, {
+  required int maxLength,
+  int trailerAllowance = 0,
+}) {
+  if (maxLength < 2) throw ArgumentError.value(maxLength, 'maxLength');
+  var start = cursor.clamp(0, text.length);
+  if (start > 0 && start < text.length && _low(text.codeUnitAt(start))) start--;
+  while (start < text.length) {
+    while (start < text.length && text[start].trim().isEmpty) {
+      start++;
+    }
+    if (start == text.length) return null;
+    final limit = (start + maxLength).clamp(start, text.length);
+    var end = start;
+    var soft = start;
+    while (end < limit && !_sentenceEnders.contains(text[end])) {
+      if ('，,、：: '.contains(text[end])) soft = end + 1;
+      end++;
+    }
+    // File synthesis uses a soft sentence target below its native cap.
+    // Direct engines keep their strict advertised length.
+    if (end < limit ||
+        (end < text.length &&
+            trailerAllowance > 0 &&
+            _sentenceEnders.contains(text[end]))) {
+      end = _afterTerminator(
+        text,
+        end,
+        (limit + trailerAllowance).clamp(limit, text.length),
+      );
+    } else if (end < text.length) {
+      if (soft - start > maxLength ~/ 2) end = soft;
+      if (_low(text.codeUnitAt(end))) end--;
+    }
+    if (hasSpeech(text.substring(start, end))) return (start: start, end: end);
+    start = end;
+  }
+  return null;
+}
+
 /// The sentence around [offset], clamped to `[lower, upper)`.
 ///
 /// [offset] is a character index into the piece being spoken. Returns null
@@ -96,27 +152,36 @@ const String _sentenceTrailers = '」』”’"\'）)》〉】';
   final to = upper.clamp(from, text.length).toInt();
   if (to <= from) return null;
   final at = offset.clamp(from, to - 1).toInt();
-  // Walk back to the previous sentence end; then step over the closing marks
-  // and whitespace that end it, so `。」` does not start the next sentence.
-  var start = at;
-  while (start > from && !_sentenceEnders.contains(text[start - 1])) {
-    start--;
-  }
-  while (start < at &&
-      !_sentenceEnders.contains(text[start]) &&
-      (_sentenceTrailers.contains(text[start]) || text[start].trim().isEmpty)) {
-    start++;
-  }
-  var end = start;
-  while (end < to && !_sentenceEnders.contains(text[end])) {
-    end++;
-  }
-  if (end < to) {
-    end++;
-    while (end < to && _sentenceTrailers.contains(text[end])) {
+  // Scan only the current utterance. A range callback on a closing quote
+  // or repeated punctuation still belongs to the preceding words.
+  var start = from;
+  while (start < to) {
+    var end = start;
+    while (end < to && !_sentenceEnders.contains(text[end])) {
       end++;
     }
+    end = _afterTerminator(text, end, to);
+    if (at < end) return (start: start, end: end);
+    start = end;
+    while (start < at && text[start].trim().isEmpty) {
+      start++;
+    }
   }
-  if (end <= start) return null;
-  return (start: start, end: end);
+  return null;
 }
+
+int _afterTerminator(String text, int end, int limit) {
+  if (end == limit) return end;
+  if (text[end] == '\n') return end + 1;
+  while (end < limit &&
+      text[end] != '\n' &&
+      (_sentenceEnders.contains(text[end]) ||
+          _sentenceTrailers.contains(text[end]))) {
+    end++;
+  }
+  return end;
+}
+
+bool isSpeechTrailer(String text) => text
+    .split('')
+    .every((c) => _sentenceEnders.contains(c) || _sentenceTrailers.contains(c));

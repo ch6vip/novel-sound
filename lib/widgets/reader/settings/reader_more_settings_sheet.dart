@@ -13,6 +13,8 @@ import '../../system_insets_scope.dart';
 import '../reader_tap_zone_sheet.dart';
 import '../reader_theme.dart';
 import '../reader_value_slider.dart';
+
+import 'reader_settings_categories.dart';
 import 'reader_settings_state.dart';
 import 'reader_typography_settings.dart';
 import 'reader_settings_widgets.dart';
@@ -36,13 +38,15 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
   bool nativeEpub = false,
   bool showListeningSource = false,
   VoidCallback? onContentChanged,
+  ValueChanged<bool>? onPreviewChanged,
 }) {
   return showModalBottomSheet<ReaderMoreSettingsResult>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    barrierColor: AppUiScope.isClassic(context) ? null : Colors.transparent,
+    barrierColor: Colors.transparent,
+    enableDrag: false,
     clipBehavior: Clip.antiAlias,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -57,6 +61,7 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
         nativeEpub: nativeEpub,
         showListeningSource: showListeningSource,
         onContentChanged: onContentChanged,
+        onPreviewChanged: onPreviewChanged,
       ),
     ),
   );
@@ -76,6 +81,8 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
     this.category = ReaderBehaviorCategory.all,
     this.embedded = false,
     this.onAction,
+    this.onPreviewChanged,
+    this.onEmbeddedAdjust,
   });
 
   final ReaderPreferences initialValue;
@@ -91,6 +98,13 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
   final ReaderBehaviorCategory category;
   final bool embedded;
   final ValueChanged<ReaderMoreSettingsResult>? onAction;
+
+  /// 调整数值期间的预览态变化（阅读页用来冻结进度锚点）。
+  final ValueChanged<bool>? onPreviewChanged;
+
+  /// 嵌入式（挂在上级设置面板里）时把当前正在调的行 key 上报给宿主，
+  /// 让宿主隐藏其余内容；独立弹层时用回调 通知一级面板。
+  final ValueChanged<Key?>? onEmbeddedAdjust;
 
   @override
   State<ReaderMoreSettingsSheet> createState() =>
@@ -125,6 +139,67 @@ class _ReaderMoreSettingsSheetState
     // second timer in a child that can disappear during navigation.
     adoptPreferences(next);
     widget.onChanged(next.normalized());
+  }
+
+  // ── 调整透视：拖滑块时只留当前那一行，其余隐藏，底板透明露出正文 ──
+
+  Key? _activeAdjustment;
+  Key? _adjustPulseKey;
+  Timer? _adjustPulseTimer;
+  Key? get _adjustKey => _activeAdjustment ?? _adjustPulseKey;
+
+  void _syncAdjust() {
+    final active = _adjustKey != null;
+    if (widget.embedded) {
+      widget.onEmbeddedAdjust?.call(_adjustKey);
+    }
+    widget.onPreviewChanged?.call(active);
+  }
+
+  void _preview(Key key, bool active) {
+    if (!mounted || (!active && _activeAdjustment != key)) return;
+    if (active) {
+      _adjustPulseTimer?.cancel();
+      _adjustPulseTimer = null;
+      _adjustPulseKey = null;
+    }
+    setState(() => _activeAdjustment = active ? key : null);
+    _syncAdjust();
+  }
+
+  void _pulseAdjust(Key key) {
+    if (!mounted || _activeAdjustment != null) return;
+    _adjustPulseTimer?.cancel();
+    setState(() => _adjustPulseKey = key);
+    _syncAdjust();
+    _adjustPulseTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      _endAdjustPulse();
+    });
+  }
+
+  void _endAdjustPulse() {
+    _adjustPulseTimer?.cancel();
+    _adjustPulseTimer = null;
+    if (_adjustPulseKey == null) return;
+    setState(() => _adjustPulseKey = null);
+    if (_activeAdjustment == null) _syncAdjust();
+  }
+
+  @override
+  void dispose() {
+    _adjustPulseTimer?.cancel();
+    _adjustPulseTimer = null;
+    if (_adjustKey != null) {
+      if (widget.embedded) {
+        final report = widget.onEmbeddedAdjust;
+        scheduleMicrotask(() => report?.call(null));
+      } else {
+        final preview = widget.onPreviewChanged;
+        scheduleMicrotask(() => preview?.call(false));
+      }
+    }
+    super.dispose();
   }
 
   bool get _noAnimation =>
@@ -183,6 +258,93 @@ class _ReaderMoreSettingsSheetState
       widget.category == ReaderBehaviorCategory.all &&
       !widget.embedded;
 
+  Widget _adjustSlot(Key key, Widget child) =>
+      ReaderAdjustSlot(adjustKey: key, activeKey: _adjustKey, child: child);
+
+  /// 其余行统一隐藏（保留占位）：调整时只留正在调的那一行。
+  Widget _wrapChild(Widget child) {
+    if (child is ReaderTypographySettings) return child; // 内部自己用槽
+    if (child is ReaderAdjustSlot) return child;
+    // 独立弹层里分隔线 / 分组标题是 ReaderPanelSections 分组结构的依据，不能包进槽里
+    // （分组标题在透明态由 ReaderPanelSections 自己隐去）；嵌入模式只是一列 Column，
+    // 连它们一起隐藏。
+    if (!widget.embedded &&
+        (child is ReaderSettingsDivider ||
+            child is ReaderSettingsSectionHeader)) {
+      return child;
+    }
+    return ReaderAdjustSlot(
+      adjustKey: const ValueKey('more-passive'),
+      activeKey: _adjustKey,
+      child: child,
+    );
+  }
+
+  Widget _typographySlider({
+    required String id,
+    required String label,
+    required double current,
+    required double min,
+    required double max,
+    required int divisions,
+    required String Function(double) format,
+    required ReaderPreferences Function(ReaderPreferences, double) apply,
+  }) {
+    void update(double next, {bool finish = false}) {
+      if (!mounted) return;
+      _apply((prefs) => apply(prefs, next));
+      if (finish) flushPreferences();
+    }
+
+    // Read the inherited form layout below this sheet, where its compact
+    // breakpoint, gutters and the reader theme are available.
+    return Builder(
+      builder: (context) {
+        final compact = ReaderSettingsFormLayout.isCompact(context);
+        return _adjustSlot(
+          ValueKey(id),
+          Padding(
+            padding: compact
+                ? EdgeInsets.symmetric(
+                    horizontal: ReaderSettingsFormLayout.gutterOf(context),
+                    vertical: 2,
+                  )
+                : const EdgeInsets.symmetric(horizontal: 12),
+            child: ReaderValueSlider(
+              sliderKey: ValueKey(id),
+              label: label,
+              value: current,
+              min: min,
+              max: max,
+              divisions: divisions,
+              format: format,
+              inline: compact,
+              leading: compact
+                  ? Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: ReaderSettingsTheme.of(context).textColor,
+                      ),
+                    )
+                  : null,
+              preset: compact ? ReaderSettingsTheme.of(context) : null,
+              onPreview: update,
+              onCommitted: (next) => update(next, finish: true),
+              onInteractionChanged: (active) => _preview(ValueKey(id), active),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _typographyDecorate(Widget child, [Key? key]) => ReaderAdjustSlot(
+    adjustKey: key ?? const ValueKey('more-typography-other'),
+    activeKey: _adjustKey,
+    child: child,
+  );
+
   @override
   Widget build(BuildContext context) {
     final children = <Widget>[
@@ -193,6 +355,9 @@ class _ReaderMoreSettingsSheetState
           value: value,
           onChanged: commitPreferences,
           backgroundLocked: widget.backgroundLocked,
+          sliderBuilder: _typographySlider,
+          decorate: _typographyDecorate,
+          onNumericAdjust: (id) => _pulseAdjust(ValueKey('$id-numeric')),
         ),
         const ReaderSettingsDivider(),
       ],
@@ -288,22 +453,25 @@ class _ReaderMoreSettingsSheetState
         ),
       ],
     ];
+    final rows = [for (final child in children) _wrapChild(child)];
     if (widget.embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
+        children: rows,
       );
     }
     return ReaderSettingsFormLayout(
       compact: _compactForm,
       child: ReaderSettingsSheetFrame(
         preset: _displayPreset,
+        einkScroll: widget.category == ReaderBehaviorCategory.all,
         title: '更多设置',
         closeTooltip: '关闭更多设置',
+        transparent: _adjustKey != null,
         scrollKey: const ValueKey('reader-more-settings-scroll'),
         maxHeightFactor: 0.75,
         onClose: flushPreferences,
-        children: children,
+        children: rows,
       ),
     );
   }
@@ -326,18 +494,24 @@ class _ReaderMoreSettingsSheetState
     }
   }
 
-  Widget _paragraphBubbleSizeRow() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 12),
-    child: ReaderValueSlider(
-      sliderKey: const ValueKey('reader-paragraph-bubble-size'),
-      label: '段评图标大小',
-      value: _paragraphBubbleSize.toDouble(),
-      min: 8,
-      max: 48,
-      divisions: 40,
-      format: (value) => value.round().toString(),
-      onPreview: (value) => unawaited(_setParagraphBubbleSize(value.round())),
-      onCommitted: (value) => unawaited(_setParagraphBubbleSize(value.round())),
+  Widget _paragraphBubbleSizeRow() => _adjustSlot(
+    const ValueKey('reader-paragraph-bubble-size'),
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: ReaderValueSlider(
+        sliderKey: const ValueKey('reader-paragraph-bubble-size'),
+        label: '段评图标大小',
+        value: _paragraphBubbleSize.toDouble(),
+        min: 8,
+        max: 48,
+        divisions: 40,
+        format: (value) => value.round().toString(),
+        onPreview: (value) => unawaited(_setParagraphBubbleSize(value.round())),
+        onCommitted: (value) =>
+            unawaited(_setParagraphBubbleSize(value.round())),
+        onInteractionChanged: (active) =>
+            _preview(const ValueKey('reader-paragraph-bubble-size'), active),
+      ),
     ),
   );
 

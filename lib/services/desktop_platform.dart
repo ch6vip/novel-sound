@@ -212,6 +212,41 @@ class _StagedEpub {
     }
   }
 
+  // Unlike File.rename, MoveFileW never replaces a concurrent winner.
+  // The stage is on the same volume, so no empty reservation file needs
+  // to be opened, closed and replaced while Windows scans the directory.
+  static final _moveFile = DynamicLibrary.open('kernel32.dll')
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>, Pointer<Utf16>),
+        int Function(Pointer<Utf16>, Pointer<Utf16>)
+      >('MoveFileW');
+
+  static Future<String> _publishWindows(
+    File copy,
+    File Function() destination,
+  ) async {
+    var retries = 0;
+    while (true) {
+      final target = destination();
+      final moved = using(
+        (arena) => _moveFile(
+          copy.path.toNativeUtf16(allocator: arena),
+          target.path.toNativeUtf16(allocator: arena),
+        ),
+      );
+      if (moved != 0) return target.path;
+      if (await FileSystemEntity.type(target.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        continue;
+      }
+      // A scanner can briefly hold the staged file without delete sharing.
+      if (retries >= 4) {
+        throw FileSystemException('无法移动 EPUB 临时文件', target.path);
+      }
+      await Future<void>.delayed(Duration(milliseconds: 25 << retries++));
+    }
+  }
+
   /// Write beside the destination first. Only an approved Save As selection
   /// may replace an existing file. Direct exports claim a free name at commit.
   Future<String> publish(
@@ -241,6 +276,7 @@ class _StagedEpub {
       final copy = File(p.join(stage.path, 'book.epub'));
       await copyTo(copy);
       if (overwrite) return (await copy.rename(destination().path)).path;
+      if (Platform.isWindows) return await _publishWindows(copy, destination);
       while (true) {
         final target = destination();
         try {

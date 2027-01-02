@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 
 void main() {
@@ -59,6 +60,52 @@ void main() {
       durationMs: durationMs,
     );
   }
+
+  test(
+    'offline resume matches the book, chapter, voice and file length',
+    () async {
+      final cached = chapter(bytes: 16);
+      await store.saveChapter(cached);
+      expect(
+        (await store.resumeBook(
+          'book1',
+          'toneA',
+          'ch1',
+        ))!.chapters.single.itemId,
+        'ch1',
+      );
+      await store.ensureBook(
+        CachedAudioBook(
+          bookId: 'book1',
+          title: '标题',
+          cover: '',
+          toneId: 'toneA',
+          chapters: [
+            for (final id in ['ch0', 'ch1'])
+              Chapter(itemId: id, title: id, volumeName: ''),
+          ],
+        ),
+      );
+      final book = await store.resumeBook('book1', 'toneA', 'ch1');
+      expect(book!.chapters.map((c) => c.itemId), ['ch0', 'ch1']);
+      final recent = audioHistoryRequest({
+        'id': 'book1',
+        'kind': 'audio',
+        'toneId': 'toneA',
+        'chapterId': 'ch1',
+      }, store);
+      final request = await recent!.request!();
+      expect(request.startIndex, 1);
+      expect(request.initialToneId, 'toneA');
+      expect(request.preferDownloadedStart, isTrue);
+      expect(request.downloadStore, same(store));
+      expect(await store.resumeBook('other', 'toneA', 'ch1'), isNull);
+      expect(await store.resumeBook('book1', 'toneB', 'ch1'), isNull);
+      expect(await store.resumeBook('book1', 'toneA', 'ch0'), isNull);
+      await File(cached.filePath).writeAsBytes([1]);
+      expect(await store.resumeBook('book1', 'toneA', 'ch1'), isNull);
+    },
+  );
 
   test('records a chapter and reassembles the separated content key', () async {
     await store.saveChapter(chapter());

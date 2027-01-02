@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
 
-import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import 'app_log.dart';
 import 'chapter_cache_store.dart';
@@ -13,7 +12,7 @@ import 'chapter_download.dart';
 import 'legado_book_service.dart';
 import 'legado_http_client.dart';
 import 'legado_reader_bridge.dart';
-import 'legado_reader_catalogue.dart';
+import 'legado_resume_loader.dart';
 import 'legado_source_store.dart';
 
 // A single missing page need not prevent the next chapter from being saved.
@@ -194,9 +193,7 @@ class _RestoredTextLoader {
   final String id;
   final LegadoBookService service;
   LegadoBookItem? _book;
-  Future<(LegadoBookItem, LegadoReaderCatalogue)>? _directory;
-  LegadoBookSource? _source;
-  int? _login;
+  LegadoResumeLoader? _loader;
 
   Future<String> call(Chapter chapter) async {
     final book = _book ??= await LegadoReaderBridge.loadRememberedBook(id);
@@ -207,32 +204,9 @@ class _RestoredTextLoader {
     if (source == null || source.sourceId != book.sourceUrl) {
       throw StateError('原书源已移除，请重新导入');
     }
-    LegadoReaderCatalogue.requireEnabled(source);
-    return LegadoBookService.withSession(source, () async {
-      LegadoReaderCatalogue.requireEnabled(source);
-      final login = service.directoryLogin(source);
-      if (!identical(_source, source) || login != _login) {
-        _directory = null;
-        _source = source;
-        _login = login;
-      }
-      final pending = _directory ??= LegadoReaderCatalogue.resolve(
-        source,
-        book,
-        service,
-      );
-      final (LegadoBookItem, LegadoReaderCatalogue) resolved;
-      try {
-        resolved = await pending;
-      } catch (_) {
-        if (identical(pending, _directory)) _directory = null;
-        rethrow;
-      }
-      final (detail, catalogue) = resolved;
-      if (catalogue.chapterFor(chapter.itemId) == null) {
-        throw StateError('目录已变化，请在书籍详情重新选择章节');
-      }
-      return catalogue.load(source, detail, chapter, service, forCache: true);
-    });
+    if (_loader?.valid != true) {
+      _loader = LegadoResumeLoader(source, book, service);
+    }
+    return _loader!(chapter);
   }
 }

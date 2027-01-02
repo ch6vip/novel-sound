@@ -65,28 +65,79 @@ void main() {
 
   test('设置重试后跳转仍共用时限，只有实际重试才重置计时', () async {
     final paths = <String>[];
+    final budgets = <Duration>[];
+    const timeout = Duration(seconds: 5);
     final mock = MockClient((request) async {
       paths.add(request.url.path);
       if (paths.length == 1) {
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         return http.Response('', 302, headers: {'location': '/book'});
       }
-      if (paths.length == 2) {
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-        return http.Response('late', 200);
-      }
+      if (paths.length == 2) return http.Response('', 503);
       return http.Response('retried', 200);
     });
     addTearDown(mock.close);
     final client = LegadoHttpClient(client: mock);
     addTearDown(client.close);
-    final result = await client.send(
-      LegadoRequestSpec(url: _spec.url, retry: 1),
-      timeout: const Duration(milliseconds: 650),
-      bookStage: '搜索',
+    // Observe Future.timeout without racing the scheduler to finish a
+    // delayed response between the redirect and retry deadlines.
+    final result = await runZoned(
+      () => client.send(
+        LegadoRequestSpec(url: _spec.url, retry: 1),
+        timeout: timeout,
+        bookStage: '搜索',
+      ),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration > const Duration(milliseconds: 50) &&
+              duration <= timeout) {
+            budgets.add(duration);
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
     );
+    expect(budgets, hasLength(3));
+    expect(budgets[1], lessThan(budgets[0]));
+    expect(budgets[2], greaterThan(budgets[1]));
     expect(paths, ['/search', '/book', '/book']);
     expect(result.body, 'retried');
+  });
+
+  test('重定向后的响应超时，显式重试仅重新请求目标地址', () {
+    fakeAsync((time) {
+      final paths = <String>[];
+      final mock = MockClient((request) async {
+        paths.add(request.url.path);
+        if (paths.length == 1) {
+          return http.Response('', 302, headers: {'location': '/book'});
+        }
+        if (paths.length == 2) {
+          await Future<void>.delayed(const Duration(seconds: 20));
+          return http.Response('late', 200);
+        }
+        return http.Response('retried', 200);
+      });
+      final client = LegadoHttpClient(client: mock);
+      String? body;
+      client
+          .send(
+            LegadoRequestSpec(url: _spec.url, retry: 1),
+            timeout: const Duration(seconds: 5),
+            bookStage: '搜索',
+          )
+          .then((response) => body = response.body);
+      time.elapse(const Duration(seconds: 4));
+      expect(paths, ['/search', '/book']);
+      expect(body, isNull);
+      time.elapse(const Duration(seconds: 2));
+      expect(paths, ['/search', '/book', '/book']);
+      expect(body, 'retried');
+      time.elapse(const Duration(seconds: 20));
+      expect(body, 'retried');
+      client.close();
+      mock.close();
+    });
   });
 
   test('取消内置书源搜索会中断 HTTP，让下次前台 WebView 搜索立即获得名额', () async {

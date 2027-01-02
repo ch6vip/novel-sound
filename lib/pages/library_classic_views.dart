@@ -264,7 +264,10 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         Expanded(
           child: AppRefreshIndicator(
             onRefresh: () => _refreshUpdates(force: true),
-            child: _classicContent(context, tab),
+            child: EinkScrollArea(
+              bottomInset: ShellDockSpacing.scrollPaddingOf(context),
+              child: _classicContent(context, tab),
+            ),
           ),
         ),
       ],

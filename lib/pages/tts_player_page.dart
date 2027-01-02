@@ -9,6 +9,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
+import '../services/ai_reading/ai_client.dart' show AiNetworkException;
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
 import '../services/book_cover_preferences.dart';
@@ -24,6 +25,7 @@ import '../widgets/home/home_sheet.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import 'system_tts_settings_page.dart';
 import 'legado_http_tts_page.dart';
+import 'read_aloud_native_background_confirm.dart';
 
 part '../widgets/audio/tts_transcript.dart';
 part '../widgets/audio/tts_atmosphere.dart';
@@ -93,6 +95,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
   SystemTtsPlayback get tts => widget.tts;
   _Mode _mode = _Mode.focus;
   bool _selected = false;
+  bool _choosingNativeBackground = false;
   String get _modeKey =>
       'tts_mode_v1_${tts.isHttpTts ? "http" : "system"}_${tts.book.bookId}';
 
@@ -331,7 +334,9 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
                         : small
                         ? 16.0
                         : 26.0;
-                    final dock = tiny ? 96.0 : 126.0;
+                    final dock =
+                        (tiny ? 96.0 : 126.0) +
+                        (_showNativeControl ? _nativeControlHeight : 0);
                     final maxWidth = landscape ? 980.0 : 760.0;
                     return Stack(
                       fit: StackFit.expand,
@@ -863,6 +868,79 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     );
   }
 
+  bool get _showNativeControl =>
+      tts.nativeBackground ||
+      tts.nativePreparing ||
+      tts.canPrepareNativeBackground;
+  static const _nativeControlHeight = 48.0;
+
+  Future<void> _prepareNativeBackground() async {
+    final playback = tts;
+    if (_choosingNativeBackground ||
+        !playback.canPrepareNativeBackground ||
+        playback.nativePreparing ||
+        playback.nativeBackground) {
+      return;
+    }
+    setState(() => _choosingNativeBackground = true);
+    try {
+      final destination = await playback.castSession.planDestination();
+      if (!mounted || playback.closed || playback != tts) return;
+      final storyboardDestination = await playback.planStoryboardDestination();
+      if (!mounted || playback.closed || playback != tts) return;
+      ReadAloudNativeBackgroundSelection? confirmed;
+      if (destination != null || storyboardDestination != null) {
+        confirmed = await showReadAloudNativeBackgroundConfirmation(
+          context,
+          chapterCount: playback.book.chapters.length,
+          castDestination: destination,
+          storyboardDestination: storyboardDestination,
+        );
+        if (confirmed == null) return;
+      }
+      if (!mounted ||
+          playback != tts ||
+          !playback.canPrepareNativeBackground ||
+          playback.nativePreparing ||
+          playback.nativeBackground) {
+        return;
+      }
+      await playback.prepareNativeBackground(
+        autoplay: true,
+        castDestination: confirmed?.castDestination,
+        storyboardDestination: confirmed?.storyboardDestination,
+        storyboardOnDemand: confirmed?.storyboardOnDemand ?? false,
+        resumeStoryboard: confirmed?.resumeStoryboard ?? false,
+        confirmStoryboardWindows: (chapterTitle, requests, maximumRequests) =>
+            showReadAloudNativeStoryboardWindowsConfirmation(
+              context,
+              chapterTitle: chapterTitle,
+              requests: requests,
+              maximumRequests: maximumRequests,
+              current: () =>
+                  mounted &&
+                  !playback.closed &&
+                  playback == tts &&
+                  playback.nativePreparing,
+            ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is AiNetworkException
+                  ? error.message
+                  : '独立后台朗读准备失败，请检查章节、音源和网络。',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _choosingNativeBackground = false);
+    }
+  }
+
   Widget _controls(HomePalette p, int current, bool tiny) {
     final motion = !p.eink && AppMotion.enabled(context);
     Widget transport(
@@ -986,6 +1064,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
       ],
     );
     return Column(
+      key: const ValueKey('tts-controls'),
       mainAxisSize: MainAxisSize.min,
       children: [
         if (tiny)
@@ -998,6 +1077,30 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
           )
         else
           SizedBox(width: 264, child: buttons),
+        if (_showNativeControl)
+          SizedBox(
+            height: _nativeControlHeight,
+            child: tts.nativeBackground
+                ? Text(
+                    tts.nativeStoryboardStatus ?? '独立后台朗读',
+                    style: const TextStyle(fontSize: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : tts.nativePreparing
+                ? TextButton(
+                    onPressed: tts.cancelNativePreparation,
+                    child: Text(
+                      '${tts.nativePreparationProgress ?? "正在准备"} · 取消',
+                    ),
+                  )
+                : TextButton(
+                    onPressed: _choosingNativeBackground
+                        ? null
+                        : _prepareNativeBackground,
+                    child: const Text('准备全书文本，启用独立后台朗读'),
+                  ),
+          ),
         SizedBox(height: tiny ? 8 : 14),
         Row(
           spacing: 10,

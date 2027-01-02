@@ -789,26 +789,130 @@ void main() {
     }),
   );
 
-  testWidgets('a cancelled font import keeps the existing appearance', (
-    tester,
-  ) async {
-    await pumpReaderWidget(tester, _app(_reader()));
+  final fontPicker = find.byKey(const ValueKey('reader-font-picker'));
+  Future<void> openFontPicker(WidgetTester tester, {_Device? device}) async {
+    await pumpReaderWidget(tester, _app(_reader(device: device)));
     await pumpReaderAndSettle(tester);
     await _openAppearance(tester);
     await openReaderSettingsCategory(tester, 'font');
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('reader-font-picker')),
-    );
-    await tester.tap(find.byKey(const ValueKey('reader-font-picker')));
+    await tester.ensureVisible(fontPicker);
+    await tester.tap(fontPicker);
     await pumpReaderAndSettle(tester);
+  }
+
+  testWidgets('a cancelled font import keeps the existing appearance', (
+    tester,
+  ) async {
+    await openFontPicker(tester);
     await tester.tap(find.text('导入字体'));
     await pumpReaderAndSettle(tester);
-    expect(find.text('系统字体'), findsOneWidget);
+    final follow = find.byKey(const ValueKey('reader-font-system'));
+    expect(
+      find.descendant(of: follow, matching: find.text('跟随界面字体')),
+      findsOneWidget,
+    );
+    expect(tester.widget<ReaderSettingsChip>(follow).selected, isTrue);
     expect(find.textContaining('无法载入字体'), findsNothing);
     await tester.tap(find.byTooltip('关闭字体设置'));
     await pumpReaderAndSettle(tester);
     await closeReaderSettingsSheet(tester);
     expect((await ReaderPreferences.load()).fontPath, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('字体预览复用正文字体，移除后持久化为跟随界面', (tester) async {
+    await _size(tester, const Size(390, 800));
+    ReaderFonts.debugReset();
+    addTearDown(ReaderFonts.debugReset);
+    const path = 'assets/fonts/NotoSerifSC-Regular.otf';
+    final family = await tester.runAsync(() => ReaderFonts.load(path));
+    expect(family, isNotNull);
+    setSingleChapterPrefs({
+      'reader_page_mode': 'scroll',
+      'reader_font_path': path,
+      'reader_font_name': '我的字体',
+    });
+    await openFontPicker(tester);
+
+    String? previewFamily(String kind) => tester
+        .widget<Text>(find.byKey(ValueKey('reader-font-preview-$kind')))
+        .style
+        ?.fontFamily;
+    expect(previewFamily('custom'), family);
+    expect(previewFamily('serif'), 'Home Serif');
+    expect(previewFamily('system'), isNot(family));
+    expect(ReaderFonts.debugLoadedFamilies, 1);
+    final remove = find.byKey(const ValueKey('reader-font-remove'));
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pump(const Duration(milliseconds: 200));
+    await pumpReaderAndSettle(tester);
+    expect(fontPicker, findsOneWidget);
+    await closeReaderSettingsSheet(tester);
+    final saved = await ReaderPreferences.load();
+    expect(saved.fontPath, isEmpty);
+    expect(saved.fontName, isEmpty);
+    expect(saved.builtinSerifFont, isFalse);
+    expect(File(path).existsSync(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('字体选中反馈期间返回不会误关设置或应用选择', (tester) async {
+    await openFontPicker(tester);
+    final serif = find.byKey(const ValueKey('reader-font-serif'));
+    await tester.tap(find.byKey(const ValueKey('reader-font-preview-serif')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.widget<ReaderSettingsChip>(serif).selected, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 200));
+    await pumpReaderAndSettle(tester);
+    expect(serif, findsNothing);
+    expect(fontPicker, findsOneWidget);
+    await closeReaderSettingsSheet(tester);
+    expect((await ReaderPreferences.load()).builtinSerifFont, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('导入字体被新路由打断后恢复原预览，重新导入可保存', (tester) async {
+    ReaderFonts.debugReset();
+    addTearDown(ReaderFonts.debugReset);
+    ReaderFonts.debugLoader = (_) async {};
+    setSingleChapterPrefs({
+      'reader_font_path': '/old.ttf',
+      'reader_font_name': '旧字形',
+    });
+    final device = _Device()
+      ..font = const ReaderFont(path: '/new.ttf', name: '新字形');
+    await openFontPicker(tester, device: device);
+    final preview = find.byKey(const ValueKey('reader-font-preview-custom'));
+    final importButton = find.byKey(const ValueKey('reader-font-import'));
+    final oldFamily = tester.widget<Text>(preview).style!.fontFamily;
+    expect(oldFamily, isNotNull);
+    await tester.ensureVisible(importButton);
+    await tester.tap(importButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(tester.widget<Text>(preview).style!.fontFamily, isNot(oldFamily));
+    final nav = Navigator.of(tester.element(importButton));
+    unawaited(
+      nav.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(body: Text('临时页面'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('临时页面'), findsOneWidget);
+    nav.pop();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(preview).style!.fontFamily, oldFamily);
+    await tester.tap(importButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await pumpReaderAndSettle(tester);
+    await closeReaderSettingsSheet(tester);
+    final saved = await ReaderPreferences.load();
+    expect(saved.fontPath, '/new.ttf');
+    expect(saved.fontName, '新字形');
+    expect(ReaderFonts.debugLoadedFamilies, 2);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1061,7 +1165,9 @@ class _Device extends ReaderDevice {
   }
 
   @override
-  Future<ReaderFont?> pickFont() async => null;
+  Future<ReaderFont?> pickFont() async => font;
+
+  ReaderFont? font;
 }
 
 const _previewFont = String.fromEnvironment('READER_PREVIEW_FONT');

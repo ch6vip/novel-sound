@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'backend_transport.dart';
+import 'device_pool_diagnostics.dart';
 import 'drama_contract.dart';
 
 String chapterLoadError(Object error) {
@@ -37,16 +38,9 @@ String userFacingError(Object error) {
     // The client's own exceptions carry curated Chinese messages ('正文为空',
     // '搜索失败'); a bare upstream code like `NO_THIS_TONE` is not user text.
     final message = error.message.trim();
+    final hint = devicePoolHint(message);
+    if (hint != null) return hint;
     if (message.isNotEmpty && _hasCuratedText.hasMatch(message)) return message;
-    // Only this registration stage uses log.snssdk.com; other pool failures
-    // (storage, invalid replies, key registration) need different diagnostics.
-    if (message.startsWith('get device:')) {
-      if (message.contains('device_register:') &&
-          message.contains('Network(')) {
-        return '设备注册连接失败，请检查 log.snssdk.com:443 的网络与拦截规则后重试，无需关闭代理';
-      }
-      return '设备初始化失败，请稍后重试';
-    }
     return '加载失败，请稍后重试';
   }
   if (error is TimeoutException) return '加载超时，请检查网络后重试';

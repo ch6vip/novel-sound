@@ -6,14 +6,21 @@ class AudioPlaybackScope extends StatefulWidget {
     super.key,
     required this.navigatorKey,
     required this.child,
-    this.recentListen,
+    this.liveNarration,
+    this.recentListen = loadRecentListen,
   });
 
   final GlobalKey<NavigatorState> navigatorKey;
   final Widget child;
 
-  /// Supplies the cold-start idle capsule. Null disables it.
-  final RecentListenLoader? recentListen;
+  final Future<Map<String, dynamic>?> Function()? liveNarration;
+  final RecentListenLoader recentListen;
+
+  static Future<void> resumeListening(BuildContext context) async {
+    await context
+        .findAncestorStateOfType<_AudioPlaybackScopeState>()
+        ?._resumeRecent();
+  }
 
   /// The home resume prompt yields to the existing audio and TTS controls.
   static ValueNotifier<bool>? homePlayer(BuildContext context) =>
@@ -159,7 +166,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   /// under this widget.
   final _tick = ValueNotifier<int>(0);
   AudioFloatingRoutes? _routes;
-  RecentListen? _recent;
+  // Invalidate slow history/service lookups even when a newer session
+  // has already been closed by the time the lookup returns.
+  int _revision = 0;
   bool _resuming = false;
   bool _readerVoicePickerOpen = false;
   Object? _toastedError;
@@ -176,11 +185,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     super.initState();
     NativePlayer.beforePlay = _playGate;
     BossKeyService.pauseAudioScope = _bossKeyPause;
-    if (widget.recentListen != null) {
-      // Reserve the slot until history resolves, avoiding a flash of both controls.
-      _homePlayer.value = true;
-      unawaited(_loadRecent().whenComplete(_changed));
-    }
+    AudioPreferences.instance.showHomeCapsule.addListener(_changed);
+    if (widget.liveNarration != null) unawaited(_attachLive());
   }
 
   @override
@@ -193,18 +199,40 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     routes?.mount(_buildCapsule);
   }
 
-  Future<void> _loadRecent() async {
-    final loader = widget.recentListen;
-    if (loader == null) return;
-    RecentListen? recent;
+  bool _available(int revision) =>
+      mounted && revision == _revision && _session == null && _tts == null;
+
+  Future<void> _attachLive() async {
+    final revision = _revision;
     try {
-      recent = await loader();
+      final saved = await widget.liveNarration!();
+      if (saved != null && _available(revision)) {
+        await _restoreNarration(saved, revision, paused: true);
+      }
     } catch (_) {
-      // The idle capsule is a convenience; history read failures hide it.
-      return;
+      // A detached or stopped service must never fall back to historical audio.
     }
-    if (!mounted || recent == null || _session != null || _tts != null) return;
-    _recent = recent;
+  }
+
+  Future<bool> _restoreNarration(
+    Map<String, dynamic> saved,
+    int revision, {
+    required bool paused,
+  }) async {
+    await LegadoHttpTtsStore.instance.load();
+    if (!_available(revision)) return false;
+    final ruleId = saved['httpRuleId'];
+    final rule = LegadoHttpTtsStore.instance.selectedRule;
+    if (ruleId != null && rule?.id != ruleId) {
+      throw StateError('上次 HTTP 音源已变更，请重新选择');
+    }
+    return startSystemTts(
+      restoreNarrationBook(saved),
+      httpRule: ruleId == null ? null : rule,
+      expectedRevision: revision,
+      restoreCheckpoint: saved,
+      paused: paused,
+    );
   }
 
   Future<void> _beforePlay(NativePlayer player) async {
@@ -369,11 +397,22 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return true;
   }
 
-  Future<_AudioPlaybackController?> acquire(AudioPage request) {
+  Future<_AudioPlaybackController?> acquire(
+    AudioPage request, {
+    SystemTtsPlayback? replacing,
+    int? expectedRevision,
+  }) {
+    if (expectedRevision == null) _revision++;
     final selected = _session;
     final pauseRevision = selected?._pauseRevision;
     final next = _queue.then((_) async {
       if (!mounted) return null;
+      if (expectedRevision != null && !_available(expectedRevision)) {
+        return null;
+      }
+      if (replacing != null && (replacing.closed || replacing != _tts)) {
+        return null;
+      }
       await _closeTts();
       if (!mounted) return null;
       final current = _session;
@@ -426,9 +465,12 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       }
       await _closeCurrent();
       if (!mounted) return null;
+      if (expectedRevision != null && !_available(expectedRevision)) {
+        return null;
+      }
       final session = _AudioPlaybackController(request);
       _session = session;
-      _recent = null;
+      _revision++;
       session.onStop = () => unawaited(stop(session));
       session.addListener(_changed);
       session.start();
@@ -460,26 +502,69 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     SystemTtsBook book, {
     LegadoHttpTtsRule? httpRule,
     SystemTtsPlayback? replacing,
+    Map<String, dynamic>? restoreCheckpoint,
+    bool paused = false,
+    bool autoplay = true,
+    bool Function()? canSwitch,
+    bool selectConfirmedSource = false,
+    int? expectedRevision,
   }) async {
+    if (expectedRevision == null) _revision++;
     if (httpRule == null) requireSystemTtsSupport();
     bool authorized() =>
         httpRule == null ||
         identical(httpRule, LegadoHttpTtsStore.instance.selectedRule);
     final next = _queue.then((_) async {
-      if (!mounted || book.chapters.isEmpty || !authorized()) return false;
+      final selecting =
+          selectConfirmedSource &&
+          replacing != null &&
+          httpRule != null &&
+          !authorized();
+      if (!mounted ||
+          book.chapters.isEmpty ||
+          (!selecting && !authorized()) ||
+          canSwitch?.call() == false) {
+        return false;
+      }
+      if (expectedRevision != null) {
+        if (!_available(expectedRevision)) return false;
+        if (paused &&
+            (restoreCheckpoint == null ||
+                !NarrationCheckpointStore.matchesLiveSession(
+                  restoreCheckpoint,
+                  await NativeNarration.snapshot(),
+                ))) {
+          return false;
+        }
+        if (!_available(expectedRevision) || !authorized()) return false;
+      }
       // Rule loading and media ownership are asynchronous. Never replace a
       // newer session or use a position captured before the queue drained.
       if (replacing != null && (replacing.closed || replacing != _tts)) {
         return false;
       }
       final resumeAt = replacing?.enginePosition;
+      if (selecting) {
+        // Changing the selected service invalidates the old HTTP session.
+        // Preserve its position before notifying listeners, and never adopt
+        // a rule replaced under the same id while the picker was open.
+        await LegadoHttpTtsStore.instance.select(
+          httpRule.id,
+          expected: httpRule,
+        );
+        if (!mounted || !authorized() || _tts != replacing) return false;
+      }
       await _closeCurrent();
       await _closeTts();
       if (!mounted || !authorized()) return false;
+      if (expectedRevision != null && !_available(expectedRevision)) {
+        return false;
+      }
       late final SystemTtsPlayback session;
       session = SystemTtsPlayback(
         book,
         httpRule: httpRule,
+        restoreCheckpoint: restoreCheckpoint,
         beforePlay: () async {
           if (mounted && identical(_tts, session)) {
             await NativePlayer.pauseOthers();
@@ -488,9 +573,10 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         onStop: () => unawaited(stopTts(session)),
       );
       _tts = session;
-      _recent = null;
+      _revision++;
       session.addListener(_changed);
       session.start(
+        paused: paused || !autoplay,
         resumeAt: resumeAt == null
             ? null
             : (index: resumeAt.index, offset: resumeAt.offset),
@@ -660,9 +746,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       if (!mounted) return;
       _homePlayer.value =
           _routes != null &&
-          (_session?._closed == false ||
-              _tts?.closed == false ||
-              _recent != null);
+          AudioPreferences.instance.showHomeCapsule.value &&
+          (_session?._closed == false || _tts?.closed == false);
       _tick.value++;
       _toastNewError();
     });
@@ -688,6 +773,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (tts != null) unawaited(Future<void>.microtask(tts.close));
     _routes?.unmount();
     _routes = null;
+    AudioPreferences.instance.showHomeCapsule.removeListener(_changed);
     _homePlayer.dispose();
     _tick.dispose();
     super.dispose();

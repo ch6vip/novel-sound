@@ -487,6 +487,78 @@ void main() {
     expect(store.activeSourceUrl, isNull);
   });
 
+  test('共享并发名额在排队取消和正常交接后移除取消监听', () async {
+    final source = _legado('https://queued.test', '排队');
+    final started = Completer<void>();
+    final hold = Completer<List<LegadoBookItem>>();
+    final calls = <String>[];
+    final service = AggregatedNovelSearchService(
+      maxConcurrentSources: 1,
+      legadoCatalogLoader: () async => [source],
+      legadoSearchLoader: (source, query) async {
+        calls.add(query);
+        if (query == '先到') {
+          started.complete();
+          return hold.future;
+        }
+        return [_legadoBook(source, '1', query)];
+      },
+    );
+    final first = service.search('先到', legadoOnly: true);
+    await started.future;
+    final drop = AggregatedNovelSearchCancellation();
+    final keep = AggregatedNovelSearchCancellation();
+    final cancelled = service.search(
+      '放弃',
+      legadoOnly: true,
+      cancellation: drop,
+    );
+    final next = service.search('接续', legadoOnly: true, cancellation: keep);
+    await Future<void>.delayed(Duration.zero);
+    expect(service.queuedProviderRequests, 2);
+    expect(drop.pendingPermitWaits, 1);
+    expect(keep.pendingPermitWaits, 1);
+    drop.cancel();
+    expect((await cancelled).entries, isEmpty);
+    expect(drop.pendingPermitWaits, 0);
+    expect(service.queuedProviderRequests, 1);
+    hold.complete([]);
+    await first;
+    expect((await next).entries.single.title, '接续');
+    expect(keep.pendingPermitWaits, 0);
+    expect(keep.isCancelled, isFalse);
+    expect(service.activeProviderRequests, 0);
+    expect(service.queuedProviderRequests, 0);
+    expect(calls, ['先到', '接续']);
+  });
+
+  testWidgets('等待名额超时后不保留取消监听，也不抢占运行中任务的名额', (tester) async {
+    final source = _legado('https://waiting.test', '等待');
+    final hold = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      maxConcurrentSources: 1,
+      sourceTimeout: const Duration(seconds: 2),
+      legadoCatalogLoader: () async => [source],
+      legadoSearchLoader: (_, query) => hold.future,
+    );
+    final first = service.search('首个', legadoOnly: true);
+    await tester.pump();
+    final token = AggregatedNovelSearchCancellation();
+    final queued = service.search('等候', legadoOnly: true, cancellation: token);
+    await tester.pump();
+    expect(token.pendingPermitWaits, 1);
+    await tester.pump(const Duration(seconds: 3));
+    expect((await first).failures, hasLength(1));
+    expect((await queued).failures, hasLength(1));
+    expect(service.queuedProviderRequests, 0);
+    expect(token.pendingPermitWaits, 0);
+    token.cancel();
+    expect(service.activeProviderRequests, 1);
+    hold.complete([]);
+    await tester.pump();
+    expect(service.activeProviderRequests, 0);
+  });
+
   test('取消不会提前释放正在运行的自定义书源加载器名额', () async {
     final source = _legado('https://custom.test', '自定义书源');
     final started = Completer<void>();

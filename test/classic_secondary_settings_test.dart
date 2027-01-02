@@ -220,6 +220,8 @@ void main() {
   testWidgets('classic system TTS keeps the Material picker and slider', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     const channel = MethodChannel('fqapp/system_tts');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       call,
@@ -245,19 +247,40 @@ void main() {
 
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
-    expect(find.byType(SettingsGroupCard), findsOneWidget);
+    final cards = find.byType(SettingsGroupCard);
+    final notification = find.byKey(const ValueKey('tts-pause-when-ducked'));
+    expect(cards, findsNWidgets(2));
+    expect(
+      find.descendant(of: cards.first, matching: find.byType(Slider)),
+      findsNWidgets(2),
+    );
+    expect(
+      find.descendant(of: cards.last, matching: notification),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: notification, matching: find.byType(SettingsSwitch)),
+      findsOneWidget,
+    );
     expect(find.byType(DropdownButton<String>), findsOneWidget);
     expect(find.byType(Slider), findsNWidgets(2));
     expect(find.byType(GlassSettingMenu<String>), findsNothing);
     expect(find.byType(AppGlassSlider), findsNothing);
     expect(find.text('示例引擎', skipOffstage: false), findsWidgets);
-    expect(find.widgetWithText(OutlinedButton, '打开系统语音设置'), findsOneWidget);
+    final systemSettings = find.widgetWithText(OutlinedButton, '打开系统语音设置');
+    final list = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(systemSettings, 150, scrollable: list);
+    await tester.pumpAndSettle();
+    expect(systemSettings.hitTestable(), findsOneWidget);
+    tester.state<ScrollableState>(list).position.jumpTo(0);
+    await tester.pumpAndSettle();
 
     store.value = AppThemeStyle.archive;
     await tester.pumpAndSettle();
     expect(find.byType(WenkuPage), findsOneWidget);
     expect(find.byType(GlassSettingMenu<String>), findsOneWidget);
     expect(find.byType(AppGlassSlider), findsNWidgets(2));
+    expect(notification, findsOneWidget);
     expect(find.byType(DropdownButton<String>), findsNothing);
     expect(tester.takeException(), isNull);
   });

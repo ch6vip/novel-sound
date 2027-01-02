@@ -172,3 +172,32 @@ class ReaderAdjustmentPlate extends CustomPainter {
   bool shouldRepaint(ReaderAdjustmentPlate oldDelegate) =>
       color != oldDelegate.color;
 }
+
+/// 调整透视时只保留 [adjustKey] 对应的那一行：其余行保留占位但隐藏（透出正文），
+/// 隐藏行保留原有尺寸，避免滑块跳动。
+class ReaderAdjustSlot extends StatelessWidget {
+  const ReaderAdjustSlot({
+    super.key,
+    required this.adjustKey,
+    required this.activeKey,
+    required this.child,
+  });
+
+  final Key adjustKey;
+  final Key? activeKey;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = activeKey != null;
+    final visible = !active || adjustKey == activeKey;
+    // 按要求不再给保留的那一行画底板（小框），整块面板只剩控件本身浮在正文上。
+    return Visibility(
+      visible: visible,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: child,
+    );
+  }
+}

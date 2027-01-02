@@ -152,8 +152,10 @@ class AggregatedNovelSearchEntry {
     return '$sourceId:$title:$author';
   }
 
-  AggregatedNovelExactMatchField? exactMatchField(String query) {
-    final normalizedQuery = novelSearchText(query);
+  AggregatedNovelExactMatchField? exactMatchField(String query) =>
+      _matchNormalized(novelSearchText(query));
+
+  AggregatedNovelExactMatchField? _matchNormalized(String normalizedQuery) {
     if (normalizedQuery.isEmpty) return null;
     if (novelSearchText(title) == normalizedQuery) {
       return AggregatedNovelExactMatchField.title;
@@ -165,11 +167,14 @@ class AggregatedNovelSearchEntry {
   }
 
   /// Title matches rank ahead of author matches when both are exact.
-  int exactMatchRank(String query) => switch (exactMatchField(query)) {
-    AggregatedNovelExactMatchField.title => 0,
-    AggregatedNovelExactMatchField.author => 1,
-    null => 2,
-  };
+  int exactMatchRank(String query) => _rankNormalized(novelSearchText(query));
+
+  int _rankNormalized(String normalizedQuery) =>
+      switch (_matchNormalized(normalizedQuery)) {
+        AggregatedNovelExactMatchField.title => 0,
+        AggregatedNovelExactMatchField.author => 1,
+        null => 2,
+      };
 
   bool isExactTitleMatch(String query) =>
       exactMatchField(query) == AggregatedNovelExactMatchField.title;
@@ -320,6 +325,7 @@ class AggregatedNovelSearchCandidateGroup {
 }
 
 String _groupKey(AggregatedNovelSearchEntry entry) {
+  if (entry.author.trim().isEmpty) return 'identity:${entry.identityKey}';
   final title = novelTitleKey(entry.title);
   final author = novelAuthorKey(entry.author);
   // Unknown authors are not evidence of a match, even for identical titles.
@@ -339,7 +345,69 @@ class NovelSearchGroups {
   Iterable<AggregatedNovelSearchCandidateGroup> get values =>
       _groups.values.map((item) => item.$1);
 
-  void clear() => _groups.clear();
+  final _scores = <AggregatedNovelSearchCandidateGroup, int>{};
+  String? _query;
+
+  void clear() {
+    _groups.clear();
+    _scores.clear();
+    _query = null;
+  }
+
+  // Titles and authors are fixed at creation. Edition counts can still
+  // change between frames, so only cache the text comparison.
+  List<AggregatedNovelSearchCandidateGroup> ranked(
+    String query, {
+    Map<String, int>? pinned,
+    int Function(
+      AggregatedNovelSearchCandidateGroup,
+      AggregatedNovelSearchCandidateGroup,
+    )?
+    compare,
+  }) {
+    if (_groups.length < 2) return values.toList();
+    if (pinned != null) {
+      return [
+        for (final key in pinned.keys)
+          if (_groups[key] case final item?) item.$1,
+      ];
+    }
+    final q = novelSearchText(query);
+    if (_query != q) {
+      _query = q;
+      _scores.clear();
+    }
+    int score(AggregatedNovelSearchCandidateGroup g) {
+      final name = novelSearchText(g.title);
+      if (name == q) return 5;
+      final author = novelSearchText(g.author);
+      if (author == q) return 4;
+      if (name.startsWith(q)) return 3;
+      if (name.contains(q)) return 2;
+      return author.contains(q) ? 1 : 0;
+    }
+
+    // Preserve arrival order within ties, including after a late edition.
+    final buckets = <(int, int), List<AggregatedNovelSearchCandidateGroup>>{};
+    for (final group in values) {
+      final rank = _scores[group] ??= score(group);
+      // Edition counts can exceed the number of distinct groups.
+      (buckets[(rank, group.candidates.length)] ??= []).add(group);
+    }
+    final keys = buckets.keys.toList()
+      ..sort((a, b) {
+        final byScore = b.$1.compareTo(a.$1);
+        return byScore != 0 ? byScore : b.$2.compareTo(a.$2);
+      });
+    final ordered = [for (final key in keys) ...buckets[key]!];
+    if (compare == null) return ordered;
+    final indexed = ordered.indexed.toList()
+      ..sort((a, b) {
+        final preferred = compare(a.$2, b.$2);
+        return preferred != 0 ? preferred : a.$1.compareTo(b.$1);
+      });
+    return [for (final item in indexed) item.$2];
+  }
 
   String add(AggregatedNovelSearchEntry entry) {
     final key = _groupKey(entry);
@@ -372,6 +440,12 @@ class AggregatedNovelSearchCancellation {
   /// The one Shuqi transport request owned by this aggregate query.
   final BackendRequest shuqiRequest = BackendRequest();
   final BackendRequest fanqieRequest = BackendRequest();
+  // Completed waits must detach even if this query is never cancelled.
+  final _queuedCancels = <void Function()>{};
+
+  @visibleForTesting
+  int get pendingPermitWaits => _queuedCancels.length;
+
   final _legadoRequests = <LegadoHttpCancellation>{};
   final Completer<void> _cancelledSignal = Completer<void>();
   bool _cancelled = false;
@@ -384,6 +458,10 @@ class AggregatedNovelSearchCancellation {
     if (_cancelled) return;
     _cancelled = true;
     _cancelledSignal.complete();
+    for (final cancel in _queuedCancels.toList()) {
+      cancel();
+    }
+    _queuedCancels.clear();
     shuqiRequest.cancel();
     fanqieRequest.cancel();
     for (final request in _legadoRequests) {
@@ -729,9 +807,10 @@ class AggregatedNovelSearchService {
     } catch (error) {
       debugPrint('搜索来源响应记录保存失败，${novelSourceError(error)}');
     }
+    final normalizedQuery = novelSearchText(query);
     final ranked = List.generate(3, (_) => <AggregatedNovelSearchEntry>[]);
     for (final entry in entries.values) {
-      ranked[entry.exactMatchRank(query)].add(entry);
+      ranked[entry._rankNormalized(normalizedQuery)].add(entry);
     }
     return AggregatedNovelSearchResponse(
       entries: List.unmodifiable(ranked.expand((bucket) => bucket)),
@@ -1044,6 +1123,15 @@ class AggregatedNovelSearchService {
       }
     }
 
+    // Bound retained editions across large Legado catalogues. Allocate by
+    // source, not completion order, so slow sources still get a fair share.
+    final textSources = tasks
+        .where((t) => t.target.provider == NovelSearchProvider.legado)
+        .length;
+    final perSource = textSources >= 32
+        ? (8192 ~/ textSources).clamp(1, 256)
+        : null;
+    final normalizedQuery = novelSearchText(query);
     final outcomes = List<_SourceOutcome?>.filled(tasks.length, null);
     var completed = 0;
     var failed = failures.length;
@@ -1112,7 +1200,7 @@ class AggregatedNovelSearchService {
         final request =
             _legadoSearchLoader == null &&
                 task.target.provider == NovelSearchProvider.legado
-            ? LegadoHttpCancellation()
+            ? LegadoHttpCancellation(batch: true)
             : null;
         if (request != null) cancellation?._legadoRequests.add(request);
         final sourceFuture = Future<List<AggregatedNovelSearchEntry>>.sync(
@@ -1131,8 +1219,26 @@ class AggregatedNovelSearchService {
           // The outer worker wait already races cancellation. A separate
           // listener per completed source would retain every race until the
           // query is cancelled, even for a successful multi-thousand run.
-          final entries = await sourceFuture.timeout(remaining);
+          var entries = await sourceFuture.timeout(remaining);
           if (cancellation?.isCancelled == true) return;
+          String? note;
+          if (perSource != null &&
+              task.target.provider == NovelSearchProvider.legado &&
+              entries.length > perSource) {
+            final buckets = List.generate(
+              3,
+              (_) => <AggregatedNovelSearchEntry>[],
+            );
+            for (final entry in entries) {
+              final bucket = buckets[entry._rankNormalized(normalizedQuery)];
+              if (bucket.length < perSource) bucket.add(entry);
+            }
+            entries = buckets
+                .expand((bucket) => bucket)
+                .take(perSource)
+                .toList();
+            note = '批量搜索仅保留前 $perSource 条，单独搜索该来源可查看更多';
+          }
           status(
             task,
             entries.isEmpty
@@ -1140,6 +1246,7 @@ class AggregatedNovelSearchService {
                 : NovelSourceSearchState.success,
             elapsed: sourceWatch.elapsed,
             resultCount: entries.length,
+            message: note,
           );
           publish(index, _SourceOutcome(entries: entries));
         } catch (error) {
@@ -1167,10 +1274,11 @@ class AggregatedNovelSearchService {
     }
 
     // Per-search limits never expand the shared provider budget.
-    final limit = (parallelism ?? maxConcurrentSources).clamp(
-      1,
-      maxConcurrentSources,
-    );
+    final limit =
+        (parallelism ?? (tasks.length >= 32 ? 4 : maxConcurrentSources)).clamp(
+          1,
+          maxConcurrentSources,
+        );
     final workerCount = tasks.length < limit ? tasks.length : limit;
     final workers = Future.wait(List.generate(workerCount, (_) => worker()));
     if (cancellation == null) {
@@ -1199,13 +1307,14 @@ class AggregatedNovelSearchService {
 
     // Stable provider order within each of the three match ranks.
     final ranked = List.generate(3, (_) => <AggregatedNovelSearchEntry>[]);
-    final seen = <String>{};
+    // Progress is over. Reuse its identity set for provider-order deduplication.
+    final seen = sent..clear();
     for (final outcome in outcomes) {
       if (outcome == null) continue;
       if (outcome.failure case final failure?) failures.add(failure);
       for (final entry in outcome.entries) {
         if (seen.add(entry.identityKey)) {
-          ranked[entry.exactMatchRank(query)].add(entry);
+          ranked[entry._rankNormalized(normalizedQuery)].add(entry);
         }
       }
     }
@@ -1283,13 +1392,17 @@ class _SourcePermitPool {
       _waiters.remove(waiter);
       waiter.completer.completeError(TimeoutException('等待来源并发名额超时', timeout));
     });
-    cancellation?.whenCancelled.then((_) {
+    void cancelWait() {
       if (waiter.completer.isCompleted) return;
       _waiters.remove(waiter);
       waiter.timer?.cancel();
       waiter.completer.complete(null);
+    }
+
+    cancellation?._queuedCancels.add(cancelWait);
+    return waiter.completer.future.whenComplete(() {
+      cancellation?._queuedCancels.remove(cancelWait);
     });
-    return waiter.completer.future;
   }
 
   void _release() {

@@ -170,6 +170,65 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final status in [false, true]) {
+    testWidgets('手动切换页眉不改写系统状态栏偏好 $status', (tester) async {
+      final changes = <ReaderPreferences>[];
+      await openAdvancedStyleSheet(
+        tester,
+        preferences: ReaderPreferences(showSystemStatusBar: status),
+        onChanged: changes.add,
+      );
+      final toggle = find.text('显示页眉信息');
+      for (final mode in [1, 2]) {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(changes.last.style.integer('headerMode'), mode);
+        expect(changes.last.showSystemStatusBar, status);
+      }
+    });
+  }
+
+  testWidgets('页眉页脚预设先确认，保留用户颜色、图片路径和系统状态栏偏好', (tester) async {
+    const initial = ReaderPreferences(showSystemStatusBar: true);
+    final changes = <ReaderPreferences>[];
+    await openAdvancedStyleSheet(
+      tester,
+      preferences: initial.copyWith(
+        style: initial.style.update({
+          'tipColor': 0xff226633,
+          'headerImage': 'old.png',
+          'headerImageEnabled': true,
+          'tipHeaderLeft': 7,
+          'tipFooterRight': 10,
+        }),
+      ),
+      onChanged: changes.add,
+    );
+    final preset = find.text('番茄式页眉页脚');
+    await tester.tap(preset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(changes, isEmpty);
+    await tester.tap(find.text('页脚'));
+    await tester.pumpAndSettle();
+    await tester.tap(preset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('应用预设'));
+    await tester.pumpAndSettle();
+    final saved = ReaderPreferences.fromJson(changes.single.toJson());
+    expect(saved.showSystemStatusBar, isTrue);
+    expect(saved.style.flag('tipsConfigured'), isTrue);
+    expect(saved.style.integer('tipHeaderLeft'), 1);
+    expect(saved.style.integer('tipFooterRight'), 8);
+    expect(saved.style.integer('tipColor'), 0xff226633);
+    expect(saved.style.text('headerImage'), 'old.png');
+    expect(saved.style.flag('headerImageEnabled'), isFalse);
+    await tester.tap(find.text('自定义页眉页脚'));
+    await tester.pumpAndSettle();
+    expect(changes.last.style.flag('tipsConfigured'), isFalse);
+  });
+
   testWidgets(
     'day highlight rule colors open color picker on swatch tap and save exact palette/2D-board picks',
     (tester) async {

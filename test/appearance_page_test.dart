@@ -79,6 +79,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('悬浮滚动按钮仅在墨水屏设置中显示，默认关闭并保存选择', (tester) async {
+    await mount(tester);
+    final row = find.text('悬浮滚动按钮');
+    expect(row, findsNothing);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(preferences.einkScroll, isFalse);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    final restored = AppearancePreferences()..load(sp);
+    expect(restored.einkScroll, isTrue);
+    restored.dispose();
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+  });
+
   testWidgets('Android 预测性返回默认开启，保存后重载，墨水屏仅临时禁用', (tester) async {
     await mount(tester, package: true);
     final row = find.text('预测性返回动画');
@@ -537,6 +555,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('resume-preview')), findsOneWidget);
     expect(find.text('封面取色卡片'), findsOneWidget);
+  });
+
+  testWidgets('跟随主题和手机主题字体分开显示，加载失败时可以再次选择', (tester) async {
+    await mount(tester);
+    final previous = PlatformChannels.invoke;
+    var opens = 0;
+    PlatformChannels.invoke = (channel, method, args) async {
+      if (channel == 'fqapp/system_font' && method == 'open') opens++;
+      return previous?.call(channel, method, args);
+    };
+    expect(find.text('跟随主题'), findsWidgets);
+    for (final attempt in [1, 2]) {
+      await tap(tester, '界面字体');
+      await tap(tester, '跟随手机主题字体');
+      expect(opens, attempt);
+      expect(find.text('已用默认字体，重新选择可重试'), findsOneWidget);
+    }
   });
 
   testWidgets('type, scale and material propagate and survive reload', (

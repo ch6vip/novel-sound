@@ -500,15 +500,19 @@ extension _ReaderJoinedContent on _ReaderPageState {
         }
         _narrationRange = null;
       });
+      _scheduleCatalogueCheck();
       if (useSavedText) _showEpubFallback();
       _saveTimer?.cancel();
     }
     _lastPosition = position.scroll;
     _lastMaxScroll = position.chapter.layout.maxScroll;
     if (_settingsPreviewSourceOffset == null) {
-      _textOffset = sourceOffset == null
+      final anchor =
+          sourceOffset ??
+          _pinnedSource(_chapter.itemId, position.scroll, _pageIndex);
+      _textOffset = anchor == null
           ? position.chapter.layout.textOffsetAtScroll(position.scroll)
-          : position.chapter.layout.displayOffsetForSource(sourceOffset);
+          : position.chapter.layout.displayOffsetForSource(anchor);
     }
     if (changed &&
         (position.chapter.aiView?.mode != _effectiveAiDisplayMode ||

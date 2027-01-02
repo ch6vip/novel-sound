@@ -175,6 +175,86 @@ void main() {
     expect(store.records(), isEmpty);
   });
 
+  test('identity conflicts stop sync before local comparison', () async {
+    await store.add(_item('1'));
+    final before = Hive.box<dynamic>(ShelfStore.boxName).toMap();
+    for (final nested in [false, true]) {
+      final service = _collector(
+        (resource, _) => switch (resource) {
+          'shelf_list' => {
+            'items': nested
+                ? [
+                    {'book': _book(1), 'book_info': _book(2)},
+                  ]
+                : [
+                    _book(1),
+                    {..._book(1), 'book_type': 1},
+                  ],
+          },
+          'shelf_info' => {
+            'book_shelf_info': nested
+                ? []
+                : [
+                    {..._book(1), 'is_delete': 1},
+                    _book(2),
+                  ],
+          },
+          'folder_list' => {'folders': [], 'has_more': false},
+          _ => throw StateError(resource),
+        },
+      );
+      await expectLater(
+        service.additions(
+          BackendRequest(),
+          (_) {},
+          contains: (_) => fail('Unexpected comparison'),
+        ),
+        throwsA(isA<FanqieShelfVerificationException>()),
+      );
+      expect(Hive.box<dynamic>(ShelfStore.boxName).toMap(), before);
+    }
+  });
+
+  test(
+    '492 shelf rows compare 486 identities without changing local books',
+    () async {
+      await store.add(_item('1'));
+      await store.add(_item('2'));
+      final before = Hive.box<dynamic>(ShelfStore.boxName).toMap();
+      final revision = store.listenable.value;
+      final rows = [
+        for (var id = 1; id <= 486; id++) _book(id, '作品 $id'),
+        for (var id = 1; id <= 6; id++) {..._book(id), 'book_type': 1},
+      ];
+      final service = _collector(
+        (resource, _) => switch (resource) {
+          'shelf_list' => {'book_shelf_info_all': rows},
+          'shelf_info' => {'book_shelf_info': rows.reversed.toList()},
+          'folder_list' => {'folders': [], 'has_more': false},
+          _ => throw StateError(resource),
+        },
+      );
+      final compared = <String>[];
+      final preview = await service.additions(
+        BackendRequest(),
+        (_) {},
+        contains: (id) {
+          compared.add(id);
+          return store.contains('book', id);
+        },
+      );
+      expect(preview!.total, 486);
+      expect(compared.toSet(), {for (var id = 1; id <= 486; id++) '$id'});
+      expect(compared, hasLength(486));
+      expect(preview.missing.map((book) => book.id).toSet(), {
+        for (var id = 3; id <= 486; id++) '$id',
+      });
+      expect(preview.missing, hasLength(484));
+      expect(store.listenable.value, revision);
+      expect(Hive.box<dynamic>(ShelfStore.boxName).toMap(), before);
+    },
+  );
+
   test(
     'cancellation during metadata discards even a successful late response',
     () async {
@@ -305,6 +385,46 @@ void main() {
     expect(store.records(), isEmpty);
   });
 
+  testWidgets('#1105 shows all 481 novels as saved without changing progress', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await store.addMissingFanqie([
+        for (var id = 1; id <= 481; id++) _item('$id'),
+      ]);
+      final history = await Hive.openBox<dynamic>('history');
+      await history.put('book:481', {'position': 73.5});
+    });
+    final shelf = Hive.box<dynamic>(ShelfStore.boxName);
+    final history = Hive.box<dynamic>('history');
+    final before = shelf.toMap();
+    final progress = history.toMap();
+    final rows = [
+      for (var id = 1; id <= 481; id++) _book(id, '作品 $id'),
+      for (var id = 476; id <= 486; id++) {..._book(id), 'book_type': 1},
+    ];
+    final service = _collector(
+      (resource, _) => switch (resource) {
+        'shelf_list' => {
+          'book_shelf_info_all': rows,
+          'is_all': true,
+          'limit': 2000,
+        },
+        'shelf_info' => {'book_shelf_info': rows.reversed.toList()},
+        'folder_list' => {'folders': [], 'has_more': false},
+        _ => throw StateError(resource),
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: FanqieShelfUpdatePage(collector: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('番茄书架中的 481 本小说均已收藏'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+    expect(shelf.toMap(), before);
+    expect(history.toMap(), progress);
+  });
+
   testWidgets(
     'a cancelled login can retry without reading or adding behind the user',
     (tester) async {
@@ -337,16 +457,73 @@ void main() {
     },
   );
 
+  testWidgets('verification failures show safe counts and allow retry', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var attempt = 0;
+    final service = _collector((resource, _) {
+      if (resource != 'shelf_list') return {'has_more': false};
+      attempt++;
+      if (attempt == 1) {
+        return {
+          'book_list': [_book(1)],
+          'total': 2,
+        };
+      }
+      if (attempt == 2) {
+        return {
+          'book_list': [
+            {'book_id': 'invalid-record'},
+          ],
+        };
+      }
+      return {
+        'book_list': [_book(1, '归舟'), _book(1, '归舟')],
+      };
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.8)),
+          child: FanqieShelfUpdatePage(collector: service),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('应有 2 本，实际识别到 1 本'), findsOneWidget);
+    expect(find.textContaining('本机书架未改动'), findsOneWidget);
+    await tester.tap(find.text('重新读取'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未能确认番茄书架数据完整'), findsOneWidget);
+    expect(find.textContaining('invalid-record'), findsNothing);
+    expect(store.records(), isEmpty);
+    await tester.tap(find.text('重新读取'));
+    await tester.pumpAndSettle();
+    expect(find.text('本机未收藏 1 本'), findsOneWidget);
+    expect(store.records(), isEmpty);
+  });
+
   testWidgets('only selected books are added after confirmation', (
     tester,
   ) async {
+    await tester.runAsync(() => store.add(_item('3')));
+    final before = Hive.box<dynamic>(ShelfStore.boxName).toMap();
+    final rows = [
+      _book(1, '归舟'),
+      _book(2, '春山'),
+      _book(3, '本机已有'),
+      {..._book(1), 'book_type': 1},
+    ];
     final service = _collector(
-      (r, _) => r == 'shelf_list'
-          ? {
-              'book_list': [_book(1, '归舟'), _book(2, '春山')],
-              'total': 2,
-            }
-          : {'has_more': false},
+      (resource, _) => switch (resource) {
+        'shelf_list' => {'book_list': rows},
+        'shelf_info' => {'book_shelf_info': rows.reversed.toList()},
+        'folder_list' => {'folders': [], 'has_more': false},
+        _ => throw StateError(resource),
+      },
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -374,7 +551,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('春山'));
     await tester.pump();
-    expect(store.records(), isEmpty);
+    expect(Hive.box<dynamic>(ShelfStore.boxName).toMap(), before);
     await tester.runAsync(() async {
       await tester.tap(find.text('添加所选（1）'));
       await Hive.box<dynamic>(ShelfStore.boxName).flush();
@@ -382,6 +559,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.contains('book', '1'), isTrue);
     expect(store.contains('book', '2'), isFalse);
+    expect(store.contains('book', '3'), isTrue);
+    expect(store.records(), hasLength(2));
+    for (final entry in before.entries) {
+      expect(Hive.box<dynamic>(ShelfStore.boxName).get(entry.key), entry.value);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

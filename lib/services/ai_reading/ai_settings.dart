@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
+import '../read_aloud_board_recovery.dart';
 import 'ai_client.dart';
 import 'ai_models.dart';
 import 'ai_prompt.dart';
@@ -303,6 +304,9 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> saveGlobal(AiGlobalSettings value) async {
     await init();
+    if (_global.enabled && !value.enabled) {
+      await _revokeReadAloudRecovery();
+    }
     _global = value;
     await _write(_globalKey, value.toJson());
     notifyListeners();
@@ -310,6 +314,10 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> saveDevice(AiDeviceSettings value) async {
     await init();
+    if ((_device.hasCloudConsent && !value.hasCloudConsent) ||
+        (!_device.deviceDisabled && value.deviceDisabled)) {
+      await _revokeReadAloudRecovery();
+    }
     _device = value;
     await _write(_deviceKey, value.toJson());
     notifyListeners();
@@ -317,6 +325,12 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> upsertProvider(AiProviderProfile profile) async {
     await init();
+    final previous = _providers[profile.id];
+    if (previous != null &&
+        (previous.baseUrl != profile.baseUrl ||
+            previous.credentialRef != profile.credentialRef)) {
+      await _revokeReadAloudRecovery(providerId: profile.id);
+    }
     _providers[profile.id] = profile;
     await _write('$_providerPrefix${profile.id}', profile.toJson());
     notifyListeners();
@@ -324,6 +338,9 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> deleteProvider(String id) async {
     await init();
+    if (_providers.containsKey(id)) {
+      await _revokeReadAloudRecovery(providerId: id);
+    }
     _providers.remove(id);
     await _box?.delete('$_providerPrefix$id');
     final stale = _capabilities.values
@@ -364,6 +381,11 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> setBookOverride(String bookId, String key, Object? value) async {
     await init();
+    if (key == 'enabled' &&
+        resolve(bookId).enabled &&
+        !(value is bool ? value : _global.enabled)) {
+      await _revokeReadAloudRecovery(bookId: bookId);
+    }
     final map = _bookOverrides.putIfAbsent(bookId, () => <String, dynamic>{});
     if (value == null) {
       map.remove(key);
@@ -384,6 +406,9 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> clearBookOverrides(String bookId) async {
     await init();
+    if (resolve(bookId).enabled && !_global.enabled) {
+      await _revokeReadAloudRecovery(bookId: bookId);
+    }
     _bookOverrides.remove(bookId);
     await _box?.delete('$_bookPrefix$bookId');
     _notifyBookOverrideChanged(bookId);
@@ -401,6 +426,23 @@ class AiSettingsStore extends ChangeNotifier {
 
   Future<void> setBehaviorPrompt(String bookId, String? value) =>
       setBookOverride(bookId, 'behaviorPrompt', value);
+
+  Future<void> _revokeReadAloudRecovery({
+    String? bookId,
+    String? providerId,
+  }) async {
+    try {
+      await ReadAloudBoardRecovery().revokeAll(
+        bookId: bookId,
+        providerId: providerId,
+      );
+    } catch (error, stack) {
+      Error.throwWithStackTrace(
+        StateError('清除朗读分镜恢复授权失败，AI 设置未保存（${error.runtimeType}）'),
+        stack,
+      );
+    }
+  }
 
   Future<void> _write(String key, Object? value) async {
     final box = _box;

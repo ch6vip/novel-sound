@@ -12,6 +12,25 @@ import 'reader_theme.dart';
 bool readerHasConfiguredTips(ReaderConfigValues style) =>
     style.flag('tipsConfigured');
 
+/// 小爱同学贡献的 mod38 番茄式布局。仅在用户确认后写入，不修改旧配置缺省值。
+const readerChapterTipsPreset = <String, dynamic>{
+  'tipsConfigured': true,
+  'chapterTipsLayout': true,
+  'headerMode': 1,
+  'footerMode': 0,
+  'showHeaderBackButton': true,
+  'showHeaderLine': false,
+  'showFooterLine': false,
+  'headerImageEnabled': false,
+  'footerImageEnabled': false,
+  'tipHeaderLeft': 1,
+  'tipHeaderMiddle': 0,
+  'tipHeaderRight': 0,
+  'tipFooterLeft': 5,
+  'tipFooterMiddle': 0,
+  'tipFooterRight': 8,
+};
+
 const readerTipLabels = <int, String>{
   0: '空白',
   7: '书名',
@@ -92,6 +111,13 @@ class ReaderConfigurableTips extends StatelessWidget {
       style.integer('${prefix}Middle'),
       style.integer('${prefix}Right', header ? 3 : 6),
     ];
+    // 预设让空白槽位让出空间。手动增加中间内容时恢复原来的三栏布局。
+    final chapterLayout =
+        style.flag('chapterTipsLayout') &&
+        slots[1] == 0 &&
+        (header
+            ? slots[0] == 1 && slots[2] == 0
+            : slots[0] == 5 && slots[2] == 8);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -172,24 +198,59 @@ class ReaderConfigurableTips extends StatelessWidget {
                         icon: const Icon(Icons.arrow_back),
                       ),
                     ),
-                  for (var i = 0; i < 3; i++)
+                  if (chapterLayout && header)
+                    Expanded(
+                      child: Text(
+                        chapterTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )
+                  else if (chapterLayout) ...[
                     Expanded(
                       child: Align(
-                        alignment: [
-                          Alignment.centerLeft,
-                          Alignment.center,
-                          Alignment.centerRight,
-                        ][i],
+                        alignment: Alignment.centerLeft,
                         child: Visibility(
-                          visible:
-                              showProgress || !{4, 5, 6, 11}.contains(slots[i]),
+                          visible: showProgress,
                           maintainSize: true,
                           maintainState: true,
                           maintainAnimation: true,
-                          child: _slot(slots[i], resolvedColor),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _slot(5, resolvedColor),
+                          ),
                         ),
                       ),
                     ),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _slot(8, resolvedColor),
+                        ),
+                      ),
+                    ),
+                  ] else
+                    for (var i = 0; i < 3; i++)
+                      Expanded(
+                        child: Align(
+                          alignment: [
+                            Alignment.centerLeft,
+                            Alignment.center,
+                            Alignment.centerRight,
+                          ][i],
+                          child: Visibility(
+                            visible:
+                                showProgress ||
+                                !{4, 5, 6, 11}.contains(slots[i]),
+                            maintainSize: true,
+                            maintainState: true,
+                            maintainAnimation: true,
+                            child: _slot(slots[i], resolvedColor),
+                          ),
+                        ),
+                      ),
                 ],
               ),
             ),

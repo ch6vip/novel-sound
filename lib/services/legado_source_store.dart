@@ -4,9 +4,13 @@ import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import '../models/legado_book_source.dart';
 import 'legado_login_store.dart';
+import 'legado_source_io.dart';
+
+part 'legado_source_database.dart';
 
 class LegadoImportOptions {
   const LegadoImportOptions({
@@ -71,6 +75,19 @@ class LegadoSourceStore extends ChangeNotifier {
   final bool _transient;
 
   static final LegadoSourceStore instance = LegadoSourceStore._();
+  Future<String> Function()? _databasePath;
+  _Catalog? _catalog;
+  bool get usesDatabase => _databasePath != null;
+
+  void configureDatabase(Future<String> Function() path) {
+    if (_initialized || _initFuture != null) throw StateError('书源存储已经初始化');
+    _databasePath = path;
+  }
+
+  @visibleForTesting
+  static LegadoSourceStore forDatabase(String path) =>
+      LegadoSourceStore._()..configureDatabase(() async => path);
+
   LegadoLoginStore _loginForms = LegadoLoginStore();
   LegadoLoginStore get loginForms => _loginForms;
 
@@ -85,6 +102,7 @@ class LegadoSourceStore extends ChangeNotifier {
   static const _tocSessionPrefix = 'fq_legado_toc_session_v1_';
 
   final List<LegadoBookSource> _sources = [];
+  Map<String, LegadoBookSource>? _sourceIndex;
   Map<String, LegadoBookSource>? _bookIndex;
   static final _bookIdPattern = RegExp(r'^legado:([0-9a-f]{12}):[0-9a-f]{16}$');
   final Map<String, LegadoSourceCheckResult> _checkResults = {};
@@ -139,10 +157,10 @@ class LegadoSourceStore extends ChangeNotifier {
       _checkResults[sourceUrl];
 
   LegadoBookSource? findByUrl(String sourceUrl) {
-    for (final s in _sources) {
-      if (s.sourceId == sourceUrl) return s;
-    }
-    return null;
+    final index = _sourceIndex ??= {
+      for (final source in _sources.reversed) source.sourceId: source,
+    };
+    return index[sourceUrl];
   }
 
   /// Resolve a shelf ID in the reader's hot path. Each source key is hashed
@@ -185,8 +203,10 @@ class LegadoSourceStore extends ChangeNotifier {
   /// must not silently overwrite a later edit or switch to another legacy ID.
   Future<({int added, int updated})> importSelected(
     List<LegadoImportRow> selected,
-    LegadoImportOptions options,
-  ) => _write(() async {
+    LegadoImportOptions options, {
+    LegadoRuleReader? reader,
+  }) => _write(() async {
+    if (reader != null && !usesDatabase) throw StateError('书源数据库未初始化');
     final current = prepareImport(selected.map((row) => row.incoming));
     if (current.length != selected.length) {
       throw const FormatException('书源地址重复');
@@ -207,6 +227,9 @@ class LegadoSourceStore extends ChangeNotifier {
     if (current.isNotEmpty) {
       await _commit(
         next.values.toList(),
+        staged: reader == null
+            ? null
+            : (reader: reader, rows: current, options: options),
         invalidate: [
           for (final row in current)
             row.local?.sourceId ?? row.incoming.bookSourceUrl,
@@ -258,17 +281,52 @@ class LegadoSourceStore extends ChangeNotifier {
 
   Future<void> init() {
     if (_initialized) return Future<void>.value();
-    return _initFuture ??= _init().whenComplete(() => _initFuture = null);
+    return _initFuture ??= _init().whenComplete(() {
+      if (!_initialized) {
+        _catalog?.close();
+        _catalog = null;
+      }
+      _initFuture = null;
+    });
   }
 
   Future<void> _init() async {
     final prefs = await _getPrefs();
     final raw = prefs.getString(_sourcesPrefsKey);
     final active = prefs.getString(_activeSourcePrefsKey);
-    if (raw != null) {
+    if (_databasePath != null) {
+      final path = await _databasePath!();
+      await compute(_collectDetached, path);
+      final lease = await _acquireLease(path);
+      final bool migrated;
       try {
-        final saved = jsonDecode(raw);
-        final parsed = parseBackup(saved is List ? saved : [saved]);
+        final snapshot = await compute(_openCatalog, (path, raw));
+        migrated = snapshot.migrated;
+        _sources
+          ..clear()
+          ..addAll(snapshot.rows);
+        _catalog = _Catalog(path, snapshot.revision, lease);
+      } on FormatException {
+        lease.close();
+        throw const FormatException('本地书源数据损坏，已保留原记录');
+      } catch (_) {
+        lease.close();
+        rethrow;
+      }
+      // Only remove the value this transaction actually migrated. An older
+      // app or a preferences restore may have supplied a different table.
+      if (migrated && prefs.getString(_sourcesPrefsKey) == raw) {
+        try {
+          await prefs.remove(_sourcesPrefsKey);
+        } on Exception {
+          // SQLite remains authoritative even if legacy cleanup failed.
+        }
+      }
+    } else if (raw != null) {
+      try {
+        final parsed = raw.length >= _largeTable
+            ? await compute(_decodeTable, raw)
+            : _decodeTable(raw);
         _sources
           ..clear()
           ..addAll(parsed);
@@ -285,6 +343,7 @@ class LegadoSourceStore extends ChangeNotifier {
       _activeSourceUrl = null;
       await prefs.remove(_activeSourcePrefsKey);
     }
+    _sourceIndex = null;
     _bookIndex = null;
     _initialized = true;
     notifyListeners();
@@ -324,7 +383,26 @@ class LegadoSourceStore extends ChangeNotifier {
     return [for (final source in _sources) _localRecord(source)];
   }
 
-  List<LegadoBookSource> parseBackup(List<dynamic> rows) {
+  static const _largeTable = 1024 * 1024;
+
+  static List<LegadoBookSource> _decodeTable(String raw) {
+    final saved = jsonDecode(raw);
+    return _parseRows(saved is List ? saved : [saved]);
+  }
+
+  static String _encodeTable(List<LegadoBookSource> rows) =>
+      // Materialize one local record at a time, retaining the existing
+      // preferences format and both local identity fields.
+      jsonEncode(
+        rows,
+        toEncodable: (value) => value is LegadoBookSource
+            ? _localRecord(value)
+            : (value as dynamic).toJson(),
+      );
+
+  List<LegadoBookSource> parseBackup(List<dynamic> rows) => _parseRows(rows);
+
+  static List<LegadoBookSource> _parseRows(List<dynamic> rows) {
     final parsed = <String, LegadoBookSource>{};
     for (final (index, row) in rows.indexed) {
       if (row is! Map<String, dynamic> ||
@@ -403,15 +481,35 @@ class LegadoSourceStore extends ChangeNotifier {
     List<LegadoBookSource> next, {
     Iterable<String> invalidate = const [],
     Map<String, LegadoSourceCheckResult> checks = const {},
+    _Staged? staged,
   }) async {
     final prefs = await _getPrefs();
-    final encoded = jsonEncode(next.map(_localRecord).toList(growable: false));
-    if (!await prefs.setString(_sourcesPrefsKey, encoded)) {
-      throw StateError('书源保存失败');
+    final database = _catalog;
+    if (database != null) {
+      next = await database.commit(_sources, next, staged);
+    } else {
+      // The final check result re-encodes all installed rules. Estimate the
+      // largest fields without creating another JSON copy on the UI isolate.
+      var size = 0;
+      for (final source in next) {
+        size +=
+            source.jsLib.length +
+            source.exploreUrl.length +
+            source.searchUrl.length +
+            (source.ruleContent?.content.length ?? 0);
+        if (size >= _largeTable) break;
+      }
+      final encoded = size >= _largeTable
+          ? await compute(_encodeTable, next)
+          : _encodeTable(next);
+      if (!await prefs.setString(_sourcesPrefsKey, encoded)) {
+        throw StateError('书源保存失败');
+      }
     }
     _sources
       ..clear()
       ..addAll(next);
+    _sourceIndex = null;
     _bookIndex = null;
     for (final url in invalidate) {
       _checkResults.remove(url);
@@ -473,7 +571,8 @@ class LegadoSourceStore extends ChangeNotifier {
     return _write(() async {
       if (!_sources.any((s) => selected.contains(s.sourceId))) return;
       await _commit([
-        for (final s in _sources) selected.contains(s.sourceId) ? change(s) : s,
+        for (final s in _sources)
+          selected.contains(s.sourceId) ? _editMetadata(s, change) : s,
       ]);
     });
   }
@@ -688,6 +787,28 @@ class LegadoSourceStore extends ChangeNotifier {
     return pairs;
   }
 
+  // Speed checks replace the immutable source even when all rules are unchanged.
+  // Retain script-visible metadata (name, group and comment) and variant identity.
+  static final _readerKeys = Expando<String>();
+  static String _readerKey(LegadoBookSource source) =>
+      _readerKeys[source] ??= jsonEncode(
+        _orderedJson(
+          source.toJson()
+            ..remove('respondTime')
+            ..remove('lastUpdateTime')
+            ..remove('customOrder')
+            ..remove('weight'),
+        ),
+      );
+
+  bool matchesReaderSource(String url, LegadoBookSource source) {
+    final live = findByUrl(url);
+    return identical(live, source) ||
+        (live != null &&
+            live.sourceId == source.sourceId &&
+            _readerKey(live) == _readerKey(source));
+  }
+
   static String _duplicateKey(LegadoBookSource source) {
     final definition = source.toJson();
     for (final field in const [
@@ -774,7 +895,10 @@ class LegadoSourceStore extends ChangeNotifier {
       }
       applied[result.sourceUrl] = result;
       if (result.canRetry && !result.failed) {
-        return source.copyWith(respondTime: result.elapsedMs);
+        return _editMetadata(
+          source,
+          (s) => s.copyWith(respondTime: result.elapsedMs),
+        );
       }
       final groups = source.groups;
       final changed =
@@ -784,14 +908,17 @@ class LegadoSourceStore extends ChangeNotifier {
                 result.checkedGroups.contains(g) &&
                 !result.failedGroups.contains(g),
           );
-      return source.copyWith(
-        respondTime: result.failed ? 180000 : result.elapsedMs,
-        bookSourceGroup: changed
-            ? {
-                ...groups.where((g) => !result.checkedGroups.contains(g)),
-                ...result.failedGroups,
-              }.join(',')
-            : null,
+      return _editMetadata(
+        source,
+        (s) => s.copyWith(
+          respondTime: result.failed ? 180000 : result.elapsedMs,
+          bookSourceGroup: changed
+              ? {
+                  ...groups.where((g) => !result.checkedGroups.contains(g)),
+                  ...result.failedGroups,
+                }.join(',')
+              : null,
+        ),
       );
     }).toList();
     if (applied.isNotEmpty) await _commit(next, checks: applied);
@@ -813,9 +940,12 @@ class LegadoSourceStore extends ChangeNotifier {
           return source;
         }
         count++;
-        return source.copyWith(
-          enabled: false,
-          bookSourceGroup: {...source.groups, '失效'}.join(','),
+        return _editMetadata(
+          source,
+          (s) => s.copyWith(
+            enabled: false,
+            bookSourceGroup: {...source.groups, '失效'}.join(','),
+          ),
         );
       }).toList();
       if (count > 0) await _commit(next);
@@ -1083,8 +1213,11 @@ class LegadoSourceStore extends ChangeNotifier {
 
   @visibleForTesting
   void resetForTest() {
+    _catalog?.close();
+    _catalog = null;
     _writes = null;
     _sources.clear();
+    _sourceIndex = null;
     _bookIndex = null;
     _checkResults.clear();
     _checkedSources.clear();

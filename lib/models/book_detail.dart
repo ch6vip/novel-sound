@@ -282,6 +282,8 @@ Map<String, dynamic>? resolveDetailData(Map<String, dynamic> payload) {
   dynamic data = payload['data'] ?? payload;
   // Some bridges wrap the upstream payload one level deeper.
   if (data is Map && data['data'] is Map) data = data['data'];
+  // Comic detail also carries unrelated recommendations next to comic_data.
+  if (data is Map && data['comic_data'] is Map) data = data['comic_data'];
   if (data is! Map) return null;
   return Map<String, dynamic>.from(data);
 }

@@ -17,6 +17,19 @@ MISSING_MANIFEST = "DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF\n"
 
 
 class SignatureClassificationTest(unittest.TestCase):
+    def test_packaged_core_must_match_the_selected_abi_and_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pinned = Path(directory) / "libfqapi_core.so"
+            pinned.write_bytes(b"current")
+            entry = {"path": "lib/arm64-v8a/libfqapi_core.so", "sha256": verifier.sha256_file(pinned)}
+            verifier.verify_core([entry], "arm64-v8a", pinned)
+            for entries in ([], [entry, entry], [dict(entry, path="lib/armeabi-v7a/libfqapi_core.so")]):
+                with self.assertRaises(verifier.VerificationError):
+                    verifier.verify_core(entries, "arm64-v8a", pinned)
+            pinned.write_bytes(b"old")
+            with self.assertRaises(verifier.VerificationError):
+                verifier.verify_core([entry], "arm64-v8a", pinned)
+
     def test_update_paths(self):
         resources = 'resource 0x7f001234 com.fqapp.fqapp:xml/update_paths: t=0x03\n  (string8) "res/a.xml"\n'
         self.assertEqual(verifier.update_paths_resource(resources), 'res/a.xml')

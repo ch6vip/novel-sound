@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:fqapp/services/reader_epub_document.dart';
@@ -454,6 +456,10 @@ void main() {
     headers: {'content-type': 'audio/wav'},
   );
 
+  Directory bookCache(Directory root) => Directory(
+    '${root.path}/book-${sha256.convert(utf8.encode('http-pause'))}',
+  );
+
   test('HTTP 进入末段后预热下一章前三段，切章复用正文与音频', () async {
     final players = List.generate(8, (_) => ControlledNativePlayer());
     final requests = <http.Request>[];
@@ -476,7 +482,10 @@ void main() {
     await started;
     final directory = await cache.directory();
     final key = LegadoHttpTtsCache.key(playback.httpRule!, '星。', 1);
-    await until(() => File('${directory.path}/$key.wav').existsSync());
+    await until(
+      () => File('${bookCache(directory).path}/$key.wav').existsSync(),
+    );
+    expect(File('${directory.path}/$key.wav').existsSync(), isFalse);
     expect(loads, 1);
     expect(requests.any((r) => r.url.queryParameters['t'] == '海。'), isFalse);
     for (var i = 1; i < 7; i++) {
@@ -521,7 +530,9 @@ void main() {
     ).resolve(store.rules);
     final key = LegadoHttpTtsCache.key(resolved, '“四。”', 1);
     final directory = await cache.directory();
-    await until(() => File('${directory.path}/$key.wav').existsSync());
+    await until(
+      () => File('${bookCache(directory).path}/$key.wav').existsSync(),
+    );
     expect(requests.any((r) => r.url.queryParameters['t'] == '“五。”'), isFalse);
     final next = playing(players[1]);
     players[0].emitCompleted();
@@ -603,7 +614,9 @@ void main() {
     );
     final directory = await cache.directory();
     final key = LegadoHttpTtsCache.key(playback.httpRule!, '乙。', 1);
-    await until(() => File('${directory.path}/$key.wav').existsSync());
+    await until(
+      () => File('${bookCache(directory).path}/$key.wav').existsSync(),
+    );
     expect(playback.spokenText.trim(), '甲。');
     final next = playing(players.last);
     players.first.emitCompleted();
@@ -816,6 +829,7 @@ void main() {
     final playback = await startSpeech(
       LegadoHttpTtsRule.fromJson({
         ..._rule(1),
+        'sample_text': '引擎试听示例',
         'url': '$_speech&em={{currentEmotionTag}}',
       }),
       players,
@@ -835,6 +849,7 @@ void main() {
     await started;
     expect(players.last.rate, 1.5);
     expect(requests.last.url.queryParameters['em'], 'happy');
+    expect(requests.last.url.queryParameters['t'], '引擎试听示例');
     await playback.stopRoleSample();
     await ended;
     expect(players.last.disposed, isTrue);
@@ -906,6 +921,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     final directory = await cache.directory();
     expect(await directory.list().length, 1); // Stale requests cannot publish.
+    expect(await bookCache(directory).list().length, 1);
     expect(playback.error, isNull);
     final next = playing(players.last);
     players[1].emitCompleted(); // Foreground now waits for the fresh prefetch.
@@ -1071,7 +1087,9 @@ void main() {
     // Wait for the speculative file to be fully published before pausing.
     final key = LegadoHttpTtsCache.key(playback.httpRule!, '乙。', 1);
     final directory = await cache.directory();
-    await until(() => File('${directory.path}/$key.wav').existsSync());
+    await until(
+      () => File('${bookCache(directory).path}/$key.wav').existsSync(),
+    );
     players.first.emitPosition(const Duration(milliseconds: 123));
     await playback.pause();
     playback.seekToSentence('1', playback.spokenText.indexOf('乙。'));
@@ -1157,6 +1175,7 @@ void main() {
     expect(playback.closed, isTrue);
     final directory = await cache.directory();
     expect(await directory.list().length, 1); // Only the played sentence.
+    expect(await bookCache(directory).list().length, 1);
   });
 
   test('HTTP 末句暂停后仍可续播，完成后只翻一章，末章不空转', () async {

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
 import 'core_library_manager.dart';
+import 'device_pool_diagnostics.dart';
 import 'failover_backend_transport.dart';
 import 'lan_share_preferences.dart';
 import 'network_proxy_preferences.dart';
@@ -421,7 +422,7 @@ class BackendService {
           _coreGeneration = generation;
         }
         _checkGeneration(generation, clock);
-        _log('Rust core init returned: $result');
+        _log('Rust core init returned: ${devicePoolHint(result) ?? result}');
         if (result != 'running') {
           throw StateError('Rust core failed: $result');
         }
@@ -471,7 +472,7 @@ class BackendService {
       if (ownsGeneration) {
         _localCoreRunning = false;
         if (!keepRunning) _running = false;
-        _log('start error: $e');
+        _log('start error: ${devicePoolHint(e) ?? e}');
       }
       if (_coreStarted && _coreGeneration == generation) {
         await _stopRunningBackend(keepRunning: keepRunning);
@@ -500,7 +501,9 @@ class BackendService {
         } catch (fallbackError, fallbackStack) {
           failure = fallbackError;
           failureStack = fallbackStack;
-          _log('bundled core fallback failed: $fallbackError');
+          _log(
+            'bundled core fallback failed: ${devicePoolHint(fallbackError) ?? fallbackError}',
+          );
         }
       }
       final failover = failoverTransport;
@@ -521,7 +524,9 @@ class BackendService {
           timeout: probeTimeout,
         );
         if (probe.isHealthy && _generation == generation) {
-          failover.markLocalUnavailable('本地核心启动失败：$failure');
+          failover.markLocalUnavailable(
+            '本地核心启动失败：${devicePoolHint(failure) ?? failure}',
+          );
           _localCoreRunning = false;
           _running = true;
           _rustTransport?.settleCore(failure: failure);

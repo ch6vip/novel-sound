@@ -216,6 +216,7 @@ class InstalledPlugin {
     'trustLevel': trustLevel,
     'enabled': enabled,
     'publisher': publisher,
+    if (isRevoked) 'revokedReason': revokedReason,
   };
 
   static InstalledPlugin fromJson(Map<String, dynamic> j) {
@@ -235,6 +236,7 @@ class InstalledPlugin {
       trustLevel: (j['trustLevel'] ?? 'unsigned_third_party').toString(),
       enabled: j['enabled'] == true,
       publisher: (j['publisher'] ?? 'unsigned').toString(),
+      revokedReason: j['revokedReason']?.toString(),
     );
   }
 }

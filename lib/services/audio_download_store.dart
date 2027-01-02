@@ -199,6 +199,31 @@ abstract interface class AudioDownloadStore {
 
 /// Keep the chapter count and size scoped to the same book and voice.
 extension AudioDownloadSummary on AudioDownloadStore {
+  Future<CachedAudioChapter?> validDownload(
+    String itemId,
+    String toneId, {
+    required String bookId,
+  }) async {
+    if (!isReady) return null;
+    try {
+      final cached = await chapter(itemId, toneId: toneId);
+      if (cached == null ||
+          cached.bytes <= 0 ||
+          cached.bookId != bookId ||
+          cached.itemId != itemId ||
+          cached.toneId != toneId) {
+        return null;
+      }
+      final stat = await File(cached.filePath).stat();
+      if (stat.type != FileSystemEntityType.file || stat.size != cached.bytes) {
+        return null;
+      }
+      return cached;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<({Set<String> ids, int bytes})> downloadedSummary(
     String bookId, {
     required String toneId,
@@ -476,6 +501,35 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     }
     return bytes;
   });
+
+  /// Read only the matching voice's directory, without scanning all downloads.
+  Future<CachedAudioBook?> resumeBook(
+    String bookId,
+    String toneId,
+    String chapterId,
+  ) async {
+    final local = await validDownload(chapterId, toneId, bookId: bookId);
+    if (local == null) return null;
+    final book = await _serialize(
+      (box) async => CachedAudioBook.fromMap(box.get(_bookKey(bookId, toneId))),
+    );
+    if (book != null &&
+        book.bookId == bookId &&
+        book.toneId == toneId &&
+        book.chapters.any((c) => c.itemId == chapterId)) {
+      return book;
+    }
+    // Older downloads may have a valid file but no surviving catalogue.
+    return CachedAudioBook(
+      bookId: bookId,
+      title: bookId,
+      cover: '',
+      toneId: toneId,
+      chapters: [
+        Chapter(itemId: chapterId, title: local.title, volumeName: ''),
+      ],
+    );
+  }
 
   /// Enumerates the existing chapter records, including orphaned catalogues.
   Future<List<CachedAudioBookSummary>> books() => _serialize((box) async {

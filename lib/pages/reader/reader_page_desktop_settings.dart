@@ -825,7 +825,7 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
                 prefs.builtinSerifFont
                     ? '内置宋体'
                     : prefs.fontName.isEmpty
-                    ? '系统字体'
+                    ? '跟随界面字体'
                     : prefs.fontName,
                 overflow: TextOverflow.ellipsis,
               ),

@@ -11,6 +11,7 @@ import 'package:fqapp/services/android_update_check.dart';
 import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/windows_update_check.dart';
+import 'package:fqapp/services/third_party_licenses.dart';
 import 'package:fqapp/widgets/android_update_dialog.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -817,6 +818,19 @@ void main() {
     expect(find.text('已复制版本号'), findsOneWidget);
   });
 
+  test('朗读许可随包保留两份许可和上游版权', () async {
+    final entries = await narrationLicenses().toList();
+    final text = entries
+        .expand((entry) => entry.paragraphs)
+        .map((p) => p.text)
+        .join(' ');
+    expect(text, contains('GNU GENERAL PUBLIC LICENSE'));
+    expect(text, contains('GNU AFFERO GENERAL PUBLIC LICENSE'));
+    expect(text, contains('Copyright (c) 2026 Listen Time contributors'));
+    expect(text, contains('AGPL-3.0-or-later'));
+    expect(text, contains('ui70/novel-core'));
+  });
+
   testWidgets('点开源许可打开许可页', (tester) async {
     await pumpAbout(tester);
     await tester.tap(find.text('开源许可'));
@@ -826,6 +840,8 @@ void main() {
     final page = tester.widget<LicensePage>(find.byType(LicensePage));
     expect(page.applicationLegalese, contains('GPL-3.0'));
     expect(page.applicationLegalese, contains('第三方组件'));
+    expect(page.applicationLegalese, contains('AGPL-3.0-or-later'));
+    expect(page.applicationLegalese, contains('2026 Listen Time contributors'));
     // 许可页要等 LicenseRegistry 的真实异步结果，FakeAsync 推不动，
     // 用 runAsync 给它真实时间，页眉的应用名随后出现。
     await tester.runAsync(
@@ -833,6 +849,29 @@ void main() {
     );
     await tester.pump();
     expect(find.text('什锦铺'), findsWidgets);
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final urls = <String>[];
+    messenger.setMockMethodCallHandler(launcher, (call) async {
+      if (call.method == 'launch') {
+        urls.add((call.arguments as Map)['url'] as String);
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+    for (final title in ['应用源码', '核心源码', 'Listen Time 源码']) {
+      await tester.ensureVisible(find.text(title));
+      await tester.tap(find.text(title));
+      await tester.pump();
+    }
+    final version = AppBuildInfo.version
+        .replaceFirst(' (', '+')
+        .replaceFirst(')', '');
+    expect(urls, [
+      'https://github.com/ch6vip/novel-sound',
+      'https://github.com/ui70/novel-core/tree/core-v$version',
+      'https://github.com/marckuku/listen-time/tree/0198717516c770a42bf493650399d55f55f02833',
+    ]);
   });
 
   testWidgets('关于页的源码、反馈和爱发电打开各自链接', (tester) async {

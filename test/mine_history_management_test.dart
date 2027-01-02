@@ -126,6 +126,31 @@ void main() {
     expect(find.byKey(const Key('mine-history-undo')), findsOneWidget);
   }
 
+  testWidgets('连同时长删除只影响所选媒体，不删除同 ID 小说', (tester) async {
+    await seed(tester);
+    await openHistory(tester);
+    await tester.tap(find.text('管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('山海听书'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('mine-history-delete-with-time')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+    await completeReaderIo(tester, store.drainWritesForTesting);
+    await tester.pumpAndSettle();
+    expect(
+      store.historySnapshot().map((entry) => entry['title']),
+      contains('山海小说'),
+    );
+    expect(
+      store.historySnapshot().map((entry) => entry['title']),
+      isNot(contains('山海听书')),
+    );
+    expect(store.readTimeSnapshot().keys, ['shared']);
+    expect(find.byKey(const Key('mine-history-undo')), findsNothing);
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('经典主题 $brightness 撤销文字和提示条对比度至少为 4.5', (tester) async {
       await seed(tester);

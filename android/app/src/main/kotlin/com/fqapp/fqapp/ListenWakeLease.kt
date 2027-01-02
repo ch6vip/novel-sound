@@ -10,8 +10,14 @@ internal class ListenWakeLease(
     private var expiry: Runnable? = null
 
     fun update(playWhenReady: Boolean) {
-        clear()
-        if (!playWhenReady) return
+        if (!playWhenReady) {
+            clear()
+            return
+        }
+        // A chapter or decoder handoff is not a pause. Reacquiring the non-reference-counted
+        // CPU lock renews its own timeout, so do not drop either lock between sentences.
+        expiry?.let(cancel)
+        expiry = null
         try {
             acquire(TIMEOUT_MS)
             val task = object : Runnable {

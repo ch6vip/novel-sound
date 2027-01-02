@@ -171,11 +171,29 @@ class _AllRecentState extends State<_AllRecent> {
     });
   }
 
-  Future<void> _deleteSelection() async {
+  Future<void> _deleteSelection({bool includeTime = false}) async {
     final records = _visible
         .map((item) => item.entry)
         .where((entry) => _selected.contains(_keyOf(entry)))
         .toList();
+    if (records.isEmpty) return;
+    if (includeTime) {
+      if (!await confirmDeleteReadingRank(context, count: records.length) ||
+          !mounted) {
+        return;
+      }
+      try {
+        await _store.removeReadingRankEntries(records);
+        if (mounted && _editing) _toggleEditing();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('删除阅读记录与时长失败，请重试')));
+        }
+      }
+      return;
+    }
     if (await _removeRecords(context, records) && mounted && _editing) {
       _toggleEditing();
     }
@@ -229,6 +247,13 @@ class _AllRecentState extends State<_AllRecent> {
                                 }
                               }),
                         child: Text(all ? '取消全选' : '全选'),
+                      ),
+                      TextButton(
+                        key: const Key('mine-history-delete-with-time'),
+                        onPressed: _selected.isEmpty
+                            ? null
+                            : () => _deleteSelection(includeTime: true),
+                        child: const Text('连同时长删除'),
                       ),
                       TextButton.icon(
                         key: const Key('mine-history-delete'),

@@ -61,6 +61,83 @@ void main() {
     ],
   );
 
+  testWidgets('分页榜单自动加载首榜并丢弃切榜前的迟到结果', (tester) async {
+    final store = ShellLayoutStore.instance;
+    final previous = store.value;
+    addTearDown(() => store.value = previous);
+    store.value = previous.copyWith(rankStyle: HomeRankStyle.pages);
+    final pending = Completer<List<MediaItem>>();
+    final calls = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: HomeRankCell(
+              cell: rankCell(),
+              onOpen: (_) {},
+              onMore: () {},
+              loadBoard: (_, algo) async {
+                calls.add(algo);
+                if (algo == 101) return pending.future;
+                return [book('b', '完本书')];
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(calls, [101]);
+    await tester.tap(find.text('完本榜'));
+    await tester.pumpAndSettle();
+    pending.complete([book('a', '迟到书')]);
+    await tester.pumpAndSettle();
+    expect(calls, [101, 100]);
+    expect(find.text('完本书'), findsOneWidget);
+    expect(find.text('迟到书'), findsNothing);
+  });
+
+  testWidgets('分页刷新首书不变也重取当前榜，普通重建不重复加载', (tester) async {
+    final store = ShellLayoutStore.instance;
+    final previous = store.value;
+    addTearDown(() => store.value = previous);
+    store.value = previous.copyWith(rankStyle: HomeRankStyle.pages);
+    final calls = <int>[];
+    Future<void> render(HomeCell cell) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HomeRankCell(
+                cell: cell,
+                onOpen: (_) {},
+                onMore: () {},
+                loadBoard: (_, algo) async {
+                  calls.add(algo);
+                  if (calls.length == 4) throw StateError('offline');
+                  return [book('a', '不变的榜首'), book('b', '第${calls.length}批')];
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final original = rankCell();
+    await render(original);
+    await tester.tap(find.text('完本榜'));
+    await tester.pumpAndSettle();
+    await render(original);
+    expect(calls, [101, 100]);
+    await render(rankCell());
+    expect(calls, [101, 100, 100]);
+    expect(find.text('第3批'), findsOneWidget);
+    await render(rankCell());
+    expect(calls, [101, 100, 100, 100]);
+    expect(find.text('第3批'), findsOneWidget);
+  });
+
   testWidgets('平面轮播切换未缓存榜单时，加载前后占位高度一致', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));

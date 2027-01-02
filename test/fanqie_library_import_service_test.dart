@@ -404,6 +404,49 @@ void main() {
       },
     );
 
+    test(
+      'a replaced shelf ID cannot create a history entry during import',
+      () async {
+        final capture = FanqieLibraryCapture({
+          'sources': [
+            {
+              ..._source('shelf_list', {
+                'book_list': [
+                  {'book_id': '1', 'book_type': 0},
+                  {'book_id': '1', 'book_type': 1},
+                ],
+              }),
+              'snapshotLimit': 20000,
+            },
+            _source('shelf_info', {
+              'items': [
+                {'book_id': '1', 'is_delete': 1},
+                {'book_id': '2', 'book_type': 0},
+              ],
+            }),
+            _source('history', {
+              'data_list': [
+                {'book_id': '1', 'book_type': 0, 'read_timestamp_ms': 500},
+              ],
+            }),
+          ],
+        });
+        final service = FanqieLibraryImportService();
+        final preview = await service.prepare(
+          capture,
+          BackendRequest(),
+          (_) {},
+        );
+        expect(preview.shelfWritable, isFalse);
+        final result = await service.merge(preview);
+        expect(result.shelf, 0);
+        expect(ShelfStore.instance.records(), isEmpty);
+        expect(LibraryStore.instance.historySnapshot().map((r) => r['id']), [
+          '1',
+        ]);
+      },
+    );
+
     test('verified shelf coverage permits writing shelf entries', () async {
       final capture = FanqieLibraryCapture({
         'parts': <String>[],

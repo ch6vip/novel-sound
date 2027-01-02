@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -65,6 +68,155 @@ void main() {
     expect(find.text('短剧题材发现'), findsNothing);
   });
 
+  testWidgets(
+    'classic source chip follows enabled text sources without reloading',
+    (tester) async {
+      final spy = _SpyHomeNotifier();
+      final chip = find.byKey(const Key('home_source_switcher_button'));
+      await tester.pumpWidget(home(spy));
+      await tester.pump();
+      const text = LegadoBookSource(
+        bookSourceUrl: 'https://text.test',
+        bookSourceName: '小说源',
+        enabled: false,
+      );
+      await legado.upsertAll(const [
+        text,
+        LegadoBookSource(
+          bookSourceUrl: 'https://comic.test',
+          bookSourceName: '漫画源',
+          bookSourceType: 1,
+        ),
+      ]);
+      await tester.pump();
+      expect(chip, findsNothing);
+      await legado.setEnabled(text.sourceId, true);
+      await tester.pump();
+      expect(chip, findsOneWidget);
+      expect(find.text('默认书源'), findsNothing);
+      await legado.setEnabled(text.sourceId, false);
+      await tester.pump();
+      expect(chip, findsNothing);
+      expect(spy.loadCalls, 1);
+    },
+  );
+
+  testWidgets('classic source chip follows plugin availability', (
+    tester,
+  ) async {
+    manager.resetForTest();
+    const id = 'org.example.books';
+    SharedPreferences.setMockInitialValues({
+      'fq_installed_plugins_v1': jsonEncode([
+        {'id': id, 'name': '插件书源', 'enabled': false},
+      ]),
+    });
+    await manager.init();
+    final spy = _SpyHomeNotifier();
+    final chip = find.byKey(const Key('home_source_switcher_button'));
+    await tester.pumpWidget(home(spy));
+    await tester.pump();
+    expect(chip, findsNothing);
+    await manager.setEnabled(id, true);
+    await tester.pump();
+    expect(chip, findsOneWidget);
+    await manager.setEnabled(id, false);
+    await tester.pump();
+    expect(chip, findsNothing);
+    expect(spy.loadCalls, 1);
+  });
+
+  Future<InstalledPlugin> installFixture({
+    String? path,
+    bool revoked = false,
+  }) async {
+    manager.resetForTest();
+    final plugin = InstalledPlugin.fromJson({
+      'id': 'org.example.fixture',
+      'name': '测试书源',
+      'enabled': true,
+      'zipPath': path ?? '',
+    }).copyWith(revokedReason: revoked ? '已撤销' : null);
+    SharedPreferences.setMockInitialValues({
+      'fq_installed_plugins_v1': jsonEncode([plugin.toJson()]),
+    });
+    await manager.init();
+    return manager.plugins.single;
+  }
+
+  testWidgets('revoked plugin stays hidden after restoring installed plugins', (
+    tester,
+  ) async {
+    final plugin = await installFixture(revoked: true);
+    expect(plugin.enabled, isTrue);
+    expect(plugin.isRevoked, isTrue);
+    expect(manager.isPluginCorrupted(plugin), isFalse);
+    await tester.pumpWidget(home(_SpyHomeNotifier()));
+    await tester.pump();
+    expect(find.byKey(const Key('home_source_switcher_button')), findsNothing);
+  });
+
+  for (final missing in [true, false]) {
+    testWidgets(
+      'classic source chip excludes ${missing ? "missing" : "empty"} plugin files and known corruption',
+      (tester) async {
+        final dir = Directory.systemTemp.createTempSync('home-plugin-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final zip = File.fromUri(dir.uri.resolve('fixture.zip'));
+        if (!missing) zip.createSync();
+        final plugin = await installFixture(path: zip.path);
+        // Enable the real file checks that Flutter tests normally bypass.
+        manager.documentsDirOverride = () async => dir;
+        final spy = _SpyHomeNotifier();
+        final chip = find.byKey(const Key('home_source_switcher_button'));
+        await tester.pumpWidget(home(spy));
+        await tester.pump();
+        expect(manager.isPluginCorrupted(plugin), isTrue);
+        expect(chip, findsNothing);
+        await expectLater(manager.discover(plugin), throwsStateError);
+        // A non-empty file alone must not clear the recorded failure.
+        zip.writeAsBytesSync([1, 2, 3]);
+        await manager.setEnabled(plugin.id, false);
+        await manager.setEnabled(plugin.id, true);
+        await tester.pump();
+        expect(manager.isPluginCorrupted(plugin), isTrue);
+        expect(chip, findsNothing);
+        expect(spy.loadCalls, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'classic toolbar regains its full search width only after the last source is removed',
+    (tester) async {
+      final plugin = await installFixture();
+      await manager.setEnabled(plugin.id, false);
+      final spy = _SpyHomeNotifier();
+      final chip = find.byKey(const Key('home_source_switcher_button'));
+      final search = find.byKey(const Key('home_search_button'));
+      await tester.pumpWidget(home(spy));
+      await tester.pump();
+      final originalWidth = tester.getSize(search).width;
+      const source = LegadoBookSource(
+        bookSourceUrl: 'https://text.test',
+        bookSourceName: '小说源',
+      );
+      await legado.upsertAll(const [source]);
+      await manager.setEnabled(plugin.id, true);
+      await tester.pump();
+      expect(chip, findsOneWidget);
+      expect(tester.getSize(search).width, lessThan(originalWidth));
+      await manager.setEnabled(plugin.id, false);
+      await tester.pump();
+      expect(chip, findsOneWidget);
+      await legado.remove(source.sourceId);
+      await tester.pump();
+      expect(chip, findsNothing);
+      expect(tester.getSize(search).width, originalWidth);
+      expect(spy.loadCalls, 1);
+    },
+  );
+
   testWidgets('Legado suppresses native load until switching back', (
     tester,
   ) async {
@@ -88,6 +240,10 @@ void main() {
     expect(find.byType(HomeTabBar), findsNothing);
     await legado.setActiveSource(null);
     await tester.pump();
+    expect(
+      find.byKey(const Key('home_source_switcher_button')),
+      findsOneWidget,
+    );
     expect(spy.loadCalls, 1);
     expect(find.byType(HomeTabBar), findsOneWidget);
   });

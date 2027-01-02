@@ -13,6 +13,7 @@ import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/appearance_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/eink_refresh.dart';
 import 'package:fqapp/services/reader_preferences.dart';
@@ -1270,6 +1271,50 @@ void main() {
       await tester.tap(find.text('加载失败，点击重试'));
       await tester.pumpAndSettle();
       expect(find.text('重试后的第二页'), findsOneWidget);
+    });
+
+    testWidgets('墨水屏按钮触发段评分页，追加后继续向下翻动', (t) async {
+      final prefs = AppearancePreferences.instance;
+      final enabled = prefs.einkScroll;
+      final eink = einkModeNotifier.value;
+      addTearDown(() async {
+        einkModeNotifier.value = eink;
+        await prefs.setEinkScroll(enabled);
+      });
+      einkModeNotifier.value = true;
+      await prefs.setEinkScroll(true);
+      final cursors = <String?>[];
+      await pumpSheet(
+        t,
+        load: (_, cursor) async {
+          cursors.add(cursor);
+          return BookCommentPage(
+            comments: List.generate(
+              16,
+              (i) => BookComment(id: '$cursor-$i', text: '段评$cursor-$i'),
+            ),
+            hasMore: cursor == null,
+            nextOffset: 16,
+          );
+        },
+      );
+      final controller = t
+          .widget<ListView>(find.byKey(const Key('reader-ideas-comments')))
+          .controller!;
+      await t.tap(find.bySemanticsLabel('展开滚动按钮'));
+      await t.pumpAndSettle();
+      final down = find.bySemanticsLabel('向下滚动');
+      expect(cursors, [null]);
+      for (var i = 0; i < 12 && cursors.length == 1; i++) {
+        await t.tap(down);
+        await t.pumpAndSettle();
+      }
+      expect(cursors, [null, '16']);
+      final offset = controller.offset;
+      await t.tap(down);
+      await t.pumpAndSettle();
+      expect(controller.offset, greaterThan(offset));
+      expect(cursors, [null, '16']);
     });
 
     testWidgets('a short first page waits for explicit loading', (

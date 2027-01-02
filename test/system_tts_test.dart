@@ -13,6 +13,7 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/narration_sentence.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/narration_scheduler.dart';
 import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/reader_chapter_order.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
@@ -154,6 +155,7 @@ void main() {
     Future<void> Function()? gate,
     String text = '正文。',
     String chapterTitle = '第一章',
+    String secondTitle = '第二章',
     String cover = '',
     EpubChapterIndex? outline,
     Future<void> Function(String chapterId)? verifyEpubChapter,
@@ -168,7 +170,7 @@ void main() {
       title: '本地书',
       chapters: [
         Chapter(itemId: 'c1', title: chapterTitle, volumeName: '正文'),
-        Chapter(itemId: 'c2', title: '第二章', volumeName: '正文'),
+        Chapter(itemId: 'c2', title: secondTitle, volumeName: '正文'),
       ],
       startIndex: 0,
       localOnly: true,
@@ -397,6 +399,7 @@ void main() {
         expect(spoken(), isEmpty);
         initialization!.complete(4000);
         await tester.pump();
+        expect(playback.phase, NarrationPhase.playing);
         expect(playback.progress, .5);
         expect((spoken().first.arguments as Map)['text'], '乙丙丁戊己');
       } finally {
@@ -1520,6 +1523,52 @@ void main() {
     test('an empty range yields nothing', () {
       expect(sentenceRangeAt('abc', 0, lower: 0, upper: 0), isNull);
     });
+  });
+
+  testWidgets('silent chapters finish without an engine callback', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(
+      chapterTitle: '……',
+      secondTitle: '——',
+      text: '！！！',
+      loader: (_) async => '……',
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      expect(playback.index, 1);
+      expect(playback.completed, isTrue);
+      expect(spoken(), isEmpty);
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+  testWidgets('rate change at the silent tail advances without hanging', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final playback = session(text: '停！！！', loader: (_) async => '继续。');
+    try {
+      playback.start();
+      await tester.pump();
+      final title = spoken().first.arguments as Map;
+      final body = spoken().last.arguments as Map;
+      await event({'type': 'start', 'id': title['id']});
+      await event({'type': 'done', 'id': title['id']});
+      await tester.pump();
+      await event({'type': 'start', 'id': body['id']});
+      await event({'type': 'range', 'id': body['id'], 'start': 3});
+      await playback.applyPreferences(const SystemTtsPreferences(rate: 1.2));
+      await tester.pump();
+      expect(playback.index, 1);
+      expect((spoken().last.arguments as Map)['text'], '继续。');
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
   });
 
   group('nextSentenceRange', () {

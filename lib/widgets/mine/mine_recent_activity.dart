@@ -21,6 +21,7 @@ import '../home/home_design.dart';
 import '../home/home_media_card.dart';
 import '../settings/settings_widgets.dart';
 import 'reading_rank_controls.dart';
+import 'reading_rank_delete.dart' show confirmDeleteReadingRank;
 import 'recent_feature.dart';
 
 part 'mine_history_page.dart';

@@ -1,10 +1,34 @@
 #include <cstdio>
 
+#include <pthread.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "my_application.h"
 
+// Linux charges even untouched thread stacks to RLIMIT_DATA. Under a
+// tight explicit data limit, reserve less for new default-stack threads.
+// Explicit engine stack sizes and the main thread are unaffected.
+static void configure_thread_stacks() {
+#ifdef __GLIBC__
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_DATA, &limit) != 0 ||
+      limit.rlim_cur > 512ULL * 1024 * 1024) return;
+
+  pthread_attr_t attr;
+  if (pthread_getattr_default_np(&attr) != 0) return;
+  constexpr size_t stack = 1024 * 1024;
+  size_t current;
+  if (pthread_attr_getstacksize(&attr, &current) == 0 && current > stack &&
+      pthread_attr_setstacksize(&attr, stack) == 0) {
+    pthread_setattr_default_np(&attr);
+  }
+  pthread_attr_destroy(&attr);
+#endif
+}
+
 int main(int argc, char** argv) {
+  configure_thread_stacks();
   g_autoptr(MyApplication) app = my_application_new();
   const int status = g_application_run(G_APPLICATION(app), argc, argv);
   // Flutter 3.50 disposes the GTK view and Mesa's GL driver while the raster

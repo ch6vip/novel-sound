@@ -79,6 +79,16 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_default_size(window, 1280, 720);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // Flutter's software canvas requires Skia. With software Mesa, keep
+  // OpenGL but avoid Impeller's extra CPU-side render targets. Leave GPU
+  // desktops and an explicitly selected OpenGL backend unchanged.
+  const char* renderer = g_getenv("FLUTTER_LINUX_RENDERER");
+  const char* mesa = g_getenv("LIBGL_ALWAYS_SOFTWARE");
+  const bool software_gl = mesa && (g_str_equal(mesa, "1") ||
+                                    g_ascii_strcasecmp(mesa, "true") == 0);
+  if (g_strcmp0(renderer, "software") == 0 || (!renderer && software_gl)) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 

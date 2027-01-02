@@ -13,6 +13,8 @@
     <!-- AI 校对请求及书源离线缓存 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Requested at runtime only when ignoring audio focus with call pausing. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -45,10 +47,19 @@
             android:taskAffinity="${applicationId}.core_restart"
             android:excludeFromRecents="true"
             android:theme="@style/LaunchTheme"/>
+        <service android:name=".NativeNarrationService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <service
             android:name=".ListenKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
+        <!-- Imported effect code only runs under a fresh isolated UID. -->
+        <service
+            android:name=".readaloud.ReadAloudEffectService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:useAppZygote="false"
+            android:stopWithTask="true"
+            android:process=":read_aloud_effect"/>
         <service
             android:name=".AiRequestService"
             android:exported="false"

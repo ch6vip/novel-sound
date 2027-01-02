@@ -14,12 +14,21 @@ import android.view.Display
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 
 class MainActivity : FlutterActivity() {
-    private val sleepShake by lazy { SleepShake(applicationContext) }
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        PlaybackRuntimeHost.attach(this, context, getFlutterShellArgs().toArray())
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    private inline fun <reified T : FlutterPlugin> FlutterEngine.installOnce(create: () -> T) {
+        if (!plugins.has(T::class.java)) plugins.add(create())
+    }
+
     // 音量键翻页桥。Dart 侧在阅读页且开启“音量键翻页”时通过 setEnabled(true)
     // 通知原生拦截音量键，原生 dispatchKeyEvent 吃掉按键（系统音量不再变化）并通过
     // volumeKey 回调让 Dart 翻页。该方案在原生层拦截，不受 Flutter 生命周期
@@ -141,7 +150,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         logNavigation("destroy")
-        sleepShake.onCancel(null)
         displayListener?.let { listener ->
             try {
                 (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
@@ -152,6 +160,7 @@ class MainActivity : FlutterActivity() {
         }
         displayListener = null
         super.onDestroy()
+        PlaybackRuntimeHost.release(this)
     }
 
     override fun getFlutterShellArgs(): FlutterShellArgs =
@@ -180,41 +189,46 @@ class MainActivity : FlutterActivity() {
         updateProgress = UpdateDownloadService.Bridge(this, flutterEngine.dartExecutor.binaryMessenger)
 
         // Native ExoPlayer host for DRM short dramas (CENC streaming decrypt).
-        flutterEngine.plugins.add(NativePlayerPlugin())
-        flutterEngine.plugins.add(ReaderDevicePlugin())
-        flutterEngine.plugins.add(SystemInsetsPlugin())
-        flutterEngine.plugins.add(ReaderCharacterPlugin())
-        flutterEngine.plugins.add(ReaderEpubPlugin())
+        flutterEngine.installOnce { NativePlayerPlugin() }
+        flutterEngine.installOnce { ReaderDevicePlugin() }
+        flutterEngine.installOnce { ComicRegionPlugin() }
+        flutterEngine.installOnce { SystemInsetsPlugin() }
+        flutterEngine.installOnce { ReaderCharacterPlugin() }
+        flutterEngine.installOnce { ReaderEpubPlugin() }
         // 全屏播放用 WindowInsetsController 隐藏系统栏；immersiveSticky 在
         // target SDK 36 的 edge-to-edge 下已不生效（issue #176）。
-        flutterEngine.plugins.add(PlayerSystemUiPlugin())
-        flutterEngine.plugins.add(SystemTtsPlugin())
-        flutterEngine.plugins.add(OfflineTranscriptPlugin())
-        io.flutter.plugin.common.EventChannel(flutterEngine.dartExecutor.binaryMessenger, "fqapp/sleep_shake")
-            .setStreamHandler(sleepShake)
-        flutterEngine.plugins.add(SecureKeyPlugin())
-        flutterEngine.plugins.add(LocalBookPickerPlugin())
-        flutterEngine.plugins.add(LocalPdfRendererPlugin())
-        flutterEngine.plugins.add(LibraryBackupPlugin())
-        flutterEngine.plugins.add(SyncStoragePlugin())
-        flutterEngine.plugins.add(CloudLoginPlugin())
-        flutterEngine.plugins.add(CloudStoragePlugin())
-        flutterEngine.plugins.add(FanqieAccountPlugin())
-        flutterEngine.plugins.add(LegadoWebViewPlugin())
+        flutterEngine.installOnce { PlayerSystemUiPlugin() }
+        flutterEngine.installOnce { SystemTtsPlugin() }
+        flutterEngine.installOnce { com.fqapp.fqapp.readaloud.ReadAloudBackgroundPlugin() }
+        flutterEngine.installOnce { com.fqapp.fqapp.readaloud.ReadAloudEffectPlugin() }
+        flutterEngine.installOnce { OfflineTranscriptPlugin() }
+        PlaybackRuntimeHost.installSleepShake(flutterEngine, applicationContext)
+        flutterEngine.installOnce { SecureKeyPlugin() }
+        flutterEngine.installOnce { LocalBookPickerPlugin() }
+        flutterEngine.installOnce { LocalPdfRendererPlugin() }
+        flutterEngine.installOnce { LibraryBackupPlugin() }
+        flutterEngine.installOnce { SyncStoragePlugin() }
+        flutterEngine.installOnce { CloudLoginPlugin() }
+        flutterEngine.installOnce { CloudStoragePlugin() }
+        flutterEngine.installOnce { FanqieAccountPlugin() }
+        flutterEngine.installOnce { MusicSecurityVerificationPlugin() }
+        flutterEngine.installOnce { LegadoWebViewPlugin() }
         // 官方系统分享是 Intent.ACTION_SEND；没有可分享的应用时回 false。
-        flutterEngine.plugins.add(SharePlugin())
+        flutterEngine.installOnce { SharePlugin() }
         // 整本 TXT 导出：MediaStore.Downloads 或应用外部目录，见 DownloadsPlugin。
-        flutterEngine.plugins.add(DownloadsPlugin())
+        flutterEngine.installOnce { DownloadsPlugin() }
         // 海信墨水屏整屏刷新（压残影）：反射调用厂商 EPD 接口。
-        flutterEngine.plugins.add(EinkRefreshPlugin())
+        flutterEngine.installOnce { EinkRefreshPlugin() }
         // 小米澎湃 OS 公平运行内存：收 TRIM/KILL 广播，转发 Dart 处理后回系统。
-        flutterEngine.plugins.add(FairMemoryPlugin())
-        flutterEngine.plugins.add(ApplicationExitInfoPlugin())
-        flutterEngine.plugins.add(AiRequestPlugin())
-        flutterEngine.plugins.add(LegadoCachePlugin())
+        flutterEngine.installOnce { FairMemoryPlugin() }
+        flutterEngine.installOnce { ApplicationExitInfoPlugin() }
+        flutterEngine.installOnce { AiRequestPlugin() }
+        flutterEngine.installOnce { LegadoCachePlugin() }
         // issue #466:bytevc2 分集转码(内置补丁 ffmpeg)的执行桥。
-        flutterEngine.plugins.add(Bytevc2TranscodePlugin())
-        flutterEngine.plugins.add(LauncherIconPlugin())
+        flutterEngine.installOnce { Bytevc2TranscodePlugin() }
+        flutterEngine.installOnce { LauncherIconPlugin() }
+        // 系统主题字体：把当前默认 Typeface 的字体文件交给 Flutter 全局使用。
+        flutterEngine.installOnce { SystemThemeFontPlugin() }
 
         appearanceChannel =
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fqapp/appearance").also { channel ->
@@ -379,6 +393,8 @@ class MainActivity : FlutterActivity() {
         updateProgress = null
         updates?.close()
         updates = null
+        volumeChannel?.setMethodCallHandler(null)
+        volumeChannel = null
         appearanceChannel?.setMethodCallHandler(null)
         appearanceChannel = null
         hapticsChannel?.setMethodCallHandler(null)

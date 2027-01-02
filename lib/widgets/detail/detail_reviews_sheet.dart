@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../services/api_client.dart';
 import '../app_ui/app_ui_scope.dart';
+import '../eink_scroll_area.dart';
 import '../home/home_design.dart';
 import '../home/home_feed_states.dart';
 import '../home/home_stream_footer.dart';
@@ -231,21 +232,24 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
                     onAction: _error != null ? _loadMore : null,
                     scrollable: true,
                   )
-                : ListView.separated(
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                    itemCount: _comments.length + 1,
-                    separatorBuilder: (context, index) =>
-                        Divider(height: 1, color: palette.line),
-                    itemBuilder: (context, index) {
-                      if (index >= _comments.length) return _footer(palette);
-                      return DetailCommentTile(
-                        key: ValueKey('sheet_review_${_comments[index].id}'),
-                        comment: _comments[index],
-                        bookAuthorId: widget.bookAuthorId,
-                        replyLoader: widget.replyLoader,
-                      );
-                    },
+                : EinkScrollArea(
+                    reserveMargin: true,
+                    child: ListView.separated(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                      itemCount: _comments.length + 1,
+                      separatorBuilder: (context, index) =>
+                          Divider(height: 1, color: palette.line),
+                      itemBuilder: (context, index) {
+                        if (index >= _comments.length) return _footer(palette);
+                        return DetailCommentTile(
+                          key: ValueKey('sheet_review_${_comments[index].id}'),
+                          comment: _comments[index],
+                          bookAuthorId: widget.bookAuthorId,
+                          replyLoader: widget.replyLoader,
+                        );
+                      },
+                    ),
                   ),
           ),
         ],
