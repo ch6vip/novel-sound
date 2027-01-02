@@ -16,5 +16,5 @@ cleanup() {
 trap cleanup EXIT
 cd android
 ./gradlew :app:connectedDebugAndroidTest -Ptarget-platform=android-x64 \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.fqapp.fqapp.NativeNarrationServiceTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.fqapp.fqapp.NativeNarrationServiceTest,com.fqapp.fqapp.ReaderFluxDeviceTest \
   --no-daemon --max-workers=2

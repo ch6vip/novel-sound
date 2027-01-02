@@ -1,7 +1,7 @@
 part of '../reader_page.dart';
 
 class _ReaderEpubPreparedChapter {
-  const _ReaderEpubPreparedChapter({
+  _ReaderEpubPreparedChapter({
     required this.index,
     required this.chapter,
     required this.projection,
@@ -13,6 +13,14 @@ class _ReaderEpubPreparedChapter {
   final String docKey;
   final JoinedReaderChapter chapter;
   final ReaderEpubProjection projection;
+  // Keep link activation, footnotes and image preview available in the
+  // compatibility renderer. Evaluate at most once per prepared chapter.
+  late final bool requiresWebInteractions =
+      projection.media.isNotEmpty ||
+      RegExp(
+        r'<a\s[^>]*href\s*=',
+        caseSensitive: false,
+      ).hasMatch(projection.html);
 }
 
 class _ReaderEpubPreparedWindow {
@@ -624,6 +632,11 @@ extension _ReaderPageEpub on _ReaderPageState {
             _epubViewport = constraints.biggest;
             final visualSpec = _readerLayoutSpec(constraints);
             final generation = _engineGeneration;
+            final marks = _epubDecorations(
+              surfaceLayout,
+              chapter: prepared.chapter,
+              visualSpec: visualSpec,
+            );
             final flux =
                 !_fluxFailed &&
                 _fluxPath != null &&
@@ -631,6 +644,8 @@ extension _ReaderPageEpub on _ReaderPageState {
                 _displayPreferences.columnsFor(constraints.biggest) == 1 &&
                 ReaderEpubEngine.from(_epubFeatures) != ReaderEpubEngine.web &&
                 !visualSpec.isVertical &&
+                marks.isEmpty &&
+                !prepared.requiresWebInteractions &&
                 surfaceLayout.projectionSourceBlocks.every(
                   (b) => b.sourceText == b.displayText,
                 );
@@ -720,11 +735,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                             _displayPreferences.useCustomImage ||
                             _displayPreferences.activeBackgroundType > 0,
                       },
-                      decorations: _epubDecorations(
-                        surfaceLayout,
-                        chapter: prepared.chapter,
-                        visualSpec: visualSpec,
-                      ),
+                      decorations: marks,
                       imageClick: _menuSettings.text('clickImgWay', '0') != '3',
                       onPosition: (_) {},
                       onEvent: _onEpubEvent,
@@ -849,6 +860,14 @@ extension _ReaderPageEpub on _ReaderPageState {
     if (layout == null) return;
     int number(String key) => (event[key] as num?)?.toInt() ?? 0;
     switch (event['type']) {
+      case 'requireWeb':
+        if (!_fluxFailed) {
+          _setState(() {
+            ++_engineGeneration;
+            _fluxFailed = true;
+          });
+          _showMessage('已切换至 WebView，请再次长按选词');
+        }
       case 'position':
         _onEpubPosition(ReaderEpubPosition.fromJson(event));
       case 'windowBoundary':
