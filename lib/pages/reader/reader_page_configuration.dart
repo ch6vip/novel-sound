@@ -824,7 +824,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           bookId: widget.bookId,
           onChanged: () => unawaited(_reloadReaderContentSettings()),
           onReplacement: () => unawaited(_showTextReplacement()),
-          onEpubLayoutChanged: _nativeEpub
+          onEpubLayoutChanged: _epubDocument != null
               ? () => unawaited(_reloadEpubLayoutSettings())
               : null,
           epub: _isEpub,
@@ -942,8 +942,15 @@ extension _ReaderPageConfiguration on _ReaderPageState {
 
   Future<void> _reloadEpubLayoutSettings() async {
     final features = await ReaderEpubLayoutPreferences.load(widget.bookId);
-    if (!mounted) return;
-    _setState(() => _epubFeatures = features);
+    if (!mounted || _epubDocument == null) return;
+    final text = ReaderEpubEngine.from(features) == ReaderEpubEngine.text;
+    _setState(() {
+      _epubFeatures = features;
+      _fluxFailed = false;
+      ++_engineGeneration;
+      if (!text) _useSavedEpubText = false;
+    });
+    if (text && _nativeEpub) _fallbackEpub();
   }
 
   Future<void> _reloadReaderContentSettings() async {

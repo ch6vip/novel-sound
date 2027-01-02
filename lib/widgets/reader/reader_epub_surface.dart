@@ -192,6 +192,8 @@ class ReaderEpubSurface extends StatefulWidget {
   const ReaderEpubSurface({
     super.key,
     required this.document,
+    this.fluxPath,
+    this.fluxLayout,
     required this.preferences,
     required this.features,
     required this.onPosition,
@@ -220,6 +222,8 @@ class ReaderEpubSurface extends StatefulWidget {
     this.imageClick = true,
   });
   final ReaderEpubDocument document;
+  final String? fluxPath;
+  final ReaderChapterLayout? fluxLayout;
   final ReaderPreferences preferences;
   final ReaderConfigValues features;
   final ReaderEpubController? controller;
@@ -247,6 +251,26 @@ class ReaderEpubSurface extends StatefulWidget {
 
 class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
   MethodChannel? _channel;
+  Timer? _deadline;
+  bool _failed = false;
+  void _fail(String message) {
+    if (!mounted || _failed) return;
+    _failed = true;
+    _deadline?.cancel();
+    widget.onError?.call(message);
+  }
+
+  void _armDeadline() {
+    _deadline?.cancel();
+    _deadline = Timer(const Duration(seconds: 20), () => _fail('EPUB 首屏超时'));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _armDeadline();
+  }
+
   String _lastOptions = '';
   String _lastPreparation = '';
   String _lastDecorations = '';
@@ -264,6 +288,12 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
   Map<String, dynamic> _options(Size size) {
     final p = widget.preferences;
     return {
+      if (widget.fluxPath != null) ...{
+        'width': size.width.floor(),
+        'height': size.height.floor(),
+        'backgroundArgb': p.effectiveBackgroundColor.toARGB32(),
+        'textArgb': p.effectiveTextColor.toARGB32(),
+      },
       'fontSize': p.fontSize,
       'fontWeight': p.fontWeight,
       'fontPath': p.fontPath,
@@ -358,7 +388,9 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       return;
     }
     final channel = _channel!;
-    final prepare = preparationKey != _lastPreparation;
+    final prepare =
+        preparationKey != _lastPreparation ||
+        (widget.fluxPath != null && optionsKey != _lastOptions);
     final apply = optionsKey != _lastOptions;
     final decorate = decorationsKey != _lastDecorations || prepare;
     _lastOptions = optionsKey;
@@ -371,6 +403,11 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       'docKey': key,
       'contentRevision': revision,
       'section': widget.sectionIndex,
+      if (prepare && widget.fluxLayout != null)
+        'fluxText': widget.fluxLayout!.projectionSourceBlocks
+            .where((b) => !b.block.isTitle || b.sourceText.isNotEmpty)
+            .map((b) => b.sourceText)
+            .join('\n'),
       'html': widget.preparedHtml,
       'projection': widget.projection,
       'privateAssets': widget.privateAssets,
@@ -392,6 +429,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       'hasNext': widget.hasNext,
     };
     if (prepare) {
+      _armDeadline();
       if (joined) {
         for (final item in widget.windowDocuments) {
           widget.controller?._pending(
@@ -437,7 +475,11 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           _lastPreparation = '';
           _lastOptions = '';
           _lastDecorations = '';
-          if (mounted) widget.onError?.call('EPUB 更新失败：$error');
+          if (mounted &&
+              key == widget.docKey &&
+              revision == widget.contentRevision) {
+            _fail('EPUB 更新失败：$error');
+          }
         });
   }
 
@@ -468,6 +510,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       widget.onEvent?.call(Map<String, dynamic>.from(data));
       switch (data['type']) {
         case 'position':
+          _deadline?.cancel();
           widget.onPosition(ReaderEpubPosition.fromJson(data));
           widget.controller?._ready(
             data['docKey'] as String,
@@ -492,7 +535,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
             _showImage(url, svg: data['svg']?.toString());
           }
         case 'error':
-          widget.onError?.call(data['message']?.toString() ?? 'EPUB排版失败');
+          _fail(data['message']?.toString() ?? 'EPUB排版失败');
       }
     });
     _sync(size);
@@ -573,6 +616,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
 
   @override
   void dispose() {
+    _deadline?.cancel();
     if (identical(widget.controller?._channel, _channel)) {
       widget.controller?._channel = null;
       widget.controller?._readyRevisions.clear();
@@ -596,6 +640,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           creationParamsCodec: const StandardMessageCodec(),
           creationParams: {
             ...widget.document.toJson(),
+            'fluxPath': ?widget.fluxPath,
             'privateAssets': widget.privateAssets,
             'section': widget.sectionIndex,
             'offset': widget.initialTextOffset,

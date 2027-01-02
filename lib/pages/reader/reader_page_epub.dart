@@ -114,6 +114,9 @@ extension _ReaderPageEpub on _ReaderPageState {
     final features = await ReaderEpubLayoutPreferences.load(book.id);
     if (!current()) return;
     _epubFeatures = features;
+    _fluxPath = '${book.directory}/source.epub';
+    _useSavedEpubText =
+        ReaderEpubEngine.from(features) == ReaderEpubEngine.text;
     Object? failure;
     try {
       final document = await ImportedBookStore.instance.openEpubDocument(
@@ -169,7 +172,10 @@ extension _ReaderPageEpub on _ReaderPageState {
     _epubScrubEntry = null;
     _epubTarget = null;
     ++_epubSeekRevision;
-    _epubRenderError = null;
+    _fluxPath = null;
+    _fluxFailed = false;
+    _useSavedEpubText = false;
+    ++_engineGeneration;
     _epubPreparedWindow = null;
     _epubProjectionLayout = null;
     _epubWindowFuture = null;
@@ -192,7 +198,7 @@ extension _ReaderPageEpub on _ReaderPageState {
       _useSavedEpubText = true;
       _epubDocument?.stopVerification();
       _epubWindowFuture = null;
-      _epubRenderError = null;
+      ++_engineGeneration;
       _epubPreparedWindow = null;
       _epubProjectionLayout = null;
       _epubWindowShape = '';
@@ -203,12 +209,20 @@ extension _ReaderPageEpub on _ReaderPageState {
     });
   }
 
-  void _retryEpub() => _setState(() {
-    _epubRenderError = null;
-    _epubPreparedChapters.clear();
-    _epubProjectionLayout = null;
-    _epubWindowShape = '';
-  });
+  void _engineFailed(int generation, bool flux, String message) {
+    if (!mounted || !_nativeEpub || generation != _engineGeneration) return;
+    debugPrint('EPUB 引擎切换：$message');
+    if (flux) {
+      _setState(() {
+        ++_engineGeneration;
+        _fluxFailed = true;
+      });
+      _showMessage('EpubFlux 加载失败，已切换到 WebView');
+    } else {
+      _fallbackEpub();
+      _showEpubFallback();
+    }
+  }
 
   Future<ReaderEpubProjection> _projectEpub(
     ReaderChapterLayout layout,
@@ -569,22 +583,13 @@ extension _ReaderPageEpub on _ReaderPageState {
       future: future,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('原书正文映射失败：${snapshot.error}'),
-                  TextButton(onPressed: _retryEpub, child: const Text('重试')),
-                  TextButton(
-                    onPressed: _fallbackEpub,
-                    child: const Text('继续阅读已保存正文'),
-                  ),
-                ],
-              ),
-            ),
-          );
+          final generation = _engineGeneration;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (identical(future, _epubWindowFuture)) {
+              _engineFailed(generation, false, '原书正文映射失败');
+            }
+          });
+          return const Center(child: CircularProgressIndicator());
         }
         final window = snapshot.data;
         final matching = window?.chapters
@@ -618,6 +623,17 @@ extension _ReaderPageEpub on _ReaderPageState {
           builder: (context, constraints) {
             _epubViewport = constraints.biggest;
             final visualSpec = _readerLayoutSpec(constraints);
+            final generation = _engineGeneration;
+            final flux =
+                !_fluxFailed &&
+                _fluxPath != null &&
+                _paged &&
+                _displayPreferences.columnsFor(constraints.biggest) == 1 &&
+                ReaderEpubEngine.from(_epubFeatures) != ReaderEpubEngine.web &&
+                !visualSpec.isVertical &&
+                surfaceLayout.projectionSourceBlocks.every(
+                  (b) => b.sourceText == b.displayText,
+                );
             return Stack(
               key: _selectionOverlayKey,
               fit: StackFit.expand,
@@ -630,7 +646,9 @@ extension _ReaderPageEpub on _ReaderPageState {
                   child: AbsorbPointer(
                     absorbing: !coherent,
                     child: ReaderEpubSurface(
-                      key: ValueKey('epub-${widget.bookId}'),
+                      key: ValueKey((widget.bookId, generation, flux)),
+                      fluxPath: flux ? _fluxPath : null,
+                      fluxLayout: flux ? surfaceLayout : null,
                       document: document,
                       controller: _epubController,
                       docKey: prepared.docKey,
@@ -711,45 +729,14 @@ extension _ReaderPageEpub on _ReaderPageState {
                       onPosition: (_) {},
                       onEvent: _onEpubEvent,
                       onError: (message) {
-                        if (mounted) {
-                          _setState(() => _epubRenderError = message);
+                        if (identical(_epubWindowFuture, future)) {
+                          _engineFailed(generation, flux, message);
                         }
                       },
                     ),
                   ),
                 ),
                 ?_selectionBar(preset, padding, constraints.biggest),
-                if (_epubRenderError != null)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: Material(
-                      color: preset.paletteOf(context).panelColor,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(_epubRenderError!),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                TextButton(
-                                  onPressed: _retryEpub,
-                                  child: const Text('重试原书排版'),
-                                ),
-                                TextButton(
-                                  onPressed: _fallbackEpub,
-                                  child: const Text('阅读已保存正文'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
               ],
             );
           },
@@ -1102,7 +1089,9 @@ extension _ReaderPageEpub on _ReaderPageState {
       final revision = ++_epubSeekRevision;
       await _epubController.command('goTo', {
         'section': section,
-        if (fragment != null && fragment.isNotEmpty)
+        if (targetOffset != null)
+          'offset': targetOffset
+        else if (fragment != null && fragment.isNotEmpty)
           'fragment': fragment
         else
           'offset': 0,

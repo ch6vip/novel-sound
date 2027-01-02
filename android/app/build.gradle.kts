@@ -178,6 +178,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("dev.epubflux:epubflux-engine-android:0.2.0-rc.6")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // On-device recognition of clear playback and downloaded narration. The model is opt-in.
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")

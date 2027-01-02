@@ -225,6 +225,19 @@ class ReaderChineseConverter {
   }
 }
 
+enum ReaderEpubEngine {
+  auto('自动选择'),
+  flux('EpubFlux 原生排版'),
+  web('WebView 原书排版'),
+  text('文本重排');
+
+  const ReaderEpubEngine(this.label);
+  final String label;
+  static ReaderEpubEngine from(ReaderConfigValues values) =>
+      valuesByName[values.text('engine')] ?? auto;
+  static final valuesByName = values.asNameMap();
+}
+
 class ReaderEpubLayoutPreferences {
   static const flags = [
     'publisher',
@@ -275,6 +288,7 @@ class ReaderEpubLayoutPreferences {
       key(bookUrl),
       jsonEncode({
         'version': version,
+        'engine': ReaderEpubEngine.from(value).name,
         for (final flag in flags) flag: value.flag(flag, defaultFlag(flag)),
       }),
     )) {

@@ -268,12 +268,32 @@ void main() {
           expect(jump['section'], 0);
           expect(jump['offset'], 0);
           expect(jump.containsKey('fragment'), isFalse);
+          expect(lastSurface.fluxPath, endsWith('source.epub'));
+          expect(last['fluxText'], contains('扉页'));
+          commands.clear();
+          lastSurface.onError!('模拟 EpubFlux 失败');
+          await tester.pump();
+          final backup = await waitForPreparation();
+          expect(backup['docKey'], key(0));
+          expect(backup.containsKey('fluxText'), isFalse);
+          final web = tester.widget<ReaderEpubSurface>(
+            find.byType(ReaderEpubSurface),
+          );
+          expect(web.fluxPath, isNull);
+          lastSurface.onError!('迟到的失败');
+          await tester.pump();
+          expect(find.byType(ReaderEpubSurface), findsOneWidget);
+          web.onError!('模拟 WebView 失败');
+          await pumpReaderAndSettle(tester);
+          expect(find.byType(ReaderEpubSurface), findsNothing);
+          expect(history.entry?['chapterId'], ids[0]);
           return;
         }
 
+        expect(flipped.fluxPath, isNull);
         flipped.onError!('模拟原书排版失败');
         await tester.pump();
-        await tester.tap(find.text('阅读已保存正文'));
+
         await pumpReaderAndSettle(tester);
         expect(find.byType(ReaderEpubSurface), findsNothing);
         await completeReaderIo(tester, () => order.setReversed(book.id, false));
