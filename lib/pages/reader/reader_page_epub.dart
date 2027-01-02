@@ -734,6 +734,10 @@ extension _ReaderPageEpub on _ReaderPageState {
                       ),
                       features: _epubFeatures,
                       layoutOptions: {
+                        if (flux)
+                          'animation': einkModeNotifier.value
+                              ? 'none'
+                              : _pageTurnFor(preset).style.name,
                         'fontSize': visualSpec.textScaler.scale(
                           visualSpec.bodyStyle.fontSize!,
                         ),

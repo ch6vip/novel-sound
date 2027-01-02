@@ -222,6 +222,8 @@ void main() {
           find.byType(ReaderEpubSurface),
         );
         if (!joined) {
+          final nativeChannel = channelName;
+          expect(flipped.fluxPath, endsWith('source.epub'));
           // A page turn crosses the skipped section on the way to the final
           // readable chapter. Its publisher layout has more pages than Flutter.
           commands.clear();
@@ -232,6 +234,8 @@ void main() {
             'direction': 1,
           });
           final last = await waitForPreparation();
+          // Keep the same native book, outstanding bitmap and warmed pages.
+          expect(channelName, nativeChannel);
           expect(last['docKey'], key(0));
           expect(last['hasNext'], isFalse);
           expect(last['previousDocKey'], key(2));
