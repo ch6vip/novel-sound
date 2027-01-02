@@ -138,6 +138,7 @@ import 'package:animations/animations.dart' show FadeThroughTransition;
 import 'widgets/expressive/expressive_motion.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/home/home_skeleton.dart';
+import 'widgets/home/home_header_skeleton.dart';
 import 'widgets/home/classic_home_skeleton.dart';
 
 Future<void> main() async {
@@ -1077,7 +1078,9 @@ class _AppBootstrapState extends State<AppBootstrap> {
     // 转圈只会让人读成应用卡住。提示语留给失败路径——那一屏必须说清
     // 「没读到」并给出重试（#318）。
     return Scaffold(
+      backgroundColor: HomePalette.of(context).canvas,
       body: SafeArea(
+        bottom: false,
         child: Semantics(
           // 骨架是纯形状，读屏用户拿不到任何加载提示：旧实现有一句
           // 「正在读取本地数据…」，这里把它降级成无障碍标签——文案不再占屏，
@@ -1085,28 +1088,35 @@ class _AppBootstrapState extends State<AppBootstrap> {
           label: '正在读取本地数据…',
           liveRegion: true,
           child: ExcludeSemantics(
-            child: CustomScrollView(
-              // 滚动物理跟真实首页一致，否则骨架 → 首页时手感会变一次。
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
-              slivers: [
-                SliverToBoxAdapter(
-                  // 骨架自带的脉动保留：它在说「还在加载」，而不是界面卡住。
-                  //
-                  // 代价是「本地数据未就绪」态没有静止的一帧——测试里不能靠
-                  // `pumpAndSettle()` 等它停下来（会卡到超时），要用有界推进
-                  // 推到目标出现为止（见 test/support/pump_until.dart 的
-                  // pumpUntilFound）。
-                  child: AppStyleTokens.of(context).isClassic
-                      ? const ClassicHomeSkeleton(
-                          loadingStatus: '正在准备首页…',
-                          showLoadingStatus: true,
-                        )
-                      : const HomeSkeleton(
-                          loadingStatus: '正在准备首页…',
-                          showLoadingStatus: true,
-                        ),
+            child: Column(
+              children: [
+                const HomeHeaderSkeleton(),
+                Expanded(
+                  child: CustomScrollView(
+                    // 滚动物理跟真实首页一致，否则骨架 → 首页时手感会变一次。
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    slivers: [
+                      SliverToBoxAdapter(
+                        // 骨架自带的脉动保留：它在说「还在加载」，而不是界面卡住。
+                        //
+                        // 代价是「本地数据未就绪」态没有静止的一帧——测试里不能靠
+                        // `pumpAndSettle()` 等它停下来（会卡到超时），要用有界推进
+                        // 推到目标出现为止（见 test/support/pump_until.dart 的
+                        // pumpUntilFound）。
+                        child: AppStyleTokens.of(context).isClassic
+                            ? const ClassicHomeSkeleton(
+                                loadingStatus: '正在准备首页…',
+                                showLoadingStatus: true,
+                              )
+                            : const HomeSkeleton(
+                                loadingStatus: '正在准备首页…',
+                                showLoadingStatus: true,
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
