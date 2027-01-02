@@ -20,6 +20,19 @@ class AudioPreferences {
 
   static final AudioPreferences instance = AudioPreferences._();
 
+  static const _homeCapsuleKey = 'audio_home_capsule';
+  final showHomeCapsule = ValueNotifier<bool>(true);
+
+  Future<void> setShowHomeCapsule(bool enabled) async {
+    showHomeCapsule.value = enabled;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool(_homeCapsuleKey, enabled);
+    } catch (_) {
+      // Retain this session's preference if storage is unavailable.
+    }
+  }
+
   static const _backgroundPlaybackKey = 'audio_background_playback_enabled';
   static const _rateEngineKey = 'audio_rate_engine';
 
@@ -212,6 +225,7 @@ class AudioPreferences {
       defaultRate.value = rate is num && playbackRates.contains(rate.toDouble())
           ? rate.toDouble()
           : 1;
+      showHomeCapsule.value = sp.get(_homeCapsuleKey) != false;
       final background = sp.get(_backgroundPlaybackKey);
       backgroundPlayback.value = background is bool ? background : true;
       final savedRateEngine = sp.get(_rateEngineKey);
@@ -257,6 +271,7 @@ class AudioPreferences {
     _loading = null;
     defaultVoice.value = const DefaultVoicePreference.automatic();
     defaultRate.value = 1;
+    showHomeCapsule.value = true;
     backgroundPlayback.value = true;
     rateEngine.value = AudioRateEngine.builtIn;
     rateLocked = false;

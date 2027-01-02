@@ -557,6 +557,23 @@ void main() {
     expect(find.text('封面取色卡片'), findsOneWidget);
   });
 
+  testWidgets('跟随主题和手机主题字体分开显示，加载失败时可以再次选择', (tester) async {
+    await mount(tester);
+    final previous = PlatformChannels.invoke;
+    var opens = 0;
+    PlatformChannels.invoke = (channel, method, args) async {
+      if (channel == 'fqapp/system_font' && method == 'open') opens++;
+      return previous?.call(channel, method, args);
+    };
+    expect(find.text('跟随主题'), findsWidgets);
+    for (final attempt in [1, 2]) {
+      await tap(tester, '界面字体');
+      await tap(tester, '跟随手机主题字体');
+      expect(opens, attempt);
+      expect(find.text('已用默认字体，重新选择可重试'), findsOneWidget);
+    }
+  });
+
   testWidgets('type, scale and material propagate and survive reload', (
     tester,
   ) async {

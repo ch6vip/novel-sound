@@ -14,6 +14,25 @@ void main() {
   });
 
   group('ReaderEpubLayoutPreferences', () {
+    test(
+      'engine is automatic by default and saved separately per book',
+      () async {
+        Future<ReaderEpubEngine> read(String id) async =>
+            ReaderEpubEngine.from(await ReaderEpubLayoutPreferences.load(id));
+        for (final engine in ReaderEpubEngine.values) {
+          await ReaderEpubLayoutPreferences.save(
+            'a',
+            ReaderEpubLayoutPreferences.defaults.update({
+              'engine': engine.name,
+            }),
+          );
+          expect(await read('a'), engine);
+          expect(await read('b'), ReaderEpubEngine.auto);
+        }
+        await ReaderEpubLayoutPreferences.reset('a');
+        expect(await read('a'), ReaderEpubEngine.auto);
+      },
+    );
     test('defaults to app typography instead of publisher layout', () async {
       final value = await ReaderEpubLayoutPreferences.load('book-1');
       expect(value.flag('publisher', true), isFalse);

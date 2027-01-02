@@ -44,6 +44,34 @@ class ForegroundStartGateTest {
         assertEquals(listOf("FOREGROUND_SERVICE_CANCELLED", null), replies)
     }
 
+    @Test fun inProcessRefreshRequiresPublishedOwnerAndNoQueuedIntent() {
+        val first = gate.begin("book", replies::add)
+        assertFalse(gate.canRefresh(first, ""))
+        val second = gate.begin("book", replies::add)
+        assertFalse(gate.canRefresh(second, "book"))
+        gate.finish(first)
+        gate.finish(second)
+
+        val nextChapter = gate.begin("book", replies::add)
+        assertTrue(gate.canRefresh(nextChapter, "book"))
+        gate.finish(nextChapter)
+        assertFalse(gate.canRefresh(nextChapter, "book"))
+        assertEquals(listOf<String?>(null, null, null), replies)
+    }
+
+    @Test fun expiredOrCancelledRefreshCannotChangeTheNewPlayback() {
+        val stale = gate.begin("a", replies::add)
+        timers.single().run()
+        assertFalse(gate.canRefresh(stale, "a"))
+        val cancelled = gate.begin("a", replies::add)
+        val current = gate.begin("b", replies::add)
+        assertFalse(gate.canRefresh(cancelled, "a"))
+        assertFalse(gate.canRefresh(current, "a"))
+        assertTrue(gate.canRefresh(current, "b"))
+        gate.clear("b")
+        assertFalse(gate.canRefresh(current, "b"))
+    }
+
     @Test fun stopAndDestroyRetirePendingReceipts() {
         val first = gate.begin("a", replies::add)
         gate.clear("a")

@@ -78,7 +78,7 @@ Windows CI 通过 `flutter test --no-pub scripts/verify_windows_volume_test.dart
 Windows CI 会运行该验证并上传 `windows-hive-migration-inventory` artifact；
 清单也写入该任务的 Summary。夹具不读取真实用户资料，测试密钥由内存存储提供。
 
-需要 Flutter 3.50.0 / Dart 3.14.0、Visual Studio C++ 桌面工具、NuGet CLI、Node.js 和 FFmpeg，不需要 Rust 工具链或私仓权限。
+需要 Flutter 3.50.0 / Dart 3.14.0、Visual Studio C++ 桌面工具、NuGet CLI、Node.js 和 FFmpeg，无需单独编译 Rust 核心。
 执行 `pwsh -File scripts/build_windows.ps1 -FlutterRoot <Flutter SDK 路径>`。
 Windows CMake 直接使用 `prebuilt/core/` 的 Windows x64 成品并按 `fqapi_core.dll` 安装到可执行文件旁；C 解密核心已包含在该成品中。
 构建脚本对中文工作区使用临时英文目录联接，不移动源码。

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,81 @@ void main() {
   tearDown(() async {
     await Hive.close();
     await directory.delete(recursive: true);
+  });
+
+  for (final kind in ['book', 'audio', 'manga', 'manju', 'video']) {
+    test('排行删除只阻止此前排队的同一 $kind 保存', () async {
+      await _save(store, kind, 'a');
+      final selected = store.historySnapshot().single;
+      final pending = _save(store, kind, 'a');
+      final other = _save(store, kind, 'b');
+      expect(await store.removeReadingRankEntries([selected]), 1);
+      await Future.wait([pending, other]);
+      expect(store.historySnapshot().map(historyContentId), ['b']);
+      expect(_totalSeconds(store), _hasPlaybackTime(kind) ? 2 : 0);
+      await _save(store, kind, 'a', seconds: 7);
+      expect(
+        store.historySnapshot().map(historyContentId),
+        unorderedEquals(['a', 'b']),
+      );
+      expect(_totalSeconds(store), _hasPlaybackTime(kind) ? 9 : 0);
+    });
+  }
+
+  test('删除同 ID 小说不拦截音频的在途保存', () async {
+    await _save(store, 'book', 'a');
+    final audio = _save(store, 'audio', 'a');
+    await store.removeReadingRankEntries([
+      {'id': 'a', 'kind': 'book'},
+    ]);
+    await audio;
+    expect(store.historySnapshot().single['kind'], 'audio');
+    expect(_totalSeconds(store), 2);
+  });
+
+  test('旧数据部分迁移后删除并重启，未选数据仍可重试', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final bad = 'x' * 256;
+    final day = DateTime.now();
+    final key = '${day.year}-${day.month}-${day.day}';
+    await prefs.setString(
+      'hist',
+      jsonEncode([
+        {'id': bad},
+        {'id': 'b'},
+        {'id': 'a'},
+      ]),
+    );
+    await prefs.setString(
+      'read_time_map',
+      jsonEncode({
+        'a': {key: 12},
+        'b': {key: 30},
+        bad: {key: 1},
+      }),
+    );
+    await store.init();
+    expect(prefs.getString('hist'), isNotNull);
+    expect(prefs.getString('read_time_map'), isNotNull);
+    expect(
+      await store.removeReadingRankEntries([
+        {'id': 'a'},
+      ]),
+      1,
+    );
+    await store.init();
+    expect(store.historySnapshot().map(historyContentId), ['b']);
+    expect(store.readTimeSnapshot(), {
+      'b': {key: 30.0},
+    });
+    expect(jsonDecode(prefs.getString('hist')!), [
+      {'id': bad},
+      {'id': 'b'},
+    ]);
+    expect(
+      jsonDecode(prefs.getString('read_time_map')!).keys,
+      unorderedEquals(['b', bad]),
+    );
   });
 
   for (final kind in ['book', 'manga', 'audio', 'video', 'manju']) {

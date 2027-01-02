@@ -36,6 +36,9 @@ class _MixPanelState extends State<_MixPanel> {
 
   Future<void> _apply(NarrationMix mix) async {
     if (!mounted || tts.closed) return;
+    if (!tts.supportsMix && tts.supportsNativeMix && mix.localEnabled) {
+      mix = mix.copyWith(localIndex: tts.mix.localIndex);
+    }
     setState(() {
       value = mix;
       message = null;
@@ -117,8 +120,10 @@ class _MixPanelState extends State<_MixPanel> {
       String Function(T) label,
       double volume,
       NarrationMix Function(T) choose,
-      NarrationMix Function(double) gain,
-    ) {
+      NarrationMix Function(double) gain, {
+      bool nativeQueue = false,
+    }) {
+      final queued = nativeQueue && value.localEnabled;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -132,8 +137,18 @@ class _MixPanelState extends State<_MixPanel> {
               for (final v in options)
                 ChoiceChip(
                   label: Text(label(v)),
-                  selected: selected == v,
+                  selected: !queued && selected == v,
                   onSelected: request == null ? (_) => _apply(choose(v)) : null,
+                ),
+              if (nativeQueue && value.localQueue.isNotEmpty)
+                ChoiceChip(
+                  key: const ValueKey('native-mix-queue'),
+                  label: const Text('本地队列'),
+                  selected: queued,
+                  onSelected:
+                      request != null || value.localTrack?.isOnline == true
+                      ? null
+                      : (_) => _apply(value.copyWith(localEnabled: true)),
                 ),
             ],
           ),
@@ -146,7 +161,8 @@ class _MixPanelState extends State<_MixPanel> {
                   divisions: 30,
                   max: .6,
                   activeColor: p.accentText,
-                  onChanged: request != null || selected == options.first
+                  onChanged:
+                      request != null || !queued && selected == options.first
                       ? null
                       : (n) => setState(() => value = gain(n)),
                   onChangeEnd: (n) => _apply(gain(n)),
@@ -176,6 +192,7 @@ class _MixPanelState extends State<_MixPanel> {
           value.musicVolume,
           (v) => value.copyWith(score: v),
           (n) => value.copyWith(musicVolume: n),
+          nativeQueue: !tts.supportsMix && tts.supportsNativeMix,
         ),
         layer<Ambience>(
           '环境音效',
@@ -186,6 +203,11 @@ class _MixPanelState extends State<_MixPanel> {
           (v) => value.copyWith(effect: v),
           (n) => value.copyWith(effectVolume: n),
         ),
+        if (!tts.supportsMix && tts.supportsNativeMix)
+          Text(
+            '独立后台沿用本书的本地播放队列。管理队列或播放在线歌曲，请切回普通朗读。',
+            style: TextStyle(color: p.muted, fontSize: 13),
+          ),
         Text(
           '按书保存，随朗读暂停。按分钟定时结束前 30 秒渐弱。',
           style: TextStyle(color: p.muted, fontSize: 13),

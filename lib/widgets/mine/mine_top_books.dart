@@ -24,6 +24,7 @@ import '../home/home_media_card.dart';
 import '../home/home_sheet.dart';
 import '../wenku/wenku_ui.dart';
 import 'reading_rank_controls.dart';
+import 'reading_rank_delete.dart';
 
 typedef MineOpenEntry = void Function(Map<String, dynamic> entry);
 
@@ -115,15 +116,17 @@ class MineTopBooks extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 12),
-          for (var i = 0; i < visible.length && i < previewCount; i++)
-            Padding(
+          ReadingRankActions(
+            items: visible.take(previewCount).toList(),
+            rowBuilder: (context, index, item) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: MineRankRow(
-                rank: i + 1,
-                item: visible[i],
-                onTap: () => onOpen(visible[i].entry),
+                rank: index,
+                item: item,
+                onTap: () => onOpen(item.entry),
               ),
             ),
+          ),
         ],
       ],
     );

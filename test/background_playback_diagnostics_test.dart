@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:fqapp/pages/background_playback_diagnostics_page.dart';
 import 'package:fqapp/services/background_playback_diagnostics.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/narration_mode.dart';
 import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 
 void main() {
@@ -47,6 +50,119 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  test(
+    'old preferences keep voice and numeric settings without rewriting history',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'system_tts_engine': 'multi',
+        'system_tts_voice': '旧音色',
+        'system_tts_rate': 2,
+        'system_tts_pitch': 1.2,
+        'system_tts_volume': 0,
+        NarrationMode.key: 'future-mode',
+      });
+      final old = await SystemTtsPreferences.load();
+      expect(
+        [old.engine, old.voice, old.rate, old.pitch, old.volume],
+        ['multi', '旧音色', 2, 1.2, 0],
+      );
+      expect(await NarrationMode.load(), NarrationMode.smart);
+      expect(
+        (await SharedPreferences.getInstance()).get(NarrationMode.key),
+        'future-mode',
+      );
+    },
+  );
+
+  test('old hosts report unknown; diagnostic data uses a fixed allowlist', () {
+    final old = BackgroundPlaybackStatus.fromMap(status);
+    expect(old.summary, contains('前台服务 未知'));
+    final current = BackgroundPlaybackStatus.fromMap({
+      ...status,
+      'listenServiceRunning': true,
+      'listenCpuLockHeld': false,
+      'listenWifiLockHeld': 'invalid',
+      'book': 'private title',
+    });
+    expect(current.summary, contains('前台服务 是'));
+    expect(current.summary, contains('CPU 唤醒锁 否'));
+    expect(current.summary, contains('Wi-Fi 锁 未知'));
+    expect(current.summary, isNot(contains('private')));
+  });
+
+  test(
+    'native service diagnostics preserve loading and failure without private data',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      status.addAll({
+        'nativeNarrationActive': true,
+        'nativeNarrationLoading': true,
+        'nativeNarrationFailed': false,
+        'listenServiceRunning': true,
+        'listenPlayWhenReady': true,
+        'listenPlaying': false,
+        'listenCpuLockHeld': true,
+        'listenWifiLockHeld': false,
+        'narrationSessionFocusHeld': true,
+        'owner': 'private-owner',
+        'plan': 'private-plan',
+        'text': 'private-text',
+        'error': 'private-error',
+        'private-flag': true,
+      });
+      final loading = await BackgroundPlaybackDiagnostics.read();
+      expect(loading.summary, contains('独立后台队列 是'));
+      expect(loading.summary, contains('独立队列加载中 是'));
+      expect(loading.summary, contains('请求播放 是'));
+      expect(loading.summary, contains('进度推进 否'));
+      expect(loading.summary, contains('CPU 唤醒锁 是'));
+      expect(loading.summary, contains('Wi-Fi 锁 否'));
+      expect(loading.summary, contains('文件朗读焦点 是'));
+      expect(loading.runtime, isNot(contains('private-flag')));
+      expect(loading.summary, isNot(contains('private')));
+      status['nativeNarrationLoading'] = false;
+      status['nativeNarrationFailed'] = true;
+      expect(
+        (await BackgroundPlaybackDiagnostics.read()).summary,
+        contains('独立队列异常 是'),
+      );
+      status['nativeNarrationActive'] = false;
+      expect(
+        (await BackgroundPlaybackDiagnostics.read()).summary,
+        isNot(contains('独立队列异常')),
+      );
+    },
+  );
+
+  testWidgets('copied report follows the background preference after loading', (
+    tester,
+  ) async {
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await show(tester);
+    AudioPreferences.instance.backgroundPlayback.value = false;
+    await tester.pumpAndSettle();
+    final copy = find.text('复制朗读诊断');
+    await tester.scrollUntilVisible(
+      copy,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(copy);
+    await tester.pump();
+    expect(copied, contains('后台听书 关'));
+  });
+
   testWidgets(
     'opening is read only; absent channel is not a denied permission',
     (tester) async {
@@ -72,10 +188,20 @@ void main() {
       expect(find.text('仍受系统电池优化管理'), findsOneWidget);
       status['batteryExempt'] = true;
       status['channelEnabled'] = false;
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
       await tester.pumpAndSettle();
       expect(find.text('已不受系统电池优化限制'), findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, 600));
+      await tester.pumpAndSettle();
       expect(find.text('听书通知渠道已关闭'), findsOneWidget);
       await tester.ensureVisible(find.text('打开通知设置'));
       await tester.tap(find.text('打开通知设置'));

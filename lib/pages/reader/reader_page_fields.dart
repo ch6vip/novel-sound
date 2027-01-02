@@ -136,7 +136,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _epubWindowGeneration = 0;
   Size _epubViewport = Size.zero;
   bool _epubGesture = false;
-  String? _epubRenderError;
+  String? _fluxPath;
+  bool _fluxFailed = false;
+  int _engineGeneration = 0;
   String _bookAuthor = '';
   Timer? _keepLightTimer;
   String? _titleFontFamily;

@@ -35,6 +35,7 @@ class LegadoReaderCatalogue {
   }
 
   final List<LegadoChapterItem> _toc;
+  List<LegadoChapterItem> get toc => _toc;
   final _indices = <String, int>{};
   late final List<Chapter> chapters;
   int? _reloadLogin;
@@ -137,8 +138,9 @@ class LegadoReaderCatalogue {
   static Future<(LegadoBookItem, LegadoReaderCatalogue)> resolve(
     LegadoBookSource source,
     LegadoBookItem book,
-    LegadoBookService service,
-  ) async {
+    LegadoBookService service, {
+    bool force = false,
+  }) async {
     final login = service.directoryLogin(source);
     void check() {
       requireEnabled(source);
@@ -154,7 +156,9 @@ class LegadoReaderCatalogue {
         ? await service.bookInfo(source, book)
         : book;
     check();
-    final toc = await service.toc(source, detail);
+    final toc = force
+        ? await service.refreshToc(source, detail)
+        : await service.toc(source, detail);
     check();
     final catalogue = LegadoReaderCatalogue(toc);
     if (catalogue.chapters.isEmpty) throw StateError('未找到可读章节，请重试');

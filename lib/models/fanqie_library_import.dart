@@ -58,6 +58,22 @@ class FanqieShelfCoverage {
   }
 }
 
+class _FanqieShelfSnapshot {
+  final Set<String> activeIds = {};
+  final Set<String> deletedIds = {};
+  int recognized = 0;
+
+  void record(String id, {required bool deleted}) {
+    recognized++;
+    if (deleted) {
+      deletedIds.add(id);
+      activeIds.remove(id);
+    } else if (!deletedIds.contains(id)) {
+      activeIds.add(id);
+    }
+  }
+}
+
 class FanqieLibraryImport {
   final Map<String, Map<String, dynamic>> _books = {};
   final Map<String, Map<String, dynamic>> _positions = {};
@@ -76,6 +92,7 @@ class FanqieLibraryImport {
   final Map<String, String> _folderMemberships = {};
   final Map<String, int> _pendingPages = {};
   int? _expected;
+  Set<String>? _snapshotIds;
   String? _shelfProblem;
   bool _hasShelfSource = false;
   bool _shelfSourceFailed = false;
@@ -96,11 +113,22 @@ class FanqieLibraryImport {
       raw['is_delete'] == 1 ||
       raw['is_delete'] == '1';
 
-  FanqieShelfCoverage get shelfCoverage => FanqieShelfCoverage(
-    expected: _expected,
-    received: _activeShelfIds.length,
-    problem: _shelfProblem ?? (_pendingPages.isNotEmpty ? '书架分页未完成' : null),
-  );
+  FanqieShelfCoverage get shelfCoverage {
+    var problem = _shelfProblem;
+    if (_pendingPages.isNotEmpty) problem ??= '书架分页未完成';
+    final ids = _snapshotIds;
+    if (ids != null && !_sameIds(ids, _activeShelfIds)) {
+      problem ??= '书架快照与汇总的作品 ID 不一致';
+    }
+    return FanqieShelfCoverage(
+      expected: _expected,
+      received: _activeShelfIds.length,
+      problem: problem,
+    );
+  }
+
+  static bool _sameIds(Set<String> a, Set<String> b) =>
+      a.length == b.length && a.containsAll(b);
 
   FanqieShelfCoverage? get observedCoverage =>
       _observedShelf ? shelfCoverage : null;
@@ -115,26 +143,21 @@ class FanqieLibraryImport {
     }
   }
 
-  static int? _listCount(Map data) {
-    for (final field in [
-      'book_shelf_info_all',
-      'book_shelf_info',
-      'book_list',
-      'data_list',
-      'items',
-    ]) {
-      final value = data[field];
-      if (value is List) return value.length;
-    }
-    return null;
-  }
+  static const _shelfListFields = [
+    'book_shelf_info_all',
+    'book_shelf_info',
+    'book_list',
+    'data_list',
+    'items',
+  ];
 
-  void _observePage(Map<String, dynamic> source, dynamic data) {
+  /// Returns the list field that can establish coverage without a total.
+  String? _observePage(Map<String, dynamic> source, dynamic data) {
     final resource = source['resource'];
     final snapshot = resource == 'shelf_list' || resource == 'shelf_info';
     if (data is! Map) {
       if (data is! List) _shelfProblem ??= '书架响应缺少数据';
-      return;
+      return null;
     }
     final key = '$resource:${source['folderId'] ?? ''}';
     final offset = int.tryParse('${source['offset'] ?? 0}');
@@ -157,32 +180,26 @@ class FanqieLibraryImport {
         _pendingPages[key] = next;
       }
     }
-    if (!snapshot) return;
-    const listFields = [
-      'book_shelf_info_all',
-      'book_shelf_info',
-      'book_list',
-      'data_list',
-      'items',
-    ];
-    final present = listFields.where(data.containsKey).toList();
-    if (present.isNotEmpty && !present.any((field) => data[field] is List)) {
+    if (!snapshot) return null;
+    final listField = _shelfListFields
+        .where((key) => data[key] is List)
+        .firstOrNull;
+    if (listField == null && _shelfListFields.any(data.containsKey)) {
       markShelfIncomplete('书架响应缺少有效列表');
     }
-    final listCount = _listCount(data);
     final snapshotLimit = source['snapshotLimit'];
     if (offset == 0 &&
         !data.containsKey('total') &&
         !data.containsKey('total_count') &&
         snapshotLimit is int &&
         snapshotLimit > 0 &&
-        listCount != null &&
-        listCount < snapshotLimit &&
+        listField != null &&
+        (data[listField] as List).length < snapshotLimit &&
         more != true &&
         all != false) {
-      // A snapshot shorter than the requested upstream count bound proves no
-      // further rows exist even though this endpoint omits an explicit total.
-      _recordExpected(listCount);
+      // The raw row count proves this response is below the request bound.
+      // Its active identities are counted independently during the shelf visit.
+      return listField;
     }
     for (final field in ['total_count', 'total']) {
       if (!data.containsKey(field)) continue;
@@ -193,6 +210,7 @@ class FanqieLibraryImport {
         _recordExpected(total);
       }
     }
+    return null;
   }
 
   /// 公共主页 `bookshelf/v` 风格：`items[]` 分页没有 `next_offset`，
@@ -267,7 +285,7 @@ class FanqieLibraryImport {
         if (time > (record['time'] as int)) record['time'] = time;
       }
     } else if (shelf) {
-      _observePage(source, data);
+      final snapshotField = _observePage(source, data);
       _hasShelfSource = true;
       if (resource == 'folder_list') {
         _collectFolderList(data);
@@ -278,17 +296,21 @@ class FanqieLibraryImport {
         return;
       }
       if (data is! Map) {
-        _visitShelfValue(data);
+        if (data is List) _visitShelfRows(data);
         return;
       }
-      for (final name in [
-        'book_shelf_info_all',
-        'book_shelf_info',
-        'book_list',
-        'data_list',
-        'items',
-      ]) {
-        if (data[name] is List) _visitShelfValue(data[name]);
+      for (final name in _shelfListFields) {
+        final rows = data[name];
+        if (rows is! List) continue;
+        final snapshot = name == snapshotField ? _FanqieShelfSnapshot() : null;
+        _visitShelfRows(rows, snapshot: snapshot);
+        if (snapshot == null) continue;
+        _recordExpected(snapshot.activeIds.length);
+        final previous = _snapshotIds;
+        if (previous != null && !_sameIds(previous, snapshot.activeIds)) {
+          markShelfIncomplete('上游书架快照的作品 ID 发生变化');
+        }
+        _snapshotIds ??= snapshot.activeIds;
       }
     } else if ((resource == 'progress_list' || resource == 'progress_batch') &&
         data is List) {
@@ -331,10 +353,107 @@ class FanqieLibraryImport {
     'item_detail',
   ];
 
+  static String? _bookId(Map value) =>
+      _id(value['book_id_str']) ?? _id(value['book_id']);
+
+  static bool _hasBookFields(Map value) =>
+      value.containsKey('book_type') ||
+      value.containsKey('book_id') ||
+      value.containsKey('book_id_str');
+
+  static Iterable<dynamic> _shelfChildren(Map value) sync* {
+    for (final entry in value.entries) {
+      final key = entry.key.toString().toLowerCase();
+      if (key.contains('recommend') ||
+          key.contains('delete') ||
+          key == 'booklist' ||
+          key == 'bookshelf_tab') {
+        continue;
+      }
+      final child = entry.value;
+      if (child is Map || child is List) yield child;
+    }
+  }
+
+  // A wrapped row may describe the same book several times. Check it before
+  // applying any of its fields to shelf membership or history.
+  static bool _hasConflictingIds(dynamic row) {
+    if (row is Map &&
+        _hasBookFields(row) &&
+        !_detailKeys.any(row.containsKey)) {
+      return false;
+    }
+    String? first;
+    bool conflicts(Map entry) {
+      final id = _bookId(entry);
+      first ??= id;
+      return id != null && id != first;
+    }
+
+    bool visit(dynamic value) {
+      if (value is List) return value.any(visit);
+      if (value is! Map) return false;
+      if (!_hasBookFields(value)) return _shelfChildren(value).any(visit);
+      if (conflicts(value)) return true;
+      for (final key in _detailKeys) {
+        final detail = value[key];
+        if (detail is Map && conflicts(detail)) return true;
+      }
+      return false;
+    }
+
+    return visit(row);
+  }
+
+  void _visitShelfRows(
+    List rows, {
+    _FanqieShelfSnapshot? snapshot,
+    String? folderName,
+    bool folderItems = false,
+  }) {
+    for (final row in rows) {
+      final recognized = snapshot?.recognized;
+      if (row is Map &&
+          !_hasBookFields(row) &&
+          (row.containsKey('folder_id') ||
+              row.containsKey('folder_id_str') ||
+              row.containsKey('folder_name')) &&
+          !_detailKeys.any(row.containsKey) &&
+          _shelfListFields.any((key) => row[key] is List)) {
+        // A folder contains separate rows, each with its own identity.
+        for (final key in _shelfListFields) {
+          final children = row[key];
+          if (children is List) {
+            _visitShelfRows(
+              children,
+              snapshot: snapshot,
+              folderName: folderName,
+              folderItems: folderItems,
+            );
+          }
+        }
+      } else if (_hasConflictingIds(row)) {
+        markShelfIncomplete('同一书架条目包含不同的作品 ID');
+        continue;
+      } else {
+        _visitShelfValue(
+          row,
+          snapshot: snapshot,
+          folderName: folderName,
+          folderItems: folderItems,
+        );
+      }
+      if (snapshot != null && snapshot.recognized == recognized) {
+        markShelfIncomplete('书架条目缺少有效 ID 或类型');
+      }
+    }
+  }
+
   void _visitShelfValue(
     dynamic value, {
     String? folderName,
     bool folderItems = false,
+    _FanqieShelfSnapshot? snapshot,
   }) {
     if (value is List) {
       for (final item in value) {
@@ -342,12 +461,13 @@ class FanqieLibraryImport {
           item,
           folderName: folderName,
           folderItems: folderItems,
+          snapshot: snapshot,
         );
       }
       return;
     }
     if (value is! Map) return;
-    var id = _id(value['book_id_str']) ?? _id(value['book_id']);
+    var id = _bookId(value);
     var fromItemId = false;
     var deleted = _isDeleted(value);
     var hasType = value.containsKey('book_type');
@@ -356,7 +476,7 @@ class FanqieLibraryImport {
       for (final key in _detailKeys) {
         final nested = value[key];
         if (nested is! Map) continue;
-        final nestedId = _id(nested['book_id_str']) ?? _id(nested['book_id']);
+        final nestedId = _bookId(nested);
         if (id != null && nestedId != null && nestedId != id) continue;
         id ??= nestedId;
         deleted |= _isDeleted(nested);
@@ -371,10 +491,7 @@ class FanqieLibraryImport {
         fromItemId = id != null;
       }
     }
-    final hasBookFields =
-        value.containsKey('book_type') ||
-        value.containsKey('book_id') ||
-        value.containsKey('book_id_str');
+    final hasBookFields = _hasBookFields(value);
     final isFolderItem =
         folderItems &&
         (value.containsKey('item_id') || value.containsKey('item_id_str'));
@@ -384,6 +501,9 @@ class FanqieLibraryImport {
       return;
     }
     if (id != null && (hasBookFields || isFolderItem)) {
+      if (deleted || type != null || (!hasType && folderItems)) {
+        snapshot?.record(id, deleted: deleted);
+      }
       if (deleted) {
         skipped++;
         _deletedShelfIds.add(id);
@@ -440,22 +560,13 @@ class FanqieLibraryImport {
       }
       return;
     }
-    for (final entry in value.entries) {
-      final key = entry.key.toString().toLowerCase();
-      if (key.contains('recommend') ||
-          key.contains('delete') ||
-          key == 'booklist' ||
-          key == 'bookshelf_tab') {
-        continue;
-      }
-      final child = entry.value;
-      if (child is Map || child is List) {
-        _visitShelfValue(
-          child,
-          folderName: folderName,
-          folderItems: folderItems,
-        );
-      }
+    for (final child in _shelfChildren(value)) {
+      _visitShelfValue(
+        child,
+        folderName: folderName,
+        folderItems: folderItems,
+        snapshot: snapshot,
+      );
     }
   }
 
@@ -497,11 +608,13 @@ class FanqieLibraryImport {
 
   void _collectFolderDetail(dynamic data, {String? requestId}) {
     if (data is! Map) {
-      _visitShelfValue(
-        data,
-        folderName: _folderNamesById[requestId],
-        folderItems: true,
-      );
+      if (data is List) {
+        _visitShelfRows(
+          data,
+          folderName: _folderNamesById[requestId],
+          folderItems: true,
+        );
+      }
       return;
     }
     if (_isDeleted(data)) return;
@@ -516,13 +629,6 @@ class FanqieLibraryImport {
     if (folderId != null && folderName != null) {
       _folderNamesById[folderId] = folderName;
     }
-    const itemFields = {
-      'items',
-      'book_list',
-      'book_shelf_info_all',
-      'book_shelf_info',
-      'data_list',
-    };
     for (final entry in data.entries) {
       final key = entry.key.toString();
       final value = entry.value;
@@ -532,8 +638,8 @@ class FanqieLibraryImport {
             _collectFolderDetail(child);
           }
         }
-      } else if (itemFields.contains(key) && value is List) {
-        _visitShelfValue(value, folderName: folderName, folderItems: true);
+      } else if (_shelfListFields.contains(key) && value is List) {
+        _visitShelfRows(value, folderName: folderName, folderItems: true);
       }
     }
   }
@@ -541,7 +647,7 @@ class FanqieLibraryImport {
   bool _novel(Map raw) => raw['book_type']?.toString() == '0';
 
   Map<String, dynamic>? _include(Map raw, {String? fallbackId}) {
-    final id = _id(raw['book_id_str']) ?? _id(raw['book_id']) ?? fallbackId;
+    final id = _bookId(raw) ?? fallbackId;
     if (id == null) return null;
     final record = _books.putIfAbsent(
       id,
@@ -632,9 +738,11 @@ class FanqieLibraryImport {
   ];
 
   List<Map<String, dynamic>> get records => [
-    // A later shelf deletion or type correction must not manufacture history.
+    // Shelf-only records outside the complete snapshot must not become history.
     for (final entry in _books.entries)
-      if (_shelfIds.contains(entry.key) || _historyIds.contains(entry.key))
+      if (_historyIds.contains(entry.key) ||
+          (_shelfIds.contains(entry.key) &&
+              (_snapshotIds?.contains(entry.key) ?? true)))
         {
           ...entry.value,
           if (_positions[entry.key] case final position?) ...{

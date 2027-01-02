@@ -73,6 +73,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
     this.onClose,
     this.groupChildren = true,
     this.einkScroll = false,
+    this.transparent = false,
   });
 
   final ReaderThemePreset preset;
@@ -83,6 +84,9 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
   final List<Widget> children;
   final bool groupChildren;
   final bool einkScroll;
+
+  /// 调整数值时把面板底板变透明，让后面的正文透出来，直观看到改动幅度。
+  final bool transparent;
 
   Widget _scrollArea(Widget child) =>
       einkScroll ? EinkScrollArea(reserveMargin: true, child: child) : child;
@@ -125,7 +129,9 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
           data: style.theme(Theme.of(context)),
           child: ThemeContainerSurface(
             slot: 'panel',
+            // 调整透视期间不叠加主题容器的底色/毛玻璃，否则正文仍被挡在后面。
             enabled: !preset.isEink,
+            hideBackground: transparent,
             surfaceColor: style.background,
             borderRadius: BorderRadius.vertical(
               top: Radius.circular(topRadius),
@@ -136,7 +142,9 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
               duration: preset.isEink || keyboard > 0
                   ? Duration.zero
                   : const Duration(milliseconds: 160),
-              decoration: panelCustomized
+              decoration: transparent
+                  ? style.decoration(transparent: true)
+                  : panelCustomized
                   ? BoxDecoration(
                       color: Colors.transparent,
                       borderRadius: BorderRadius.vertical(
@@ -159,7 +167,15 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (!scrollHeader) _header(context, preset),
+                      // 调整透视期间连标题栏（标题字、关闭按钮）一起隐去，只留正在调的控件。
+                      if (!scrollHeader)
+                        Visibility(
+                          visible: !transparent,
+                          maintainSize: true,
+                          maintainAnimation: true,
+                          maintainState: true,
+                          child: _header(context, preset),
+                        ),
                       Flexible(
                         child: body != null
                             ? Padding(
@@ -173,13 +189,22 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                                       ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
                                       : const EdgeInsets.fromLTRB(0, 4, 0, 16),
                                   child: groupChildren
-                                      ? ReaderPanelSections(children: children)
+                                      ? ReaderPanelSections(
+                                          transparent: transparent,
+                                          children: children,
+                                        )
                                       : Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.stretch,
                                           children: [
                                             if (scrollHeader)
-                                              _header(context, preset),
+                                              Visibility(
+                                                visible: !transparent,
+                                                maintainSize: true,
+                                                maintainAnimation: true,
+                                                maintainState: true,
+                                                child: _header(context, preset),
+                                              ),
                                             ...children,
                                           ],
                                         ),
@@ -890,8 +915,19 @@ class ReaderPanelSections extends StatelessWidget {
     for (final child in children) {
       if (child is ReaderSettingsDivider) {
         finish();
+      } else if (child is ReaderSettingsSectionHeader) {
+        finish();
+        // 调整透视时小标题也隐去；分组边界仍按小标题切分，不改变后续行的归属。
+        current.add(
+          Visibility(
+            visible: !transparent,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: child,
+          ),
+        );
       } else {
-        if (child is ReaderSettingsSectionHeader) finish();
         current.add(child);
       }
     }

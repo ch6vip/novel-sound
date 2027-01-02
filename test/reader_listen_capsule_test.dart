@@ -210,6 +210,13 @@ void main() {
     await tester.tap(find.text('沉浸'));
     await _flush(tester);
     final slider = find.byKey(const ValueKey('tts-progress'));
+    expect(
+      tester.getBottomLeft(slider).dy,
+      lessThanOrEqualTo(
+        tester.getTopLeft(find.byKey(const ValueKey('tts-controls'))).dy,
+      ),
+      reason: '底部独立后台入口不能覆盖进度条的点击区域',
+    );
     await tester.tapAt(tester.getCenter(slider));
     await _flush(tester);
     expect(tts.spokenOffset, greaterThan(tts.spokenText.indexOf('潮水')));

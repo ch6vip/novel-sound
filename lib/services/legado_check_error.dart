@@ -41,6 +41,7 @@ LegadoCheckIssue classifyLegadoCheckError(Object error) {
     case LegadoWebViewUnavailableException():
     case LegadoHttpStatusError(statusCode: 401):
       return LegadoCheckIssue.verification;
+    case LegadoResponseTooLarge():
     case LegadoHttpStatusError():
     case TimeoutException():
     case IOException():

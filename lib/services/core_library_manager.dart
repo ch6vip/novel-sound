@@ -106,6 +106,9 @@ class CoreLibraryManager {
   Future<void>? _selection;
   Future<void>? _initializing;
   Directory? _backendDirectory;
+  // Do not attribute a persisted version from a previous process to this run.
+  String? _runtimeVersion;
+  String? get runtimeVersion => _runtimeVersion;
   String? _activeImportedPath;
   String? _activeImportedFileName;
   bool _startupUsesImportedCore = false;
@@ -348,6 +351,7 @@ class CoreLibraryManager {
 
   /// Stores the reported version after FRB has completed its interface check.
   Future<void> recordVersion(String version) async {
+    _runtimeVersion = version;
     await prepareForStartup();
     final saved = await _readState();
     saved

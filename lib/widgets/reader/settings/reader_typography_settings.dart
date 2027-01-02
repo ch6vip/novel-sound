@@ -36,6 +36,7 @@ class ReaderTypographySettings extends StatelessWidget {
     this.sliderBuilder,
     this.decorate,
     this.onPickTitleFont,
+    this.onNumericAdjust,
   });
 
   final ReaderPreferences value;
@@ -44,13 +45,16 @@ class ReaderTypographySettings extends StatelessWidget {
   final bool nativeEpub;
   final ReaderTypographyCategory category;
   final ReaderTypographySliderBuilder? sliderBuilder;
-  final Widget Function(Widget)? decorate;
+  final Widget Function(Widget, [Key?])? decorate;
   final Future<ReaderFont?> Function()? onPickTitleFont;
+
+  /// 数值步进（+/− 或输入）改动前回调对应的行 id，宿主用来做短暂透视预览。
+  final ValueChanged<String>? onNumericAdjust;
 
   void _apply(ReaderPreferences Function(ReaderPreferences) change) =>
       onChanged(change(value));
 
-  Widget _item(Widget child) => decorate?.call(child) ?? child;
+  Widget _item(Widget child, [Key? key]) => decorate?.call(child, key) ?? child;
 
   Widget _slider({
     required String id,
@@ -128,8 +132,12 @@ class ReaderTypographySettings extends StatelessWidget {
             max: max,
             step: (max - min) / divisions,
             format: format,
-            onChanged: (next) => _apply((prefs) => apply(prefs, next)),
+            onChanged: (next) {
+              onNumericAdjust?.call(id);
+              _apply((prefs) => apply(prefs, next));
+            },
           ),
+          ValueKey('$id-numeric'),
         ),
       ],
     );
@@ -145,7 +153,7 @@ class ReaderTypographySettings extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_shows(ReaderTypographyCategory.font)) ...[
-          if (compact) const ReaderSettingsSectionHeader(title: '文字与标题'),
+          if (compact) _item(const ReaderSettingsSectionHeader(title: '文字与标题')),
           _slider(
             id: 'reader-font-size',
             label: '字号',
@@ -330,8 +338,8 @@ class ReaderTypographySettings extends StatelessWidget {
         ],
         if (_shows(ReaderTypographyCategory.paragraph)) ...[
           if (compact) ...[
-            const ReaderSettingsDivider(),
-            const ReaderSettingsSectionHeader(title: '段落间距'),
+            _item(const ReaderSettingsDivider()),
+            _item(const ReaderSettingsSectionHeader(title: '段落间距')),
           ],
           _slider(
             id: 'paragraph-indent-count',
@@ -379,8 +387,8 @@ class ReaderTypographySettings extends StatelessWidget {
         ],
         if (_shows(ReaderTypographyCategory.page)) ...[
           if (compact) ...[
-            const ReaderSettingsDivider(),
-            const ReaderSettingsSectionHeader(title: '页面留白'),
+            _item(const ReaderSettingsDivider()),
+            _item(const ReaderSettingsSectionHeader(title: '页面留白')),
           ],
           _slider(
             id: 'reader-vertical-padding',

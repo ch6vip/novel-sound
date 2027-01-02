@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,41 @@ void main() {
   setUp(() {
     store.resetForTest();
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('文件仍在读取时取消预览，停止输入且不写入书源', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    var cancelled = false;
+    final input = StreamController<List<int>>(onCancel: () => cancelled = true);
+    addTearDown(input.close);
+    final selection = showLegadoImportPreview(
+      t.element(find.byType(Scaffold)),
+      openFile: () => input.stream,
+    );
+    await t.pump();
+    final clock = Stopwatch()..start();
+    while (!input.hasListener && clock.elapsed < const Duration(seconds: 5)) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(input.hasListener, isTrue);
+    input.add(utf8.encode('[${jsonEncode(_book.toJson())},'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(await selection, isNull);
+    expect(cancelled, isTrue);
+    // Closing the stream, the open file and the directory each post real
+    // I/O completions. Allow them to reach the fake clock before teardown.
+    for (var i = 0; i < 5; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await t.pump();
+    }
+    expect(store.sources, isEmpty);
   });
 
   testWidgets('预览按状态筛选，全选只影响当前分类，确认保留原顺序和其他分类的勾选', (t) async {

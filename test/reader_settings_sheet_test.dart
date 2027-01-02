@@ -28,6 +28,8 @@ import 'package:fqapp/widgets/reader/reader_custom_background.dart';
 import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 import 'package:fqapp/widgets/reader/settings/reader_turn_preview.dart';
+import 'package:fqapp/widgets/reader/settings/reader_style_colors.dart';
+import 'package:fqapp/widgets/reader/reader_value_slider.dart';
 import 'package:fqapp/widgets/wenku/src/performance_preferences.dart';
 
 import 'support/fakes.dart';
@@ -53,6 +55,138 @@ void main() {
   });
 
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  testWidgets('经典字号连点重新计时，透视结束后恢复面板', (tester) async {
+    final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
+    addTearDown(store.dispose);
+    final changes = await _openSheet(tester, store: store);
+    final increase = find.byKey(const ValueKey('reader-font-size-increase'));
+    final frame = find.byType(ReaderSettingsSheetFrame);
+    bool transparent() =>
+        tester.widget<ReaderSettingsSheetFrame>(frame).transparent;
+    expect(transparent(), isFalse);
+    await tester.tap(increase);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(transparent(), isTrue);
+    await tester.tap(increase);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(transparent(), isTrue);
+    await tester.pump(const Duration(milliseconds: 310));
+    expect(transparent(), isFalse);
+    expect(
+      changes.last.fontSize,
+      greaterThan(const ReaderPreferences().fontSize),
+    );
+    await tester.tap(increase);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final end in ['取消', '松手', '关闭子面板']) {
+    testWidgets('二级排版拖动时两层透视，$end后恢复', (tester) async {
+      final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
+      addTearDown(store.dispose);
+      final changes = await _openSheet(
+        tester,
+        store: store,
+        theme: end == '取消'
+            ? null
+            : ThemeData(
+                extensions: const [
+                  ThemePresentation(
+                    containers: ThemeContainersSpec(
+                      panel: ThemeContainerBackgroundSpec(
+                        opacity: .7,
+                        glassBlur: 3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      );
+      final nav = find.text('详细排版与标题');
+      await tester.ensureVisible(nav);
+      await tester.pumpAndSettle();
+      await tester.tap(nav);
+      await tester.pumpAndSettle();
+      final slider = find.byKey(const ValueKey('reader-letter-spacing')).last;
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      Iterable<bool> states() => tester
+          .widgetList<ReaderSettingsSheetFrame>(
+            find.byType(ReaderSettingsSheetFrame),
+          )
+          .map((w) => w.transparent);
+      expect(states(), [false, false]);
+      final control = find
+          .ancestor(of: slider, matching: find.byType(ReaderValueSlider))
+          .first;
+      final state = tester.state(control);
+      final start = tester.getCenter(slider);
+      final pointer = await tester.startGesture(start);
+      await pointer.moveBy(const Offset(36, 0));
+      await tester.pump();
+      expect(states(), [true, true]);
+      expect(tester.getCenter(slider), start);
+      expect(tester.state(control), same(state));
+      await pointer.moveBy(const Offset(35, 0));
+      await tester.pump();
+      expect(tester.getCenter(slider), start);
+      if (end == '关闭子面板') {
+        final stale = tester.widget<ReaderValueSlider>(control).onCommitted!;
+        Navigator.of(tester.element(slider)).pop();
+        await tester.pumpAndSettle();
+        expect(states(), [false]);
+        expect(changes.last.letterSpacing, greaterThan(0));
+        stale(-0.4);
+        await pointer.cancel();
+        await tester.pumpAndSettle();
+        expect(changes.last.letterSpacing, greaterThan(0));
+        expect(tester.takeException(), isNull);
+        return;
+      }
+      if (end == '取消') {
+        await pointer.cancel();
+      } else {
+        await pointer.up();
+      }
+      await tester.pumpAndSettle();
+      expect(states(), [false, false]);
+    });
+  }
+
+  testWidgets('三模式颜色透视隐藏整组控件并保留模式', (tester) async {
+    final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
+    addTearDown(store.dispose);
+    await _openSheet(tester, store: store);
+    final nav = find.text('三模式颜色与背景');
+    await tester.ensureVisible(nav);
+    await tester.pumpAndSettle();
+    await tester.tap(nav);
+    await tester.pumpAndSettle();
+    final colors = find.byType(ReaderStyleColors);
+    final night = find.descendant(of: colors, matching: find.text('夜间'));
+    await tester.tap(night);
+    await tester.pumpAndSettle();
+    final state = tester.state(colors);
+    final panel = tester.widget<ReaderStyleColors>(colors);
+    panel.onChanged(panel.value);
+    await tester.pump();
+    expect(night.hitTestable(), findsNothing);
+    expect(
+      tester
+          .widgetList<ReaderSettingsSheetFrame>(
+            find.byType(ReaderSettingsSheetFrame),
+          )
+          .map((w) => w.transparent),
+      [true, true],
+    );
+    await tester.pump(const Duration(milliseconds: 910));
+    await tester.pumpAndSettle();
+    expect(night.hitTestable(), findsOneWidget);
+    expect(tester.state(colors), same(state));
+  });
 
   testWidgets('段落设置可关闭默认启用的底部对齐', (tester) async {
     final changes = await _openSheet(tester);
@@ -1635,6 +1769,7 @@ Future<List<ReaderPreferences>> _openSheet(
   bool einkOverride = false,
   bool oledOverride = false,
   AppThemeStyleStore? store,
+  ThemeData? theme,
   ReaderSettingsSection section = ReaderSettingsSection.all,
   ReaderBackgroundLibrary backgroundLibrary = const ReaderBackgroundLibrary(),
 }) async {
@@ -1642,6 +1777,7 @@ Future<List<ReaderPreferences>> _openSheet(
   final changes = <ReaderPreferences>[];
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,

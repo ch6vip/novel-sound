@@ -9,10 +9,16 @@ class NarrationFocusTest {
     private val callbacks = mutableListOf<(Int) -> Unit>()
     private val events = mutableListOf<Pair<String, String>>()
     private var allowed = true
+    private var pauseForDuck = false
     private val focus = NarrationFocus(
-        request = { callbacks.add(it); allowed },
+        request = { pause, callback ->
+            assertEquals(pauseForDuck, pause)
+            callbacks.add(callback)
+            allowed
+        },
         abandon = {},
-        notify = { owner, action -> events.add(owner to action) }
+        notify = { owner, action -> events.add(owner to action) },
+        pauseWhenDucked = { pauseForDuck }
     )
 
     @Test fun segmentsAndChaptersReuseTheSessionFocus() {
@@ -22,7 +28,8 @@ class NarrationFocusTest {
         assertTrue(focus.canPlay("a"))
     }
 
-    @Test fun transientAndDuckPauseOnceAndGainResumesOnce() {
+    @Test fun legacyTransientAndDuckPauseOnceAndGainResumesOnce() {
+        pauseForDuck = true
         for (loss in listOf(-2, -3)) {
             focus.acquire("a")
             callbacks.last()(loss)
@@ -34,6 +41,62 @@ class NarrationFocusTest {
             assertTrue(focus.canPlay("a"))
         }
         assertEquals(listOf("interruptionPause", "interruptionResume", "interruptionPause", "interruptionResume"), events.map { it.second })
+    }
+
+    @Test fun duckKeepsSessionAndDoesNotSendPauseOrResume() {
+        focus.acquire("a")
+        callbacks.last()(-3)
+        callbacks.last()(-3)
+        assertTrue(focus.canPlay("a"))
+        assertEquals("a", focus.owner)
+        callbacks.last()(1)
+        assertTrue(events.isEmpty())
+        assertTrue(focus.acquire("a"))
+        assertEquals(1, callbacks.size)
+    }
+
+    @Test fun duckAfterTransientDoesNotResumeUntilGain() {
+        focus.acquire("a")
+        callbacks.last()(-2)
+        callbacks.last()(-3)
+        assertFalse(focus.canPlay("a"))
+        assertEquals(listOf("interruptionPause"), events.map { it.second })
+        callbacks.last()(1)
+        callbacks.last()(1)
+        assertTrue(focus.canPlay("a"))
+        assertEquals(listOf("interruptionPause", "interruptionResume"), events.map { it.second })
+    }
+
+    @Test fun duckPolicyIsSnapshottedPerRequest() {
+        focus.acquire("a")
+        pauseForDuck = true
+        callbacks.last()(-3)
+        assertTrue(focus.canPlay("a"))
+        focus.release("a")
+        focus.acquire("a")
+        pauseForDuck = false
+        callbacks.last()(-3)
+        assertFalse(focus.canPlay("a"))
+        assertEquals(listOf("interruptionPause"), events.map { it.second })
+    }
+
+    @Test fun permanentLossAfterTransientCannotResume() {
+        focus.acquire("a")
+        callbacks.last()(-2)
+        callbacks.last()(-1)
+        callbacks.last()(-3)
+        callbacks.last()(1)
+        assertFalse(focus.canPlay("a"))
+        assertEquals(listOf("interruptionPause", "interruptionStop"), events.map { it.second })
+    }
+
+    @Test fun noisyAfterTransientCannotResume() {
+        focus.acquire("a")
+        callbacks.last()(-2)
+        focus.noisy()
+        callbacks.last()(1)
+        assertFalse(focus.canPlay("a"))
+        assertEquals(listOf("interruptionPause", "interruptionStop"), events.map { it.second })
     }
 
     @Test fun manualPauseRetiresPendingGain() {
@@ -87,7 +150,7 @@ class NarrationFocusTest {
     @Test fun requestExceptionClearsOwnership() {
         var abandoned = 0
         val failing = NarrationFocus(
-            request = { throw SecurityException("denied") },
+            request = { _, _ -> throw SecurityException("denied") },
             abandon = { abandoned++ },
             notify = { _, _ -> }
         )

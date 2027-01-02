@@ -161,7 +161,7 @@ prepend:
 
 ## 🔨 从源码构建
 
-App 本体为 Flutter 项目，核心以预编译二进制随仓分发，本地构建直接使用仓内成品库，不需要 Rust 工具链或私仓权限。构建步骤、平台说明与贡献方式见[开发文档](DEVELOPMENT.md)与[贡献指南](CONTRIBUTING.md)。
+App 本体为 Flutter 项目，核心以预编译二进制随仓分发，本地构建直接使用仓内成品库，无需单独编译 Rust 核心。构建步骤、平台说明与贡献方式见[开发文档](DEVELOPMENT.md)与[贡献指南](CONTRIBUTING.md)。
 
 ---
 
@@ -260,4 +260,6 @@ App 本体为 Flutter 项目，核心以预编译二进制随仓分发，本地�
 
 ### 五、许可
 
-App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。核心以预编译二进制随仓分发，源码不公开；九份成品库（含 iOS 真机与两种模拟器架构）存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。
+朗读功能参考 [Listen Time](https://github.com/marckuku/listen-time)。来自该项目的部分保留 AGPL-3.0-or-later，详见[适配范围和源码](assets/licenses/listen-time/PORTING.md)与[逐文件审计](android/TTS_PROVENANCE.md)。在「关于 → 开源许可」可查看许可全文和源码入口。
+
+App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。Rust 核心 [novel-core](https://github.com/ui70/novel-core) 同样采用 GPL-3.0，随仓分发预编译库。按 `pubspec.yaml` 版本号和构建号查找 [对应发布](https://github.com/ui70/novel-core/releases) 的 `core-v版本号+构建号` 标签及源码；九份成品库（含 iOS 真机与两种模拟器架构）存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。

@@ -73,6 +73,9 @@ class _FanqieShelfUpdatePageState extends State<FanqieShelfUpdatePage> {
       if (!mounted || request.isCancelled) return;
       _preview = result;
       _status = result == null ? '已取消读取，本机书架未改动' : '';
+    } on FanqieShelfVerificationException catch (error) {
+      if (!mounted || request.isCancelled) return;
+      _status = error.userMessage;
     } catch (_) {
       if (!mounted || request.isCancelled) return;
       _status = '未能完整核对番茄书架，请检查网络和登录状态后重试。本机书架未改动。';

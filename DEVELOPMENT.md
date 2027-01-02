@@ -2,7 +2,7 @@
 
 面向构建、修改和调试本项目的开发者。用户使用说明见 [README.md](README.md)。
 
-> **当前构建边界**：App 本体以 GPL-3.0 开源；核心源码和 Rust 测试已迁入私仓，公开仓仅消费 `prebuilt/core/` 中随仓分发的成品。无需 Rust 工具链或私仓权限。`lib/src/rust/` 是保留的 FRB Dart 绑定。下文带日期的历史验证记录不代表当前构建步骤。
+> **当前构建边界**：App 本体以 GPL-3.0 开源；核心源码和 Rust 测试见 [novel-core](https://github.com/ui70/novel-core)（GPL-3.0），公开仓仅消费 `prebuilt/core/` 中随仓分发的成品。无需 Rust 工具链或核心仓库权限。`lib/src/rust/` 是保留的 FRB Dart 绑定。下文带日期的历史验证记录不代表当前构建步骤。
 
 > **核心设计**：Rust 原生核心在 Flutter 进程内运行，UI 通过 flutter_rust_bridge 直接调用；同一分发器另开 loopback HTTP 适配器（`127.0.0.1:18921`），把 `/api/v1/*` 只读路由和 `/src/*` 漫画图开放给外部阅读软件（如 Legado 书源）和本机工具。不需要自建服务器，不需要 root；签名、解密和本地缓存由手机完成，但在线内容仍需访问上游。
 
@@ -208,9 +208,9 @@ Android 使用 AGP 9 的公共 DSL 和内置 Kotlin，不再应用独立的 Kotl
 node scripts/prepare_core.cjs
 ```
 
-该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。核心九库来自私仓 run `48646171343`（核心提交 `8a8449e`，版本 `1.0.207+213`）；整批由原有发布脚本在本地完成组装校验，远端组装 job 受计费限制未启动。iOS 由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
+该入口按 App 版本列出九库路径。公开构建不会下载核心仓库内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。按 App 版本和构建号从 [核心发布页](https://github.com/ui70/novel-core/releases) 找到对应标签，参考该标签下的 `release.json` 与构建工作流。iOS 分发见 [IOS.md](IOS.md)。
 
-`lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译留在私仓。
+`lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译由核心仓库维护。
 
 > ⚠️ `assets/config/` 只包含 `config.json`、`filter.json`、`device_pool.example.json`
 > 三个确定的配置文件。真实设备池 `device_pool.json` 里带 `secret_key`，**不随仓库或 APK 分发**；
@@ -277,7 +277,7 @@ flutter_rust_bridge `2.13.0`、JDK 17、NDK `28.2.13676358` 和 CMake `3.22.1`�
 每次构建运行真实 Dart→FRB→核心集成、Web 与诊断脚本测试、Flutter 静态分析与完整单元/组件测试，
 并验证 Android JVM 测试和最终 APK。
 
-产品构建不依赖任何私有检出或 Rust 工具链；Rust 测试由私仓执行，公开 CI 保留壳侧测试与平台包检查。
+产品构建不依赖任何私有检出或 Rust 工具链；Rust 测试由核心仓库执行，公开 CI 保留壳侧测试与平台包检查。
 本仓库已配置以下 Actions secrets，复制工作流到其它仓库时需要配置对应内容：
 
 | Secret | 用途 |
@@ -880,7 +880,7 @@ App 通过 `ApiClient` 调用后端 **`/api/v1/*` 业务路由**（Rust 核心 `
 **响应信封**：客户端接受 `code=200`（Web 桥接）或 `code=0`（上游兼容接口）的成功响应；
 其他显式状态码或 `success=false` 视为错误。
 
-**小说插图**：`ApiClient.chapterContent` 优先读取 v1 图文接口，失败时回退原纯文字正文。完整插图支持由 Rust 核心 `rust/src/endpoints/base.rs` 的解密实现提供，核心实现改动由私仓构建并通过六平台成品更新交付；上游的 `c=1` 是加密标志，密文来自 JSON `data.content`。核心没有解密成功标记时，客户端回退文字。核心侧黄金向量验证在私仓执行。批量缓存保留已有插图并同步阅读器内存，纯文字回退会明确提示插图未更新。
+**小说插图**：`ApiClient.chapterContent` 优先读取 v1 图文接口，失败时回退原纯文字正文。完整插图支持由 Rust 核心 `rust/src/endpoints/base.rs` 的解密实现提供，核心实现改动由核心仓库构建并通过六平台成品更新交付；上游的 `c=1` 是加密标志，密文来自 JSON `data.content`。核心没有解密成功标记时，客户端回退文字。核心侧黄金向量验证在核心仓库执行。批量缓存保留已有插图并同步阅读器内存，纯文字回退会明确提示插图未更新。
 
 **搜索分类与分页**：搜索页使用 `/api/v1/search` 请求所选分类，在拆分漫剧之前先选取对应的上游 tab，
 再按条目实际 `kind` 筛选。综合保留全部作品；短剧、漫剧、漫画、听书分别只展示 `video`、`manju`、`manga`、`audio`。

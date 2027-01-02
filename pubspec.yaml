@@ -34,6 +34,7 @@ dependencies:
   http: ^1.6.0
   crypto: 3.0.8
   characters: ^1.4.1
+  unorm_dart: ^0.3.4
   path: ^1.9.1
   path_provider: ^2.1.0
   path_provider_platform_interface: ^2.1.3
@@ -82,7 +83,9 @@ dependencies:
   screen_retriever: 0.2.2
   smtc_windows: ^1.1.0
   ffi: ^2.1.4
+  sqlite3: ^3.1.0
   material_ui: ^1.14.0
+  material_color_utilities: ^0.13.0
   material_3_expressive: ^1.2.5
   cupertino_ui: ^1.1.6
   js_interpreter: ^0.0.5
@@ -128,12 +131,21 @@ flutter:
     - assets/shaders/reader_ink_dissolve.frag
     - assets/shaders/reader_soft_wipe.frag
     - assets/shaders/reader_cloud_dissolve.frag
+    - assets/shaders/read_aloud_sakura.frag
+    - assets/shaders/read_aloud_rain_night.frag
+    - assets/shaders/read_aloud_cats_light.frag
 
   assets:
     - assets/narration/
     - assets/reader/backgrounds/
     - assets/reader/chinese/
+    - assets/legado_ng/silhouettes/
+    - assets/licenses/legado_ng/NOTICE
     - assets/licenses/sync_storage.txt
+    - LICENSE
+    - assets/licenses/listen-time/LICENSE
+    - assets/licenses/listen-time/NOTICE
+    - assets/licenses/listen-time/PORTING.md
     - assets/config/config.json
     - assets/config/filter.json
     - assets/config/device_pool.example.json

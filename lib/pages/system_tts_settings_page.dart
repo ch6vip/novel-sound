@@ -16,7 +16,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/audio_floating_routes.dart';
+import '../services/desktop_platform.dart' show isAndroidPlatform;
 import '../services/linux_platform.dart';
+import '../services/narration_mode.dart';
+import '../services/audio_focus_preferences.dart';
+import 'background_playback_diagnostics_page.dart';
 import '../services/system_tts.dart';
 import '../services/platform_capabilities.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
@@ -41,6 +45,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
   List<SystemTtsVoice> _voices = const [];
   String? _defaultEngine;
   SystemTtsPreferences _prefs = const SystemTtsPreferences();
+  NarrationMode _mode = NarrationMode.smart;
+  bool? _pauseWhenDucked;
   bool _loading = true;
   bool _loadingVoices = false;
   bool _saving = false;
@@ -80,12 +86,22 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
       _loading = true;
       _error = null;
     });
+    // Audiobooks use this setting even if the system TTS engine is broken.
+    bool? pauseWhenDucked;
     try {
+      if (isAndroidPlatform) {
+        pauseWhenDucked = await AudioFocusPreferences.loadPauseWhenDucked();
+      }
       final prefs = await SystemTtsPreferences.load();
+      final mode = isAndroidPlatform
+          ? await NarrationMode.load()
+          : NarrationMode.smart;
       final data = await SystemTts.engines();
       if (!mounted || generation != _generation) return;
       setState(() {
         _prefs = prefs;
+        _mode = mode;
+        _pauseWhenDucked = pauseWhenDucked;
         _engines = data.engines;
         _defaultEngine = data.defaultEngine;
         _loading = false;
@@ -95,6 +111,7 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
       if (!mounted || generation != _generation) return;
       setState(() {
         _loading = false;
+        _pauseWhenDucked = pauseWhenDucked;
         _error = SystemTts.errorMessage(e);
       });
     }
@@ -141,6 +158,48 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
       if (mounted) setState(() => _saving = false);
     }
   }
+
+  Future<void> _savePauseWhenDucked(bool value) async {
+    if (_saving || _loading || value == _pauseWhenDucked) return;
+    setState(() => _saving = true);
+    try {
+      await AudioFocusPreferences.savePauseWhenDucked(value);
+      if (mounted) setState(() => _pauseWhenDucked = value);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('设置保存失败，请重试')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  // Playback snapshots its mode at session start. Changing this preference
+  // must not tear down the active queue or change an HTTP voice.
+  Future<void> _saveMode(NarrationMode mode) async {
+    if (_saving || _loading || mode == _mode) return;
+    setState(() => _saving = true);
+    try {
+      await mode.save();
+      if (mounted) setState(() => _mode = mode);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('朗读模式保存失败，请重试')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  String get _modeHint => switch (_mode) {
+    NarrationMode.smart => '优先合成音频文件，引擎不兼容时尝试直接朗读。',
+    NarrationMode.file => '先合成并缓存音频文件，再播放。需要引擎支持文件合成。',
+    NarrationMode.direct => '由系统引擎直接朗读，不缓存系统语音。适合文件合成失败时使用。',
+  };
 
   Future<void> _pickVoice() async {
     if (_saving) return;
@@ -214,6 +273,10 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
 
   @override
   Widget build(BuildContext context) {
+    const voiceHint = SettingsHint(
+      '语速、音调与音色修改在朗读中立即生效，切换引擎会自动续播当前句。'
+      '朗读定时可在阅读页听书胶囊的「··· → 调速、音调与定时」中随时设置。',
+    );
     final selectedMissing =
         _prefs.engine != null &&
         !_engines.any((e) => e.package == _prefs.engine);
@@ -247,7 +310,7 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
                         title: '无法读取朗读引擎',
                         message: error,
                         actionLabel: '重试',
-                        onAction: _load,
+                        onAction: _saving ? null : _load,
                       )
                     else ...[
                       if (_engines.isEmpty) ...[
@@ -289,13 +352,27 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
                           _voicePicker(),
                           _ratePicker(),
                           _pitchPicker(),
+                          if (isAndroidPlatform)
+                            GlassSettingMenu<NarrationMode>(
+                              key: const ValueKey('tts-narration-mode'),
+                              icon: CupertinoIcons.speaker_2,
+                              label: '朗读模式',
+                              value: _mode,
+                              options: {
+                                for (final mode in NarrationMode.values)
+                                  mode: mode.label,
+                              },
+                              reduceMotion: MediaQuery.disableAnimationsOf(
+                                context,
+                              ),
+                              onChanged: _saveMode,
+                            ),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      const SettingsHint(
-                        '语速、音调与音色修改在朗读中立即生效；切换引擎会自动无缝续播当前句。'
-                        '朗读定时可在阅读页听书胶囊的「··· → 调速、音调与定时」中随时设置。',
-                      ),
+                      if (!isAndroidPlatform) ...[
+                        const SizedBox(height: 12),
+                        voiceHint,
+                      ],
                       if (_engines.isNotEmpty) ...[
                         const SizedBox(height: 14),
                         Center(
@@ -309,6 +386,40 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
                           ),
                         ),
                       ],
+                    ],
+                    if (_pauseWhenDucked case final pauseOnDuck?) ...[
+                      const SizedBox(height: 12),
+                      SettingsCard(
+                        children: [
+                          SettingsToggleRow(
+                            key: const ValueKey('tts-pause-when-ducked'),
+                            icon: CupertinoIcons.bell,
+                            title: '通知时暂停播放',
+                            description:
+                                '关闭时，普通提示音响起可继续朗读和听书。其他应用临时独占音频时仍会暂停。结束当前播放并重新打开朗读或听书后生效。',
+                            value: pauseOnDuck,
+                            optimistic: false,
+                            onChanged: _saving ? null : _savePauseWhenDucked,
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (isAndroidPlatform && _error == null) ...[
+                      const SizedBox(height: 12),
+                      SettingsHint(
+                        '$_modeHint模式更改在下次开始朗读时生效，不影响 HTTP 语音。独立后台朗读支持边合成边播放，系统引擎未提供兼容的音频回调时会等待文件合成完成。',
+                      ),
+                      const SizedBox(height: 8),
+                      voiceHint,
+                      TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                const BackgroundPlaybackDiagnosticsPage(),
+                          ),
+                        ),
+                        child: const Text('朗读与后台播放诊断'),
+                      ),
                     ],
                     if (_engines.isNotEmpty || _error != null) ...[
                       const SizedBox(height: 14),
@@ -454,8 +565,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
               key: const ValueKey('tts-rate-slider'),
               value: rate,
               min: 0.5,
-              max: 3,
-              divisions: 25,
+              max: 5,
+              divisions: 45,
               label: '${rate.toStringAsFixed(1)}×',
               onChanged: _saving
                   ? null
@@ -495,8 +606,8 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
           key: const ValueKey('tts-rate-slider'),
           value: rate,
           min: .5,
-          max: 3,
-          divisions: 25,
+          max: 5,
+          divisions: 45,
           onChanged: _saving
               ? null
               : (value) => setState(() {

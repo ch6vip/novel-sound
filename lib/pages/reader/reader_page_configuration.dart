@@ -824,7 +824,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           bookId: widget.bookId,
           onChanged: () => unawaited(_reloadReaderContentSettings()),
           onReplacement: () => unawaited(_showTextReplacement()),
-          onEpubLayoutChanged: _nativeEpub
+          onEpubLayoutChanged: _epubDocument != null
               ? () => unawaited(_reloadEpubLayoutSettings())
               : null,
           epub: _isEpub,
@@ -901,7 +901,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     builder: (context, refresh) => ReaderSystemBarSettings(
       showStatus: _preferences.showSystemStatusBar,
       showNavigation: _preferences.showSystemNavigationBar,
-      headerReplacesStatus: _headerReplacesStatusBar,
       onChanged: ({status, navigation}) => _commitPanelPreferences(
         _preferences.copyWith(
           showSystemStatusBar: status,
@@ -942,9 +941,18 @@ extension _ReaderPageConfiguration on _ReaderPageState {
   );
 
   Future<void> _reloadEpubLayoutSettings() async {
+    final document = _epubDocument;
     final features = await ReaderEpubLayoutPreferences.load(widget.bookId);
-    if (!mounted) return;
-    _setState(() => _epubFeatures = features);
+    if (!mounted || document == null || !identical(document, _epubDocument)) {
+      return;
+    }
+    final text = ReaderEpubEngine.from(features) == ReaderEpubEngine.text;
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        (text && _useSavedEpubText)) {
+      _setState(() => _epubFeatures = features);
+      return;
+    }
+    _switchEpubRenderer(text: text, fluxFailed: false, features: features);
   }
 
   Future<void> _reloadReaderContentSettings() async {

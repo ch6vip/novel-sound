@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +9,7 @@ import '../services/legado_source_store.dart';
 typedef LegadoImportSelection = ({
   List<LegadoImportRow> rows,
   LegadoImportOptions options,
+  LegadoImportSession? session,
 });
 
 enum _ImportStatus {
@@ -32,8 +35,10 @@ enum _ImportStatus {
 /// Dismissing the sheet cancels pending downloads and never touches the store.
 Future<LegadoImportSelection?> showLegadoImportPreview(
   BuildContext context, {
-  required Future<String> Function() read,
+  Future<String> Function()? read,
+  Stream<List<int>> Function()? openFile,
 }) {
+  assert((read == null) != (openFile == null));
   // Keep the caller's HTTP client scope across the modal route builder.
   final client = http.Client();
   return showModalBottomSheet<LegadoImportSelection>(
@@ -43,14 +48,19 @@ Future<LegadoImportSelection?> showLegadoImportPreview(
     showDragHandle: true,
     builder: (ctx) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-      child: _PreviewSheet(read: read, client: client),
+      child: _PreviewSheet(read: read, openFile: openFile, client: client),
     ),
   );
 }
 
 class _PreviewSheet extends StatefulWidget {
-  const _PreviewSheet({required this.read, required this.client});
-  final Future<String> Function() read;
+  const _PreviewSheet({
+    required this.read,
+    required this.openFile,
+    required this.client,
+  });
+  final Future<String> Function()? read;
+  final Stream<List<int>> Function()? openFile;
   final http.Client client;
 
   @override
@@ -71,6 +81,8 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   String _group = '';
   bool _append = false;
   Object? _error;
+  LegadoImportSession? _session;
+  bool _confirming = false;
 
   @override
   void initState() {
@@ -81,6 +93,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   @override
   void dispose() {
     widget.client.close();
+    unawaited(_session?.close());
     super.dispose();
   }
 
@@ -91,8 +104,9 @@ class _PreviewSheetState extends State<_PreviewSheet> {
         _origin = null;
       });
     }
+    final session = _session = LegadoImportSession();
     try {
-      final text = await widget.read();
+      final text = await widget.read?.call() ?? '';
       if (!mounted) return;
       // Keep request paths, credentials and subscription parameters private.
       final target = LegadoSourceIo.unwrap(
@@ -102,8 +116,9 @@ class _PreviewSheetState extends State<_PreviewSheet> {
         final host = Uri.tryParse(target)?.host;
         if (host != null && host.isNotEmpty) setState(() => _origin = host);
       }
-      final result = await LegadoSourceIo.preview(
+      final result = await session.preview(
         text,
+        file: widget.openFile?.call(),
         client: widget.client,
         cancelled: () => !mounted,
       );
@@ -119,6 +134,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
         }
       });
     } catch (error) {
+      await session.close();
       if (mounted) {
         setState(() {
           _error = switch (error) {
@@ -155,20 +171,59 @@ class _PreviewSheetState extends State<_PreviewSheet> {
     ),
   );
 
-  void _confirm() {
-    Navigator.pop<LegadoImportSelection>(context, (
-      rows: [
-        for (final row in _rows)
-          if (_selected.contains(row.incoming.bookSourceUrl)) row,
-      ],
-      options: LegadoImportOptions(
-        keepName: _keepName,
-        keepGroup: _keepGroup,
-        keepEnabled: _keepEnabled,
-        group: _group,
-        appendGroup: _append,
-      ),
-    ));
+  Future<void> _confirm() async {
+    if (_confirming) return;
+    final selected = [
+      for (final row in _rows)
+        if (_selected.contains(row.incoming.bookSourceUrl)) row,
+    ];
+    final options = LegadoImportOptions(
+      keepName: _keepName,
+      keepGroup: _keepGroup,
+      keepEnabled: _keepEnabled,
+      group: _group,
+      appendGroup: _append,
+    );
+    setState(() => _confirming = true);
+    try {
+      final defer =
+          LegadoSourceStore.instance.usesDatabase &&
+          _session!.ruleReader != null;
+      final full = defer
+          ? null
+          : await _session!.resolve(selected.map((row) => row.incoming));
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() => _confirming = false);
+        return;
+      }
+      // Preserve the original local snapshot for the store's stale edit check.
+      final session = defer ? _session : null;
+      if (defer) _session = null;
+      Navigator.pop<LegadoImportSelection>(context, (
+        session: session,
+        rows: full == null
+            ? selected
+            : [
+                for (var i = 0; i < full.length; i++)
+                  LegadoImportRow(full[i], selected[i].local),
+              ],
+        options: options,
+      ));
+    } catch (_) {
+      await _session?.close();
+      if (!mounted) return;
+      setState(() {
+        _confirming = false;
+        _error = '读取预览记录失败，请重试';
+        _preview = null;
+        _selected.clear();
+        _rows = const [];
+        _byStatus.clear();
+        _filter = null;
+        _nonTextCount = 0;
+      });
+    }
   }
 
   Widget _actions(List<LegadoImportRow> visible) {
@@ -230,7 +285,9 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                   const SizedBox(width: 8),
                   Flexible(
                     child: FilledButton(
-                      onPressed: _selected.isEmpty ? null : _confirm,
+                      onPressed: _confirming || _selected.isEmpty
+                          ? null
+                          : _confirm,
                       child: Text('导入 (${_selected.length})'),
                     ),
                   ),
@@ -247,7 +304,9 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final preview = _preview;
-    final rows = _byStatus[_filter] ?? _rows;
+    final rows = _confirming
+        ? <LegadoImportRow>[]
+        : _byStatus[_filter] ?? _rows;
     final added = _byStatus[_ImportStatus.added]?.length ?? 0;
     final updates = _byStatus[_ImportStatus.updated]?.length ?? 0;
     final hasLocal = _rows.length > added;
@@ -275,7 +334,10 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           const SizedBox(height: 10),
-                          if (_error != null) ...[
+                          if (_confirming) ...[
+                            const LinearProgressIndicator(),
+                            const Text("正在读取已选书源…"),
+                          ] else if (_error != null) ...[
                             Text(
                               '导入失败，$_error',
                               style: TextStyle(color: theme.colorScheme.error),

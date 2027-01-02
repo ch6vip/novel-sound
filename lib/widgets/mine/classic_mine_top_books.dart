@@ -12,6 +12,7 @@ import '../home/home_shelf.dart';
 import '../home/home_sheet.dart';
 import 'mine_top_books.dart' show formatMineTopBookMeta;
 import 'reading_rank_controls.dart';
+import 'reading_rank_delete.dart';
 
 typedef ClassicMineOpenEntry = void Function(Map<String, dynamic> entry);
 
@@ -103,12 +104,14 @@ class ClassicMineTopBooks extends StatelessWidget {
             ),
           )
         else
-          for (var i = 0; i < visible.length && i < previewCount; i++)
-            ClassicMineRankRow(
-              rank: i + 1,
-              item: visible[i],
-              onTap: () => onOpen(visible[i].entry),
+          ReadingRankActions(
+            items: visible.take(previewCount).toList(),
+            rowBuilder: (context, index, item) => ClassicMineRankRow(
+              rank: index,
+              item: item,
+              onTap: () => onOpen(item.entry),
             ),
+          ),
       ],
     );
   }

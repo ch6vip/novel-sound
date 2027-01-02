@@ -36,6 +36,48 @@ void main() {
     });
   }
 
+  for (final audio in [true, false]) {
+    test('排行只删除选中的同 ID ${audio ? "有声书" : "小说"}，重启后不串时长', () async {
+      final day = DateTime.now();
+      await seedMigratedAudio(day);
+      await store.accumulateReadTime('shared', 'book', 20, at: day);
+      final selected = store.historySnapshot().firstWhere(
+        (row) => row['kind'] == (audio ? 'audio' : 'book'),
+      );
+      final before = store.readTimeSnapshot();
+      expect(await store.removeReadingRankEntries([selected, selected]), 1);
+      final keep = audio ? 'shared' : 'audio:shared';
+      expect(store.readTimeSnapshot(), {keep: before[keep]});
+      await store.init();
+      expect(store.readTimeSnapshot(), {keep: before[keep]});
+      expect(store.historySnapshot().single['kind'], audio ? 'book' : 'audio');
+    });
+  }
+
+  test('批量删除限于所选书源，含仅剩时长的记录', () async {
+    await store.addHistory({'id': 'shared', 'kind': 'book'});
+    await store.accumulateReadTime('shared', 'book', 60);
+    final other = {
+      'id': 'shuqi:shared',
+      'contentId': 'shared',
+      'source': 'shuqi',
+      'kind': 'book',
+    };
+    await store.addHistory(other);
+    await store.accumulateReadTime('shuqi:shared', 'book', 45);
+    await store.accumulateReadTime('orphan', 'book', 15);
+    expect(
+      await store.removeReadingRankEntries([
+        other,
+        {'id': 'orphan'},
+        {'id': 'missing'},
+      ]),
+      2,
+    );
+    expect(store.historySnapshot().single['id'], 'shared');
+    expect(store.readTimeSnapshot().keys, ['shared']);
+  });
+
   test(
     'evicting the source cannot charge a later novel against old audio',
     () async {

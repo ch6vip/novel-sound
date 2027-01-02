@@ -39,19 +39,19 @@ class LegadoCheckOptions {
 
   static const quick = LegadoCheckOptions(
     steps: {LegadoCheckStep.search},
-    concurrency: 16,
+    concurrency: 6,
     timeout: Duration(seconds: 10),
     markGroups: false,
   );
 
   static const standard = LegadoCheckOptions(
     steps: {LegadoCheckStep.search, LegadoCheckStep.info, LegadoCheckStep.toc},
-    concurrency: 8,
+    concurrency: 4,
     timeout: Duration(seconds: 30),
   );
 
   static const deep = LegadoCheckOptions(
-    concurrency: 4,
+    concurrency: 2,
     timeout: Duration(seconds: 90),
   );
 
@@ -141,12 +141,13 @@ class LegadoSourceProbe {
 
   final LegadoBookService _service;
   final LegadoHttpClient _transport;
-  final _cancellation = LegadoHttpCancellation();
-  bool get _closed => _cancellation.isCancelled;
+  LegadoHttpCancellation? _activeRequest;
+  bool _closed = false;
 
   void close() {
     if (_closed) return;
-    _cancellation.cancel();
+    _closed = true;
+    _activeRequest?.cancel();
     _service.close();
     _transport.close();
   }
@@ -279,10 +280,12 @@ class LegadoSourceProbe {
             controls: channels.first.controls,
           );
         } else {
-          books = await _service.search(
-            source,
-            keyword.isEmpty ? '我的' : keyword,
-          );
+          final query = keyword.isEmpty ? '我的' : keyword;
+          // Quick checks report the exact hit count. The debugger also needs
+          // the complete list. Other checks follow only the first result.
+          books = !interactive && onLog == null && steps.length > 1
+              ? await _service.probeSearch(source, query)
+              : await _service.search(source, query);
           LegadoBackgroundProbe.current?.check();
           if (books.isEmpty) {
             // No book to follow. Preserve previous labels for this branch,
@@ -376,8 +379,11 @@ class LegadoSourceProbe {
       if (useExplore && !_closed) await branch(true);
     }
 
+    final request = LegadoHttpCancellation(batch: !interactive);
+    _activeRequest = request;
+    if (_closed) request.cancel();
     Future<void> check() =>
-        Future.any([_cancellation.run(execute), _cancellation.whenCancelled]);
+        Future.any([request.run(execute), request.whenCancelled]);
     final bool cancelled;
     try {
       if (interactive) {

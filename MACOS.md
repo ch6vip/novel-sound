@@ -32,7 +32,7 @@ bash scripts/build_macos.sh universal
 
 产物在 `dist/`。脚本先编译通用应用，再为单架构产物裁剪所有原生二进制，
 保留应用所需的框架与 Rust 核心。重复打包前需移走或删除同名的 `dist/*.app`。
-直接 `flutter run -d macos` 也会通过 Xcode 构建阶段按架构嵌入对应架构的预编译核心，不需要 Rust 工具链或私仓权限。
+直接 `flutter run -d macos` 也会通过 Xcode 构建阶段按架构嵌入对应架构的预编译核心，无需单独编译 Rust 核心。
 
 当前产物使用本机 ad-hoc 签名，未使用 Developer ID，也未做 Apple 公证。
 下载后 macOS 可能要求在系统设置中明确允许打开；正式公开分发应另行配置

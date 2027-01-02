@@ -56,6 +56,8 @@ Future<bool> openRecentBook(
       context,
       item,
       resume: true,
+      cache: cache,
+      offlineOnly: offlineOnly,
     );
   }
   final isShuqi = isShuqiItem(item);

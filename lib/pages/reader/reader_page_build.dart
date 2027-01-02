@@ -1233,7 +1233,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     final overlayStyle = preset.isDark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
-    final loadingTurnChrome = _nativeEpub && _paged && _epubRenderError == null
+    final loadingTurnChrome = _nativeEpub && _paged
         ? _epubBoundaryChrome
         : _loading
         ? _chapterTurnRequest?.chrome

@@ -405,6 +405,13 @@ def verify_update_manifest(tree: str, resources: str, enabled: bool) -> None:
         raise VerificationError('Invalid APK update FileProvider configuration')
 
 
+def verify_core(libraries: list[dict], abi: str, expected: Path) -> None:
+    target = f"lib/{abi}/libfqapi_core.so"
+    matches = [item["sha256"] for item in libraries if item["path"] == target]
+    if matches != [sha256_file(expected)]:
+        raise VerificationError(f"Packaged {target} differs from the pinned Android core")
+
+
 def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
     apk = Path(args.apk).expanduser().resolve(strict=True)
     build_tools = Path(args.build_tools).expanduser().resolve(strict=True)
@@ -438,6 +445,9 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
             libraries.append(path)
             report["native_libraries"].append(details)
     report["checks"]["native_libraries"] = "passed"
+    if getattr(args, "expected_core", None):
+        verify_core(report["native_libraries"], abi, args.expected_core)
+        report["checks"]["core_identity"] = "passed"
 
     run_logged([node, str(checker), *(str(path) for path in libraries)],
                report_dir, "elf-alignment.log")
@@ -537,6 +547,7 @@ def main() -> int:
                              "A split-per-ABI build is verified once per APK, each with its own ABI.")
     parser.add_argument("--build-tools", required=True, help="Android SDK build-tools version directory")
     parser.add_argument("--report-dir", required=True, help="Directory for verification logs, JSON, and extracted libraries")
+    parser.add_argument("--expected-core", type=Path, help="Compare the packaged ABI library with this pinned core")
     parser.add_argument("--expected-signer-sha256", type=sha256_argument,
                         help="Require the APK's sole signing certificate to have this SHA-256 digest")
     parser.add_argument("--expected-version-name", type=version_name_argument,

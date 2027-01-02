@@ -3014,7 +3014,10 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
       await tester.pump();
-      await _closeSettings(tester);
+      // 透视期间关闭按钮隐藏，系统返回仍须立即提交两次步进。
+      expect(find.byTooltip('关闭排版设置').hitTestable(), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('reader-appearance-scroll')),
         findsNothing,
@@ -3033,6 +3036,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('reader-spacing-loose')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(changes.last.lineHeight, 1.6);
+      await tester.pump(const Duration(milliseconds: 800));
       await tester.ensureVisible(
         find.byKey(const ValueKey('reader-theme-dark')),
       );
@@ -3163,6 +3167,9 @@ void main() {
         }
         await tester.pump(const Duration(milliseconds: 150));
         expect(changes.last.followSystemBrightness, isTrue);
+        if (style == AppThemeStyle.classic) {
+          await tester.pump(const Duration(milliseconds: 800));
+        }
         await _closeSettings(tester);
         expect(followCalls, 1);
         expect(changes.last.followSystemBrightness, isTrue);

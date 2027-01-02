@@ -108,7 +108,8 @@ internal class LocalBookGrants(private val context: Context, sdk: Int = Build.VE
     @Synchronized
     fun releaseExport(uri: Uri) {
         val key = uri.toString()
-        val keepRead = key in picking || sources.all.any { (k, v) -> k.startsWith("grant:") && v == key }
+        val keepRead = key in picking || sources.all.any { (k, v) -> k.startsWith("grant:") && v == key } ||
+            ReadAloudMusicLibraryBridge.retainsRoot(context, key)
         // Transfer the read grant when export was the first owner.
         if (keepRead && !sources.edit().putBoolean("owned:$key", true).commit()) return
         resolver.releasePersistableUriPermission(uri, if (keepRead) WRITE else READ or WRITE)
@@ -128,6 +129,7 @@ internal class LocalBookGrants(private val context: Context, sdk: Int = Build.VE
             }.getOrNull() ?: return
             for (key in unused) {
                 runCatching {
+                    if (ReadAloudMusicLibraryBridge.retainsRoot(context, key)) return@runCatching
                     val grant = persisted[key]
                     if (grant != null && grant.isReadPermission && !grant.isWritePermission) {
                         resolver.releasePersistableUriPermission(grant.uri, READ)

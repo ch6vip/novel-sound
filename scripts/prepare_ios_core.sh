@@ -7,13 +7,13 @@ if [[ "$version" != '1.0.209+225' ]]; then
   echo "No verified iOS archives for App version $version" >&2; exit 1
 fi
 core="$ROOT/prebuilt/core"
-# SHA256 pinned for core-v1.0.209+225 at 620d1d9b031c00e49628abc05401ac5b82d3f12a; verified from novel-core Release metadata.
+# SHA256 pinned to novel-core 33c13a8c40194280f54b5542c7bf21160253d19c (Actions run 53198889955, static iOS validation).
 (
   cd "$core"
   shasum -a 256 -c <<'SUMS'
-25029bee46ab2a4ef55d63804764ec5d2259bea9173e400136b495014462e4f7  fqapi_core-1.0.209+225-ios-arm64.a
-4f99dabb3849a413ca477b69326bcfc3858c310faf42983ec7a8964ce48bfb31  fqapi_core-1.0.209+225-ios-sim-arm64.a
-1375aed00e3d49b5f1e730fc7dc8f100ee57d662c59a2b0e657b697a4c3c02af  fqapi_core-1.0.209+225-ios-sim-x86_64.a
+8d1bbf27364c93a987bc63ecb845b86169ec3be4992c88ca02f6353b160e1d1b  fqapi_core-1.0.209+225-ios-arm64.a
+1b35ea5a348b35ef1f2594745b4c81f5544fb5e1f8f8103b796b57a44b52670a  fqapi_core-1.0.209+225-ios-sim-arm64.a
+04c8bc56f0dcef00b59b665bc6550e9412a74a5378eca4333b73e5fa17c293bf  fqapi_core-1.0.209+225-ios-sim-x86_64.a
 SUMS
 )
 device="$core/fqapi_core-$version-ios-arm64.a"

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/reading_stats.dart';
+import 'reading_rank_delete.dart';
 
 typedef ReadingRankRowBuilder =
     Widget Function(BuildContext context, int rank, ReadingRankItem item);
@@ -232,8 +233,11 @@ class _ReadingRankBrowserState extends State<ReadingRankBrowser> {
             ),
           )
         else
-          for (var index = 0; index < visible.length; index++)
-            widget.rowBuilder(context, index + 1, visible[index]),
+          ReadingRankActions(
+            items: visible,
+            rowBuilder: widget.rowBuilder,
+            closeAfterDelete: true,
+          ),
       ],
     );
   }

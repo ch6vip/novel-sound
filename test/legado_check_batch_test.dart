@@ -81,18 +81,18 @@ void main() {
   });
 
   test('presets have distinct budgets and retain the original defaults', () {
-    expect(LegadoCheckOptions.quick.concurrency, 16);
+    expect(LegadoCheckOptions.quick.concurrency, 6);
     expect(LegadoCheckOptions.quick.timeout, const Duration(seconds: 10));
     expect(LegadoCheckOptions.quick.steps, {LegadoCheckStep.search});
     expect(LegadoCheckOptions.quick.markGroups, isFalse);
-    expect(LegadoCheckOptions.standard.concurrency, 8);
+    expect(LegadoCheckOptions.standard.concurrency, 4);
     expect(LegadoCheckOptions.standard.timeout, const Duration(seconds: 30));
     expect(LegadoCheckOptions.standard.steps, {
       LegadoCheckStep.search,
       LegadoCheckStep.info,
       LegadoCheckStep.toc,
     });
-    expect(LegadoCheckOptions.deep.concurrency, 4);
+    expect(LegadoCheckOptions.deep.concurrency, 2);
     expect(LegadoCheckOptions.deep.timeout, const Duration(seconds: 90));
     expect(LegadoCheckOptions.deep.steps, const LegadoCheckOptions().steps);
     expect(const LegadoCheckOptions().concurrency, 4);
@@ -105,7 +105,7 @@ void main() {
       final quick = LegadoCheckOptions.quick.copyWith(keyword: '山海');
       expect(quick.keyword, '山海');
       expect(quick.steps, LegadoCheckOptions.quick.steps);
-      expect(quick.concurrency, 16);
+      expect(quick.concurrency, 6);
       expect(quick.timeout, const Duration(seconds: 10));
       expect(quick.markGroups, isFalse);
       expect(LegadoCheckOptions.quick.keyword, isEmpty);
@@ -439,7 +439,7 @@ void main() {
       );
       timer.stop();
       expect(results, 4096);
-      expect(peak, 16);
+      expect(peak, 6);
       expect(active, 0);
       expect(timer.elapsed, lessThan(const Duration(seconds: 10)));
       // This fixture measures scheduling overhead without external network noise.

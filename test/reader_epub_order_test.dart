@@ -235,6 +235,8 @@ void main() {
           find.byType(ReaderEpubSurface),
         );
         if (!joined) {
+          final nativeChannel = channelName;
+          expect(flipped.fluxPath, endsWith('source.epub'));
           // A page turn crosses the skipped section on the way to the final
           // readable chapter. Its publisher layout has more pages than Flutter.
           commands.clear();
@@ -246,6 +248,8 @@ void main() {
             'direction': 1,
           });
           final last = await waitForPreparation();
+          // Keep the same native book, outstanding bitmap and warmed pages.
+          expect(channelName, nativeChannel);
           expect(last['docKey'], key(0));
           expect(last['hasNext'], isFalse);
           expect(last['previousDocKey'], key(2));
@@ -299,12 +303,45 @@ void main() {
           expect(jump['section'], 0);
           expect(jump['offset'], 0);
           expect(jump.containsKey('fragment'), isFalse);
+          expect(lastSurface.fluxPath, endsWith('source.epub'));
+          expect(last['fluxText'], contains('扉页'));
+          commands.clear();
+          await event({
+            'type': 'error',
+            'docKey': lastSurface.docKey,
+            'contentRevision': lastSurface.contentRevision,
+            'message': '模拟 EpubFlux 失败',
+          });
+          await tester.pump();
+          final backup = await waitForPreparation();
+          expect(backup['docKey'], key(0));
+          expect(backup.containsKey('fluxText'), isFalse);
+          final web = tester.widget<ReaderEpubSurface>(
+            find.byType(ReaderEpubSurface),
+          );
+          expect(web.fluxPath, isNull);
+          lastSurface.onError!('迟到的失败');
+          await tester.pump();
+          expect(find.byType(ReaderEpubSurface), findsOneWidget);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump(const Duration(seconds: 25));
+          expect(find.byType(ReaderEpubSurface), findsOneWidget);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump(const Duration(seconds: 21));
+          await pumpReaderAndSettle(tester);
+          expect(find.byType(ReaderEpubSurface), findsNothing);
+          expect(history.entry?['chapterId'], ids[0]);
           return;
         }
 
+        expect(flipped.fluxPath, isNull);
         flipped.onError!('模拟原书排版失败');
         await tester.pump();
-        await tester.tap(find.text('阅读已保存正文'));
+
         await pumpReaderAndSettle(tester);
         expect(find.byType(ReaderEpubSurface), findsNothing);
         await completeReaderIo(tester, () => order.setReversed(book.id, false));

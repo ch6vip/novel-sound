@@ -903,7 +903,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   String get _fontLabel {
     if (_value.builtinSerifFont) return '宋体';
     if (_value.fontName.isNotEmpty) return _value.fontName;
-    return '系统字体';
+    return '跟随界面字体';
   }
 
   String get _paperHex {
@@ -1069,7 +1069,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
         ? '宋体'
         : _value.fontName.isNotEmpty
         ? _value.fontName
-        : '系统字体';
+        : '跟随界面字体';
     final titleAlign = _value.titleAlignment == ReaderTitleAlignment.center
         ? TextAlign.center
         : TextAlign.start;

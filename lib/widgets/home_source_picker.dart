@@ -1,5 +1,23 @@
 part of 'book_source_switcher.dart';
 
+Iterable<InstalledPlugin> get _selectablePlugins {
+  final manager = PluginManager.instance;
+  return manager.plugins.where(
+    (plugin) =>
+        plugin.enabled &&
+        !plugin.isRevoked &&
+        !manager.isPluginCorrupted(plugin),
+  );
+}
+
+Iterable<LegadoBookSource> get _selectableTextSources => LegadoSourceStore
+    .instance
+    .enabledSources
+    .where((source) => source.isTextSource);
+
+bool get hasAlternativeHomeSource =>
+    _selectableTextSources.isNotEmpty || _selectablePlugins.isNotEmpty;
+
 class _HomeSourceOption {
   const _HomeSourceOption({
     required this.id,
@@ -85,10 +103,7 @@ class _HomeSourcePickerState extends State<_HomeSourcePicker> {
 
   List<_HomeSourceOption> _options() {
     if (_catalog != null) return _catalog!;
-    final plugins = PluginManager.instance;
-    final sourceOptions = LegadoSourceStore.instance.enabledSources
-        .where((source) => source.isTextSource)
-        .toList(growable: false);
+    final sourceOptions = _selectableTextSources;
     final names = <String, int>{};
     for (final source in sourceOptions) {
       names.update(source.bookSourceName, (n) => n + 1, ifAbsent: () => 1);
@@ -101,21 +116,18 @@ class _HomeSourcePickerState extends State<_HomeSourcePicker> {
         kind: 'builtin',
         icon: Icons.menu_book_outlined,
       ),
-      for (final plugin in plugins.plugins)
-        if (plugin.enabled &&
-            !plugin.isRevoked &&
-            !plugins.isPluginCorrupted(plugin))
-          _HomeSourceOption(
-            id: 'plugin:${plugin.id}',
-            title: plugin.name,
-            description:
-                '${plugin.publisherTrustLabel} · v${plugin.version}\n'
-                '${plugin.capabilityLabels.isEmpty ? '未声明能力' : plugin.capabilityLabels.join('、')}',
-            kind: 'plugin',
-            icon: plugin.isOfficial
-                ? Icons.verified_outlined
-                : Icons.extension_outlined,
-          ),
+      for (final plugin in _selectablePlugins)
+        _HomeSourceOption(
+          id: 'plugin:${plugin.id}',
+          title: plugin.name,
+          description:
+              '${plugin.publisherTrustLabel} · v${plugin.version}\n'
+              '${plugin.capabilityLabels.isEmpty ? '未声明能力' : plugin.capabilityLabels.join('、')}',
+          kind: 'plugin',
+          icon: plugin.isOfficial
+              ? Icons.verified_outlined
+              : Icons.extension_outlined,
+        ),
       for (final source in sourceOptions)
         _HomeSourceOption(
           id: 'legado:${source.sourceId}',

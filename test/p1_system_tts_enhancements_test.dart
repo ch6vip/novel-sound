@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
@@ -14,6 +15,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/audio_focus_preferences.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/desktop_listening_volume.dart';
@@ -21,6 +23,8 @@ import 'package:fqapp/services/legado_http_tts_rule.dart';
 import 'package:fqapp/services/legado_http_tts_cache.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/music/music_models.dart';
+import 'package:fqapp/services/read_aloud_online_music.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/narration_delivery.dart';
@@ -29,6 +33,7 @@ import 'package:fqapp/services/reader_ai_features.dart';
 import 'package:fqapp/widgets/audio/tts_live_control_sheet.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
+import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 
 import 'support/controlled_player.dart';
 import 'support/fakes.dart' show MemoryReaderStore;
@@ -37,6 +42,45 @@ const _methods = MethodChannel('fqapp/system_tts');
 const _eventMethods = MethodChannel('fqapp/system_tts_events');
 const _playerMethods = MethodChannel('fqapp/native_player');
 const _codec = StandardMethodCodec();
+
+class _OnlineMusic extends ReadAloudOnlineMusic {
+  final sources = <String, MusicPlaybackSource>{};
+  int attempts = 0;
+  bool offline = false;
+
+  @override
+  MusicPlaybackSource? peek(
+    LocalNarrationTrack track, {
+    bool preview = false,
+  }) => sources[track.queueKey];
+
+  @override
+  Future<MusicPlaybackSource> resolve(
+    LocalNarrationTrack track, {
+    bool preview = false,
+  }) async {
+    attempts++;
+    if (offline) throw const SocketException('offline');
+    return sources[track.queueKey] = MusicPlaybackSource(
+      url: 'https://example.invalid/${track.platform.name}/${track.id}',
+      headers: const {'Referer': 'https://example.invalid/'},
+    );
+  }
+}
+
+class _RejectFirstFocusWrite extends InMemorySharedPreferencesStore {
+  _RejectFirstFocusWrite() : super.withData({});
+  bool rejected = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (!rejected && key == 'flutter.tts_pause_when_ducked') {
+      rejected = true;
+      return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -124,6 +168,128 @@ void main() {
     messenger.setMockMethodCallHandler(_eventMethods, null);
     messenger.setMockMethodCallHandler(_methods, null);
     messenger.setMockMethodCallHandler(_playerMethods, null);
+  });
+
+  group('在线配乐', () {
+    const mix = NarrationMix(
+      localEnabled: true,
+      localQueue: [
+        LocalNarrationTrack(
+          id: '111',
+          title: '甲',
+          path: '',
+          platform: MusicPlatform.netease,
+        ),
+        LocalNarrationTrack(
+          id: '111',
+          title: '乙',
+          path: '',
+          platform: MusicPlatform.qq,
+        ),
+      ],
+    );
+    late _OnlineMusic music;
+    late SystemTtsPlayback playback;
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 150 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(playback.error, isNull);
+      expect(done(), isTrue);
+    }
+
+    Map getMix() =>
+        calls.lastWhere((c) => c.method == 'narrationMix').arguments as Map;
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final previous = ReadAloudOnlineMusic.instance;
+      music = _OnlineMusic();
+      ReadAloudOnlineMusic.instance = music;
+      addTearDown(() => ReadAloudOnlineMusic.instance = previous);
+      await mix.save('online');
+      playback = SystemTtsPlayback(
+        SystemTtsBook(
+          bookId: 'online',
+          title: '配乐',
+          chapters: [Chapter(itemId: 'c', title: '', volumeName: '')],
+          startIndex: 0,
+          initialContent: ChapterContent.fromCacheText('夜色已深。'),
+          historyStore: MemoryReaderStore(),
+        ),
+        beforePlay: () async {},
+        onStop: () {},
+      );
+      addTearDown(playback.close);
+    });
+
+    Future<void> start() async {
+      playback.start();
+      await until(
+        () => calls.any((c) => c.method == 'speak') && music.attempts > 0,
+      );
+    }
+
+    test('恢复保存的在线队列时使用 Android 播放器读取的 headers', () async {
+      await start();
+      await until(() => getMix()['musicOnline'] == true);
+      expect(getMix()['headers'], {'Referer': 'https://example.invalid/'});
+    });
+
+    for (final manual in [false, true]) {
+      test('${manual ? "独立播放" : "正文伴奏"}按平台标识切歌并保存进度', () async {
+        await start();
+        await until(() => getMix()['musicOnline'] == true);
+        final first = getMix();
+        expect(first['musicTrackId'], 'netease:111');
+        if (manual) await playback.pause();
+        Future<void> complete(String id) => emitTtsEvent({
+          'type': manual ? 'mixMusicManualCompleted' : 'mixMusicCompleted',
+          if (manual)
+            'owner': playback.musicOwner
+          else
+            'request': first['request'],
+          'trackId': id,
+        });
+        await complete('qq:111');
+        expect(playback.mix.localIndex, 0);
+        await complete(first['musicTrackId'] as String);
+        await until(() => playback.mix.localIndex == 1);
+        if (!manual) {
+          await until(
+            () => getMix()['musicPath'] == 'https://example.invalid/qq/111',
+          );
+        }
+        expect(
+          (await NarrationMix.load('online')).localTrack?.queueKey,
+          'qq:111',
+        );
+      });
+    }
+
+    for (final resume in [true, false]) {
+      test('取址失败后${resume ? "主动恢复正文" : "重新启用配乐"}可重试同曲', () async {
+        music.offline = true;
+        await start();
+        await until(() => playback.mixError != null);
+        await playback.setMix(mix.copyWith(musicVolume: .3));
+        expect(music.attempts, 1);
+        expect(playback.mixError, isNotNull);
+        music.offline = false;
+        if (resume) {
+          await playback.pause();
+          await playback.resume();
+        } else {
+          await playback.setMix(mix.copyWith(localEnabled: false));
+          await playback.setMix(mix);
+        }
+        await until(() => getMix()['musicOnline'] == true);
+        expect(music.attempts, 2);
+        expect(playback.mixError, isNull);
+      });
+    }
   });
 
   test('按句纠正对话，AI 只接收有效编号，正文变化后不沿用旧标注', () async {
@@ -1159,6 +1325,148 @@ void main() {
       );
     }
   }
+
+  test(
+    'audio focus defaults to continuing during duckable notifications',
+    () async {
+      expect(await AudioFocusPreferences.loadPauseWhenDucked(), isFalse);
+      await AudioFocusPreferences.savePauseWhenDucked(true);
+      expect(
+        (await SharedPreferences.getInstance()).getBool(
+          'tts_pause_when_ducked',
+        ),
+        isTrue,
+      );
+      expect(await AudioFocusPreferences.loadPauseWhenDucked(), isTrue);
+      await AudioFocusPreferences.savePauseWhenDucked(false);
+      expect(await AudioFocusPreferences.loadPauseWhenDucked(), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Android notification pause toggle persists without changing playback',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.classic,
+          ),
+          home: const SystemTtsSettingsPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('tts-pause-when-ducked'));
+      await tester.scrollUntilVisible(
+        toggle,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsToggleRow>(toggle).value, isFalse);
+      expect(find.textContaining('普通提示音响起可继续朗读和听书'), findsOneWidget);
+      calls.clear();
+      await tester.tap(find.text('通知时暂停播放'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsToggleRow>(toggle).value, isTrue);
+      expect(await AudioFocusPreferences.loadPauseWhenDucked(), isTrue);
+      expect(calls, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const MaterialApp(home: SystemTtsSettingsPage()));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        toggle,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsToggleRow>(toggle).value, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Android audiobook focus remains configurable when engine lookup fails',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await AudioFocusPreferences.savePauseWhenDucked(true);
+      messenger.setMockMethodCallHandler(_methods, (call) async {
+        if (call.method == 'engines') {
+          throw PlatformException(code: 'unavailable');
+        }
+        return null;
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.classic,
+          ),
+          home: const SystemTtsSettingsPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('无法读取朗读引擎'), findsOneWidget);
+      final toggle = find.byKey(const ValueKey('tts-pause-when-ducked'));
+      expect(tester.widget<SettingsToggleRow>(toggle).value, isTrue);
+      await tester.ensureVisible(toggle);
+      await tester.tap(find.text('通知时暂停播放'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsToggleRow>(toggle).value, isFalse);
+      expect(await AudioFocusPreferences.loadPauseWhenDucked(), isFalse);
+    },
+  );
+
+  testWidgets('notification pause rolls back a failed write and allows retry', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final original = SharedPreferencesStorePlatform.instance;
+    SharedPreferencesStorePlatform.instance = _RejectFirstFocusWrite();
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      SharedPreferencesStorePlatform.instance = original;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.classic,
+        ),
+        home: const SystemTtsSettingsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('tts-pause-when-ducked'));
+    await tester.scrollUntilVisible(
+      toggle,
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('通知时暂停播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('设置保存失败，请重试'), findsOneWidget);
+    expect(tester.widget<SettingsToggleRow>(toggle).value, isFalse);
+    expect(await AudioFocusPreferences.loadPauseWhenDucked(), isFalse);
+    await tester.tap(find.text('通知时暂停播放'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsToggleRow>(toggle).value, isTrue);
+    expect(await AudioFocusPreferences.loadPauseWhenDucked(), isTrue);
+  });
+
+  testWidgets('notification pause setting is hidden outside Android', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(const MaterialApp(home: SystemTtsSettingsPage()));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tts-pause-when-ducked')), findsNothing);
+  });
 
   testWidgets(
     'SystemTtsSettingsPage renders voice picker, rate & pitch sliders, and preview button',

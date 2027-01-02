@@ -2,6 +2,52 @@ part of '../reader_page.dart';
 
 /// Chapter text loading, caching and text replacement.
 extension _ReaderPageChapterLoading on _ReaderPageState {
+  void _scheduleCatalogueCheck() {
+    final callback = widget.onChapterPresented;
+    if (callback == null) return;
+    final generation = _loadGeneration;
+    final id = _chapter.itemId;
+    final token = _chapterCacheWriteToken();
+    bool current() =>
+        mounted &&
+        _routeCurrent &&
+        generation == _loadGeneration &&
+        _chapters.isNotEmpty &&
+        _chapter.itemId == id;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!current()) return;
+      try {
+        final updated = await callback(_chapters.length - _index - 1, current);
+        if (!current() ||
+            updated == null ||
+            updated.length <= _sourceChapters.length) {
+          return;
+        }
+        final ordered = ReaderChapterOrder.instance.chapters(
+          widget.bookId,
+          updated,
+        );
+        // Keep every loaded page and its neighbours at the same index.
+        for (var i = 0; i < _sourceChapters.length; i++) {
+          if (_sourceChapters[i].itemId != updated[i].itemId ||
+              _chapters[i].itemId != ordered[i].itemId) {
+            return;
+          }
+        }
+        _setState(() {
+          _sourceChapters = updated;
+          _chapters = ordered;
+          _catalogFuture = null;
+          _tocCachedIdsFuture = null;
+          _tocAiStatusesFuture = null;
+        });
+        await _ensureCatalog(writeToken: token);
+      } catch (error) {
+        debugPrint('阅读目录后台更新失败：$error');
+      }
+    });
+  }
+
   TextReplacementStore get _replacementStore =>
       widget.replacementStore ?? TextReplacementStore.instance;
 
@@ -879,6 +925,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       if (replacement.error != null) {
         _showMessage('本章替换失败，已显示原文：${replacement.error}');
       }
+      _scheduleCatalogueCheck();
       unawaited(_prefetchAround(_index));
       // Register the cache upgrade before ideas can request the same chapter.
       if (!loaded.fetched && content.needsRefresh()) {

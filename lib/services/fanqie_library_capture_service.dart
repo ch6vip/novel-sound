@@ -25,6 +25,21 @@ typedef FanqieLibraryResourceLoader =
 typedef FanqieBookMetadataLoader =
     Future<Map<String, dynamic>> Function(String bookId);
 
+class FanqieShelfVerificationException extends FormatException {
+  FanqieShelfVerificationException(this.coverage) : super(coverage.message);
+
+  final FanqieShelfCoverage coverage;
+
+  String get userMessage {
+    final expected = coverage.expected;
+    if (expected != null && expected != coverage.received) {
+      return '番茄书架数量不一致，应有 $expected 本，实际识别到 ${coverage.received} 本。'
+          '请重新读取。本机书架未改动。';
+    }
+    return '未能确认番茄书架数据完整，请重新读取。本机书架未改动。';
+  }
+}
+
 Future<Map<String, dynamic>> _loadLibraryResource({
   required String cookie,
   required String resource,
@@ -395,7 +410,7 @@ class _Collection {
     if (request.isCancelled) throw BackendRequestAborted('已取消');
     final coverage = shelfImport.shelfCoverage;
     if (!coverage.verified || shelfImport.shelfSourceFailed) {
-      throw FormatException(coverage.message);
+      throw FanqieShelfVerificationException(coverage);
     }
     progress('正在与本机书架比对');
     final ids = shelfImport.shelfIds;

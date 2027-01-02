@@ -857,6 +857,93 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
     }
   }
 
+  Future<void> _modelLimits(ReaderAiFeatureRoute selected) async {
+    const feature = ReaderAiFeature.characters;
+    final target = _store.portraitDestination(feature);
+    if (target == null || _busy) return;
+    final cancellation = ReaderAiRequestCancellation();
+    setState(() {
+      _busy = true;
+      _cancellation = cancellation;
+      _error = null;
+    });
+    bool current() =>
+        mounted &&
+        !cancellation.isCancelled &&
+        _feature == feature &&
+        _page == _Page.route &&
+        _store.portraitDestination(feature) == target &&
+        identical(selected, _store.route(feature));
+    try {
+      final uri = AiChatCompletionsClient.catalogueUri(target.baseUrl);
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('读取模型目录？'),
+          content: Text('使用已保存的服务商密钥访问 $uri。仅查询模型信息，不上传书籍内容。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('查询'),
+            ),
+          ],
+        ),
+      );
+      if (approved != true || !mounted || !current()) return;
+      final limits = await _store.readCharacterModelLimits(
+        target,
+        cancellation,
+      );
+      if (!mounted || !current()) return;
+      final use = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(target.modelId),
+          scrollable: true,
+          content: Text(
+            '上下文窗口  ${limits.context ?? "保持原值"}\n'
+            '最大输出  ${limits.output ?? "保持原值"}\n\n'
+            '应用后会更新分镜、选音与立绘造型共用的设置。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('应用上限'),
+            ),
+          ],
+        ),
+      );
+      if (use == true && current()) {
+        await _saveRoute(
+          selected.copyWith(
+            contextWindow: limits.context,
+            outputTokenLimit: limits.output,
+          ),
+        );
+      }
+    } on AiNetworkException catch (error) {
+      if (current()) _error = error.message;
+    } catch (_) {
+      if (current()) _error = '未能读取模型目录，可手动填写上限。';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _cancellation = null;
+        });
+      }
+    }
+  }
+
   List<Widget> _routeSettings() {
     final selected = _store.route(_feature);
     final providers = _settings.providers;
@@ -920,10 +1007,54 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
             for (final model in provider!.models)
               ActionChip(
                 label: Text(model),
-                onPressed: () => _saveRoute(selected.copyWith(modelId: model)),
+                onPressed: _busy
+                    ? null
+                    : () => _saveRoute(selected.copyWith(modelId: model)),
               ),
           ],
         ),
+      if (_feature == ReaderAiFeature.characters) ...[
+        if (provider != null && selected.modelId.trim().isNotEmpty)
+          _link(
+            '读取模型上限',
+            '从 ${provider.host} 查询当前模型的上下文窗口和最大输出',
+            () => _modelLimits(selected),
+            icon: Icons.cloud_download_outlined,
+          ),
+        _link('上下文窗口', '${selected.contextWindow} tokens', () async {
+          final value = await showAiTextInputDialog(
+            context,
+            title: '模型上下文窗口',
+            hint: '按提供商的模型说明填写，范围 2048–1000000',
+            initial: '${selected.contextWindow}',
+            maxLines: 1,
+          );
+          if (value == null) return;
+          final tokens = int.tryParse(value.trim());
+          if (tokens == null || tokens < 2048 || tokens > 1000000) {
+            if (mounted) setState(() => _error = '上下文窗口须为 2048–1000000 的整数');
+            return;
+          }
+          await _saveRoute(selected.copyWith(contextWindow: tokens));
+        }, icon: Icons.data_usage_outlined),
+        _link('最大输出', '${selected.outputTokenLimit} tokens', () async {
+          final value = await showAiTextInputDialog(
+            context,
+            title: '模型最大输出',
+            hint: '按提供商说明填写，范围 256–65536',
+            initial: '${selected.outputTokenLimit}',
+            maxLines: 1,
+          );
+          if (value == null) return;
+          final tokens = int.tryParse(value.trim());
+          if (tokens == null || tokens < 256 || tokens > 65536) {
+            if (mounted) setState(() => _error = '最大输出须为 256–65536 的整数');
+            return;
+          }
+          await _saveRoute(selected.copyWith(outputTokenLimit: tokens));
+        }, icon: Icons.short_text_outlined),
+        const Text('分镜、选音和立绘造型按此窗口分配资料，输出同时受窗口一半限制。窗口为本地估算参数，请核对模型真实上限。'),
+      ],
       if (_feature == ReaderAiFeature.readAloud) ...[
         _link('音色', selected.voice, () async {
           final voice = await showAiTextInputDialog(

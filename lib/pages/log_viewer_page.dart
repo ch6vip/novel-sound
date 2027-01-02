@@ -20,6 +20,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/app_log.dart';
+import '../services/core_library_manager.dart';
+import '../services/vps_fallback_preferences.dart';
 import '../services/logging/log_export.dart';
 import '../services/logging/log_viewer_controller.dart';
 import '../services/logging/windows_log_environment.dart';
@@ -193,7 +195,11 @@ class _LogViewerPageState extends State<LogViewerPage>
         onTimeout: () => null,
       );
       if (!mounted) return;
+      final manager = CoreLibraryManager.instance;
       final snapshot = CombinedLogExportSnapshot(
+        runtimeVersion: manager.runtimeVersion,
+        imported: manager.activeImportedPath != null,
+        routeMode: VpsFallbackPreferences.instance.config.value.mode.wire,
         windowsEnvironment: environment,
         previousCount: previousCount,
         appEntries: appEntries,

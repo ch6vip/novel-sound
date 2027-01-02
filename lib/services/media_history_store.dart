@@ -37,6 +37,13 @@ String historyStatisticsId(Map<String, dynamic> entry) {
       '';
 }
 
+/// 作用域包装器稍后才给 ID 加前缀，排队时需使用相同的最终统计键。
+String pendingStatisticsId(ReaderStore store, Map<String, dynamic> entry) {
+  if (store is! _MediaHistoryStore) return historyStatisticsId(entry);
+  final id = entry['id']?.toString() ?? '';
+  return historyStatisticsId(store.scopedEntry(entry, id));
+}
+
 class _MediaHistoryStore implements ReaderStore {
   final ReaderStore delegate;
   final String kind;
@@ -60,13 +67,15 @@ class _MediaHistoryStore implements ReaderStore {
   Future<void> addHistory(Map<String, dynamic> entry) async {
     final id = entry['id']?.toString() ?? '';
     if (id.isEmpty) return;
-    await delegate.addHistory({
-      ...entry,
-      'id': _key(id),
-      'contentId': entry['contentId'] ?? id,
-      'kind': kind,
-    });
+    await delegate.addHistory(scopedEntry(entry, id));
   }
+
+  Map<String, dynamic> scopedEntry(Map<String, dynamic> entry, String id) => {
+    ...entry,
+    'id': _key(id),
+    'contentId': entry['contentId'] ?? id,
+    'kind': kind,
+  };
 
   @override
   Future<void> updateProgress(
@@ -77,7 +86,7 @@ class _MediaHistoryStore implements ReaderStore {
     double? position,
     double? maxScroll,
   }) async {
-    final guard = ReadingDataWriteGuard(this);
+    final guard = ReadingDataWriteGuard(this, entry: {'id': id});
     // A legacy record is copied into the new scope on its first update.
     if (await delegate.historyEntry(_key(id)) == null) {
       final saved = await historyEntry(id);

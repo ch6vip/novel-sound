@@ -106,6 +106,7 @@ void main() {
       );
 
       await tester.tap(find.byKey(const ValueKey('open-feed-article')));
+      await _waitForWidget(tester, find.byType(ReaderPage));
       await pumpReaderAndSettle(tester);
       expect(find.byType(ReaderPage), findsOneWidget);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
@@ -120,7 +121,7 @@ void main() {
       final shelfButton = find.byKey(const ValueKey('reader-shelf-button'));
       expect(shelfButton, findsOneWidget);
       await tester.tap(shelfButton);
-      await _settleShelfWrite(tester, '已加入书架');
+      await _waitForWidget(tester, find.text('已加入书架'));
       final saved = ShelfStore.instance.recordOf(article.toMediaItem());
       expect(saved, isNotNull);
       expect(saved!.item.source, RssArticle.sourceId);
@@ -129,6 +130,7 @@ void main() {
       Navigator.of(tester.element(find.byType(ReaderPage))).pop();
       await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('open-shelved-rss-article')));
+      await _waitForWidget(tester, find.byType(ReaderPage));
       await pumpReaderAndSettle(tester);
       expect(find.byType(ReaderPage), findsOneWidget);
       expect(
@@ -152,13 +154,16 @@ Future<void> _openReaderMoreMenu(WidgetTester tester) async {
   await pumpReaderAndSettle(tester);
 }
 
-Future<void> _settleShelfWrite(WidgetTester tester, String expectedText) async {
-  for (var attempt = 0; attempt < 40; attempt++) {
+// markRead and shelf writes use real Hive I/O. The frame queue can be
+// empty before the write completes and navigation starts.
+Future<void> _waitForWidget(WidgetTester tester, Finder finder) async {
+  final elapsed = Stopwatch()..start();
+  while (elapsed.elapsed < const Duration(seconds: 10)) {
     await tester.pump(const Duration(milliseconds: 100));
-    if (find.text(expectedText).evaluate().isNotEmpty) return;
+    if (finder.evaluate().isNotEmpty) return;
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 25)),
     );
   }
-  expect(find.text(expectedText), findsOneWidget);
+  expect(finder, findsOneWidget);
 }

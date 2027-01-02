@@ -15,7 +15,7 @@ class PlayerHistory {
   }
 
   Future<void> save(Map<String, dynamic> entry, {double watchedSeconds = 0}) {
-    final guard = ReadingDataWriteGuard(store);
+    final guard = ReadingDataWriteGuard(store, entry: entry);
     final snapshot = Map<String, dynamic>.from(entry);
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous

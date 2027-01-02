@@ -23,6 +23,7 @@ on:
       - 'test/**'
       - 'integration_test/**'
       - 'scripts/run_rust_host_tests.sh'
+      - 'scripts/test_native_narration_device.sh'
       - 'scripts/run_rust_host_tests.ps1'
       - 'scripts/check_native_alignment.cjs'
       - 'scripts/prepare_core.cjs'
@@ -578,9 +579,12 @@ jobs:
             updates=enabled
           fi
           for abi in arm64-v8a armeabi-v7a; do
+            core_arch=arm64
+            if [[ "$abi" == armeabi-v7a ]]; then core_arch=armv7; fi
             python3 scripts/verify_android_apk.py --updates "$updates" \
               --apk "build/app/outputs/flutter-apk/app-$abi-release.apk" \
               --abi "$abi" \
+              --expected-core "prebuilt/core/fqapi_core-$(awk '/^version:/ {print $2; exit}' pubspec.yaml)-android-$core_arch.so" \
               --build-tools "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION" \
               "${signer_args[@]}" \
               "${version_args[@]}" \
@@ -731,10 +735,11 @@ jobs:
       - *android_ndk
       - *android_cmake
       - *android_sdk
-      - name: Restore Gradle dependencies
+      # On the default branch these tests populate the dependency cache
+      # with JVM and instrumentation artifacts absent from release builds.
+      # setup-gradle keeps pull requests read-only by default.
+      - name: Set up Gradle for Android tests
         uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
-        with:
-          cache-read-only: true
       - *android_flutter
       - *configure_android
       - *locked_pub_get
@@ -749,7 +754,7 @@ jobs:
 
       - name: Test Android runtime boundaries
         working-directory: app/android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+        run: ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --max-workers=2
 
   # The Dart gate used to be four steps inside `apk`. It has no dependency on
   # the Android toolchain, the NDK or Gradle -- only the checked-in core,

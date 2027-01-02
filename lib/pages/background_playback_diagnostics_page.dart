@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import '../services/system_tts.dart';
+import '../services/system_tts_file_synthesizer.dart';
 
 import 'package:material_ui/material_ui.dart';
 import '../services/audio_preferences.dart';
@@ -80,23 +83,44 @@ class _BackgroundPlaybackDiagnosticsPageState
     }
   }
 
+  Future<void> _copy(String report) async {
+    var message = '已复制朗读诊断';
+    try {
+      await Clipboard.setData(ClipboardData(text: report));
+    } catch (_) {
+      message = '复制失败，可手动选择诊断文字';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: AudioPreferences.instance.backgroundPlayback,
+    builder: (context, enabled, _) => _buildStatus(context, enabled),
+  );
+
+  Widget _buildStatus(BuildContext context, bool enabled) {
     final status = _status;
+    final report = [
+      '后台听书 ${enabled ? "开" : "关"}',
+      status?.summary ?? '系统状态未知',
+      SystemTtsPlayback.diagnosticReport,
+    ].join('\n');
     return Scaffold(
       appBar: AppBar(title: const Text('后台播放诊断')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: AudioPreferences.instance.backgroundPlayback,
-            builder: (context, enabled, _) => SettingsToggleRow(
-              icon: Icons.headphones,
-              title: '后台听书与保活',
-              description: enabled ? '已开启：切到后台或锁屏时继续播放' : '已关闭：切到后台或锁屏时自动暂停',
-              value: enabled,
-              onChanged: AudioPreferences.instance.setBackgroundPlayback,
-            ),
+          SettingsToggleRow(
+            icon: Icons.headphones,
+            title: '后台听书与保活',
+            description: enabled ? '已开启：切到后台或锁屏时继续播放' : '已关闭：切到后台或锁屏时自动暂停',
+            value: enabled,
+            onChanged: AudioPreferences.instance.setBackgroundPlayback,
           ),
           if (_error != null) Text(_error!),
           if (status == null && _error == null)
@@ -133,7 +157,29 @@ class _BackgroundPlaybackDiagnosticsPageState
           ],
           TextButton(onPressed: _refresh, child: const Text('刷新状态')),
           const SizedBox(height: 16),
-          const Text('这里只检查后台播放相关设置。系统或厂商仍可能限制后台运行；从最近任务划掉应用会停止后台播放。'),
+          Text('朗读诊断', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          SelectableText(report),
+          const SizedBox(height: 8),
+          const Text(
+            '刷新可查看最新快照。文件焦点只适用于系统文件播放。若使用 MultiTTS，请同时检查两个应用的后台运行权限。更换引擎或语音包后，可清除检测记录，下次合成会重新检测。',
+          ),
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: () => _copy(report),
+                child: const Text('复制朗读诊断'),
+              ),
+              TextButton(
+                onPressed: () {
+                  SystemTtsFileSynthesizer.resetCapabilities();
+                  unawaited(_refresh());
+                },
+                child: const Text('清除检测记录'),
+              ),
+            ],
+          ),
+          const Text('系统或厂商仍可能限制后台运行。从最近任务划掉应用会停止后台播放。'),
         ],
       ),
     );

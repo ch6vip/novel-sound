@@ -44,3 +44,7 @@ windows/flutter/generated_* text eol=lf
 *.dll binary
 *.dylib binary
 *.a binary
+
+# Ship identical license texts in every Flutter bundle.
+/LICENSE text eol=lf
+/assets/licenses/listen-time/* text eol=lf

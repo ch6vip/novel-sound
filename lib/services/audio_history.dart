@@ -19,7 +19,7 @@ class AudioHistory {
   }
 
   Future<void> save(Map<String, dynamic> entry, {double listenedSeconds = 0}) {
-    final guard = ReadingDataWriteGuard(store);
+    final guard = ReadingDataWriteGuard(store, entry: entry);
     final snapshot = {...entry, 'kind': 'audio'};
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous.then((_) async {

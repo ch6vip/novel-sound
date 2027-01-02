@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
@@ -7,6 +8,7 @@ import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import 'legado_http_client.dart';
 import 'legado_js_engine.dart';
+import 'request_gate.dart';
 
 enum _RuleTarget { string, strings, element, elements }
 
@@ -382,12 +384,32 @@ class LegadoRuleEngine {
         }
       } else {
         final isLast = i == segments.length - 1;
-        final items = _evalElementsNoJs(
-          seg.text,
-          current,
-          ctx.baseUrl,
-          retainNodes: isLast && retainNodes,
-        );
+        final request = LegadoHttpCancellation.current;
+        final keepNodes = isLast && retainNodes;
+        final raw = current;
+        final items =
+            request != null &&
+                request.batch &&
+                raw is String &&
+                (raw.length >= 64 * 1024 || seg.text.startsWith(':'))
+            ? await _selectorGate.run<List<Object>>(
+                'selector',
+                share: false,
+                request: request,
+                send: () => _parseOffThread(
+                  request,
+                  seg.text,
+                  raw,
+                  ctx.baseUrl,
+                  keepNodes,
+                ),
+              )
+            : _evalElementsNoJs(
+                seg.text,
+                raw,
+                ctx.baseUrl,
+                retainNodes: keepNodes,
+              );
         current = isLast ? items : (items.length == 1 ? items.first : items);
       }
     }
@@ -1058,6 +1080,68 @@ class LegadoRuleEngine {
       );
     }
     return evaluate(expression, hasFallback);
+  }
+
+  // Only move a resolved, non-script selector to a worker. JS, session
+  // variables and HTTP clients remain in the original request zone.
+  static final _selectorGate = RequestGate(maxConcurrent: 2);
+
+  static void _selectInWorker(
+    (SendPort, String, String, String, bool, bool) job,
+  ) {
+    final (port, rule, html, base, retain, outer) = job;
+    final client = LegadoHttpClient();
+    try {
+      final engine = LegadoRuleEngine(
+        jsEngine: LegadoJsEngine(httpClient: client),
+        useLegadoOuterHtml: outer,
+      );
+      final rows = engine._evalElementsNoJs(
+        rule,
+        html,
+        base,
+        retainNodes: retain,
+      );
+      client.close();
+      Isolate.exit(port, (rows,));
+    } catch (error, stack) {
+      client.close();
+      Isolate.exit(port, (error, stack));
+    }
+  }
+
+  Future<List<Object>> _parseOffThread(
+    LegadoHttpCancellation request,
+    String rule,
+    String html,
+    String base,
+    bool retain,
+  ) async {
+    request.check();
+    final port = ReceivePort();
+    Isolate? worker;
+    void cancel() => port.sendPort.send(null);
+    request.register(cancel);
+    try {
+      worker = await Isolate.spawn(
+        _selectInWorker,
+        (port.sendPort, rule, html, base, retain, useLegadoOuterHtml),
+        onExit: port.sendPort,
+        onError: port.sendPort,
+        debugName: 'legado-selector',
+      );
+      final result = await port.first;
+      request.check();
+      if (result case (List<Object> rows,)) return rows;
+      if (result case (Object error, StackTrace stack)) {
+        Error.throwWithStackTrace(error, stack);
+      }
+      throw StateError('书源列表解析进程异常退出');
+    } finally {
+      request.unregister(cancel);
+      worker?.kill(priority: Isolate.immediate);
+      port.close();
+    }
   }
 
   List<Object> _evalElementsNoJs(

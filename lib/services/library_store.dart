@@ -8,6 +8,7 @@ import '../models/plugin_media_identity.dart';
 import '../models/shelf_identity.dart';
 import '../models/listening_stats.dart';
 import '../models/shuqi_book.dart';
+import 'media_history_store.dart' show historyStatisticsId, pendingStatisticsId;
 import 'pending_local_marks_store.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
@@ -124,21 +125,30 @@ class ReadingDataWriteGuard {
     _generations[scope] = _forStore(store);
   }
 
-  ReadingDataWriteGuard(ReaderStore store) : this._(_forStore(store));
+  ReadingDataWriteGuard(ReaderStore store, {Map<String, dynamic>? entry})
+    : this._(
+        _forStore(store),
+        entry == null ? null : pendingStatisticsId(store, entry),
+      );
 
-  ReadingDataWriteGuard._(this._generation)
-    : _history = _generation.history,
+  ReadingDataWriteGuard._(this._generation, this._key)
+    : _boundary = _generation.removed[_key],
+      _history = _generation.history,
       _readTime = _generation.readTime;
 
   final _ReadingDataGeneration _generation;
+  final String? _key;
+  final Object? _boundary;
+  bool get _current => identical(_boundary, _generation.removed[_key]);
   final int _history;
   final int _readTime;
 
-  bool get canWriteHistory => _history == _generation.history;
-  bool get canWriteReadTime => _readTime == _generation.readTime;
+  bool get canWriteHistory => _current && _history == _generation.history;
+  bool get canWriteReadTime => _current && _readTime == _generation.readTime;
 }
 
 class _ReadingDataGeneration {
+  final removed = <String, Object>{};
   int history = 0;
   int readTime = 0;
 }
@@ -1102,6 +1112,100 @@ class LibraryStore implements ReaderStore {
     });
   }
 
+  /// 读得最多按统计键聚合。只清理所选统计键，不沿旧时长的归属指针级联删除。
+  Future<int> removeReadingRankEntries(Iterable<Map<String, dynamic>> entries) {
+    final selected = entries
+        .map(historyStatisticsId)
+        .where((key) => key.isNotEmpty)
+        .toSet();
+    if (selected.isEmpty) return Future.value(0);
+    // 在进入存储队列前划定边界。只失效此前发起的同一排行项保存。
+    final generation = ReadingDataWriteGuard._forStore(this);
+    for (final key in selected) {
+      generation.removed[key] = Object();
+    }
+    return _serializeResult(() async {
+      await _pruneLegacyRankSources(selected);
+      final history = <dynamic, dynamic>{};
+      final matched = <String>{};
+      for (final key in _histBox.keys.toList()) {
+        final raw = _histBox.get(key);
+        final record = _historyRecord(raw, id: key.toString());
+        if (record == null) continue;
+        final stat = historyStatisticsId(record);
+        if (!selected.contains(stat)) continue;
+        final legacy = _legacyMediaKey(record);
+        if (legacy != null && !_histBox.containsKey(legacy)) {
+          await _preserveLegacyMediaInWrite(record);
+          history[legacy] = _histBox.get(legacy);
+        }
+        matched.add(stat);
+        history[key] = raw;
+      }
+      final times = _readTimeBox.keys
+          .where((key) => selected.contains(key.toString()))
+          .toSet();
+      matched.addAll(times.map((key) => key.toString()));
+      if (history.isNotEmpty) {
+        await _histBox.deleteAll(history.keys);
+        _localHistoryCount = null;
+      }
+      try {
+        await _deleteTimeKeys(times);
+      } catch (_) {
+        if (history.isNotEmpty) await _histBox.putAll(history);
+        _localHistoryCount = null;
+        rethrow;
+      }
+      return matched.length;
+    });
+  }
+
+  // 旧数据可能只迁移了一部分。保留未选项目和无法识别的原始记录。
+  Future<void> _pruneLegacyRankSources(Set<String> selected) async {
+    final prefs = await SharedPreferences.getInstance();
+    final timeKeys = {...selected};
+    Object? decoded(String key) {
+      final raw = prefs.get(key);
+      if (raw is! String) return null;
+      try {
+        return jsonDecode(raw);
+      } on FormatException {
+        return null;
+      }
+    }
+
+    final rows = decoded('hist');
+    if (rows is List) {
+      rows.removeWhere((raw) {
+        final entry = _historyRecord(raw);
+        if (entry == null) return false;
+        final stat = historyStatisticsId(entry);
+        // 旧音频/漫画时长可能还在未加前缀的原始 ID 下。
+        if (_legacyMediaKey(entry) != null) {
+          final key = entry['id'] as String;
+          if (selected.contains(stat)) {
+            timeKeys.add(key);
+          } else {
+            timeKeys.remove(key);
+          }
+        }
+        return selected.contains(stat);
+      });
+    }
+    // 先写时长，保留可用于失败重试的旧媒体归属。即使缓存已更新也要重试落盘。
+    final times = decoded('read_time_map');
+    if (times is Map) {
+      times.removeWhere((key, _) => timeKeys.contains(key));
+      if (!await prefs.setString('read_time_map', jsonEncode(times))) {
+        throw StateError('无法清理旧时长，请重试');
+      }
+    }
+    if (rows is List && !await prefs.setString('hist', jsonEncode(rows))) {
+      throw StateError('无法清理旧记录，请重试');
+    }
+  }
+
   Future<void> clearHistory() {
     // Invalidate delayed wrapper saves synchronously, before they can enqueue.
     ReadingDataWriteGuard._forStore(this).history++;
@@ -1528,6 +1632,11 @@ class LibraryStore implements ReaderStore {
     final removeCount = entries.length - maxReadTimeIdentities;
     if (removeCount <= 0) return;
     final doomed = entries.take(removeCount).map((entry) => entry.key).toSet();
+    await _deleteTimeKeys(doomed);
+  }
+
+  Future<void> _deleteTimeKeys(Set<dynamic> doomed) async {
+    if (doomed.isEmpty) return;
     // Note: Allocation/source records can be evicted independently. See
     // .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md.
     // Keep the assigned baseline on surviving sources before removing a

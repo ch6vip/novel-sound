@@ -21,6 +21,7 @@ import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
 import 'reader_presets_sheet.dart';
 import 'reader_value_slider.dart';
+
 import 'settings/reader_font_picker_sheet.dart';
 import 'settings/reader_more_settings_sheet.dart';
 import 'settings/reader_settings_categories.dart';
@@ -74,9 +75,7 @@ Future<void> showReaderSettingsSheet({
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    // Classic keeps the old dimmed Material scrim; archive's plate shows the
-    // page through a transparent one.
-    barrierColor: AppUiScope.isClassic(context) ? null : Colors.transparent,
+    barrierColor: Colors.transparent,
     // Dragging a value must not compete with the route's dismiss gesture.
     enableDrag: false,
     sheetAnimationStyle: noMotion ? AnimationStyle.noAnimation : null,
@@ -196,6 +195,19 @@ class _ReaderAppearanceSheetState
   String? _category;
   Rect? _categoryOrigin;
   Key? _activeAdjustment;
+  // 步进器（+/−）、预设按钮等没有「拖动开始/结束」的改动：改动后短暂只保留当前行、
+  // 其余隐藏并透出正文，超时自动恢复。
+  Key? _adjustPulseKey;
+  Timer? _adjustPulseTimer;
+  // 当前要聚焦的行：拖动中的滑块行优先，其次步进脉冲行。
+  Key? get _adjustActiveKey => _activeAdjustment ?? _adjustPulseKey;
+  // 二级面板（详细排版 / 颜色 / 更多设置）正在调整：一级面板也跟着透明并隐去内容。
+  // 小爱同学贡献的设置透视。每个阅读窗口独立管理子面板，避免影响其他窗口。
+  Object? _previewOwner;
+  bool get _descendantAdjusting => _previewOwner != null;
+  bool get _panelSeeThrough => _adjustActiveKey != null || _descendantAdjusting;
+  // 嵌入式「更多设置」正在调整时它上报的行 key（只隐藏其他行，不画大底板）。
+  Key? _embeddedAdjustKey;
   bool _closing = false;
   bool _brightnessPending = false;
   late bool _autoRotate = widget.autoRotate;
@@ -208,6 +220,13 @@ class _ReaderAppearanceSheetState
       ReaderSettingsSection.listening => 'listening',
       _ => null,
     };
+  }
+
+  void _childPreview(Object owner, bool active) {
+    if (!_alive || (!active && _previewOwner != owner)) return;
+    if (active && _previewOwner == owner) return;
+    setState(() => _previewOwner = active ? owner : null);
+    widget.onPreviewChanged?.call(_panelSeeThrough);
   }
 
   ReaderThemePreset get _displayPreset => widget.einkOverride
@@ -250,13 +269,43 @@ class _ReaderAppearanceSheetState
 
   void _preview(Key key, bool active) {
     if (!_alive || (!active && _activeAdjustment != key)) return;
+    if (active) {
+      // 拖动接管透视状态：清掉可能还在计时的脉冲，避免拖动结束后一直透明。
+      _adjustPulseTimer?.cancel();
+      _adjustPulseTimer = null;
+      _adjustPulseKey = null;
+    }
     setState(() => _activeAdjustment = active ? key : null);
-    widget.onPreviewChanged?.call(active);
+    widget.onPreviewChanged?.call(active || _adjustPulseKey != null);
+  }
+
+  /// 非拖动类改动（+/− 步进、间距预设等）：短暂只保留 [key] 对应行并透出正文。
+  void _pulseAdjust(Key key) {
+    if (!_alive || _activeAdjustment != null) return;
+    _adjustPulseTimer?.cancel();
+    final already = _adjustPulseKey != null;
+    setState(() => _adjustPulseKey = key);
+    if (!already) widget.onPreviewChanged?.call(true);
+    _adjustPulseTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      _endAdjustPulse();
+    });
+  }
+
+  void _endAdjustPulse() {
+    _adjustPulseTimer?.cancel();
+    _adjustPulseTimer = null;
+    if (_adjustPulseKey == null) return;
+    setState(() => _adjustPulseKey = null);
+    if (_activeAdjustment == null) widget.onPreviewChanged?.call(false);
   }
 
   void _endPreview() {
-    if (_activeAdjustment == null) return;
+    if (_activeAdjustment == null && _adjustPulseKey == null) return;
+    _adjustPulseTimer?.cancel();
+    _adjustPulseTimer = null;
     _activeAdjustment = null;
+    _adjustPulseKey = null;
     widget.onPreviewChanged?.call(false);
   }
 
@@ -370,7 +419,9 @@ class _ReaderAppearanceSheetState
   void dispose() {
     _flushAll();
     _closing = true;
-    if (_activeAdjustment != null) {
+    _adjustPulseTimer?.cancel();
+    _adjustPulseTimer = null;
+    if (_panelSeeThrough) {
       final preview = widget.onPreviewChanged;
       scheduleMicrotask(() => preview?.call(false));
     }
@@ -379,23 +430,35 @@ class _ReaderAppearanceSheetState
   }
 
   Widget _adjustment(Widget child, [Key? key]) {
-    final active = _activeAdjustment != null;
-    final visible = !active || key == _activeAdjustment;
+    final activeKey = _adjustActiveKey;
+    final active = activeKey != null;
+    final visible = !active || key == activeKey;
+    // 按要求不给保留行画底板（小框）：整块面板只剩控件本身浮在正文上。
     return Visibility(
       visible: visible,
       maintainSize: true,
       maintainAnimation: true,
       maintainState: true,
-      child: CustomPaint(
-        painter: ReaderAdjustmentPlate(
-          active && visible
-              ? _displayPreset.sheetColor.withValues(alpha: .98)
-              : Colors.transparent,
-        ),
-        child: child,
-      ),
+      child: child,
     );
   }
+
+  /// 经典样式（非档案）的一行：调整时只保留正在调的那一行，其余隐藏透出正文。
+  Widget _classicSlot(Key key, Widget child) => ReaderAdjustSlot(
+    adjustKey: key,
+    activeKey: _adjustActiveKey,
+
+    child: child,
+  );
+
+  /// 二级面板正在调整时把一级面板内容整体隐去（保留占位），只留透明底板。
+  Widget _classicContent(Widget child) => Visibility(
+    visible: !_descendantAdjusting,
+    maintainSize: true,
+    maintainAnimation: true,
+    maintainState: true,
+    child: child,
+  );
 
   Widget _buildClassic(BuildContext context) {
     final preset = _displayPreset;
@@ -420,54 +483,115 @@ class _ReaderAppearanceSheetState
             title: '阅读设置',
             closeTooltip: '关闭排版设置',
             einkScroll: true,
+            transparent: _panelSeeThrough,
             scrollKey: const ValueKey('reader-appearance-scroll'),
             maxHeightFactor: .82,
             onClose: _flushAll,
             children: [
-              if (widget.presetBookId != null) _presetStrip(),
-              if (widget.deviceAvailable) _classicBrightnessRow(),
-              _classicNegativeBrightnessRow(),
-              if (widget.onAutoRotateChanged != null) _autoRotateRow(),
-              const ReaderSettingsDivider(),
-              _classicFontSizeRow(),
-              _classicBackgroundRow(preset),
-              ReaderTextColorRow(
-                value: value,
-                modeSuffix: preset.isEink
-                    ? 'EInk'
-                    : preset.isDark
-                    ? 'Night'
-                    : '',
-                previewBackground: _backgroundLocked
-                    ? preset.backgroundColor
-                    : null,
-                compact: true,
-                onChanged: _apply,
-              ),
-              if (!_backgroundLocked && !preset.isEink)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                  child: ReaderTextureGallery(value: value, onChanged: _apply),
+              for (final child in <Widget>[
+                if (widget.presetBookId != null)
+                  _classicSlot(
+                    const ValueKey('classic-preset-strip'),
+                    _presetStrip(),
+                  ),
+                if (widget.deviceAvailable)
+                  _classicSlot(
+                    const ValueKey('reader-brightness'),
+                    _classicBrightnessRow(),
+                  ),
+                _classicSlot(
+                  const ValueKey('reader-negative-brightness'),
+                  _classicNegativeBrightnessRow(),
                 ),
-              if (value.useCustomImage && !_backgroundLocked)
-                _customImageSettings(classic: true),
-              if (_backgroundLocked) _classicBackgroundLockNotice(preset),
-              const ReaderSettingsDivider(),
-              ReaderTurnSettings(value: value, onChanged: _apply),
-              _spacingRow(),
-              ReaderSettingsNavRow(label: '详细排版与标题', onTap: _openTypography),
-              ReaderSettingsNavRow(label: '三模式颜色与背景', onTap: _openColors),
-              ..._styleEntries(),
-              const ReaderSettingsDivider(),
-              _classicActionsRow(),
-              // The dock's 操作/听书 entries open this panel directly. Archive
-              // shows only that category; classic keeps its old one-screen
-              // layout and appends the requested section inline so the entry
-              // still lands on the thing it names.
-              if (inlineSection != null) ...[
+                if (widget.onAutoRotateChanged != null)
+                  _classicSlot(
+                    const ValueKey('classic-auto-rotate'),
+                    _autoRotateRow(),
+                  ),
                 const ReaderSettingsDivider(),
-                _behavior(inlineSection),
-              ],
+                _classicSlot(
+                  const ValueKey('reader-font-size'),
+                  _classicFontSizeRow(),
+                ),
+                _classicSlot(
+                  const ValueKey('classic-background'),
+                  _classicBackgroundRow(preset),
+                ),
+                _classicSlot(
+                  const ValueKey('classic-text-color'),
+                  ReaderTextColorRow(
+                    value: value,
+                    modeSuffix: preset.isEink
+                        ? 'EInk'
+                        : preset.isDark
+                        ? 'Night'
+                        : '',
+                    previewBackground: _backgroundLocked
+                        ? preset.backgroundColor
+                        : null,
+                    compact: true,
+                    onChanged: _apply,
+                  ),
+                ),
+                if (!_backgroundLocked && !preset.isEink)
+                  _classicSlot(
+                    const ValueKey('classic-texture'),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                      child: ReaderTextureGallery(
+                        value: value,
+                        onChanged: _apply,
+                      ),
+                    ),
+                  ),
+                if (value.useCustomImage && !_backgroundLocked)
+                  _classicSlot(
+                    const ValueKey('reader-custom-image-overlay-opacity'),
+                    _customImageSettings(classic: true),
+                  ),
+                if (_backgroundLocked)
+                  _classicSlot(
+                    const ValueKey('classic-background-lock'),
+                    _classicBackgroundLockNotice(preset),
+                  ),
+                const ReaderSettingsDivider(),
+                _classicSlot(
+                  const ValueKey('classic-turn'),
+                  ReaderTurnSettings(value: value, onChanged: _apply),
+                ),
+                _classicSlot(const ValueKey('reader-spacing'), _spacingRow()),
+                _classicSlot(
+                  const ValueKey('classic-typography-nav'),
+                  ReaderSettingsNavRow(
+                    label: '详细排版与标题',
+                    onTap: _openTypography,
+                  ),
+                ),
+                _classicSlot(
+                  const ValueKey('classic-colors-nav'),
+                  ReaderSettingsNavRow(label: '三模式颜色与背景', onTap: _openColors),
+                ),
+                for (final entry in _styleEntries())
+                  _classicSlot(const ValueKey('classic-style-entry'), entry),
+                const ReaderSettingsDivider(),
+                _classicSlot(
+                  const ValueKey('classic-actions'),
+                  _classicActionsRow(),
+                ),
+                // The dock's 操作/听书 entries open this panel directly. Archive
+                // shows only that category; classic keeps its old one-screen
+                // layout and appends the requested section inline so the entry
+                // still lands on the thing it names.
+                if (inlineSection != null) ...[
+                  const ReaderSettingsDivider(),
+                  _classicSlot(
+                    _embeddedAdjustKey ??
+                        const ValueKey('classic-inline-behavior'),
+                    _behavior(inlineSection),
+                  ),
+                ],
+              ])
+                child is ReaderSettingsDivider ? child : _classicContent(child),
             ],
           ),
         ),
@@ -534,8 +658,14 @@ class _ReaderAppearanceSheetState
           min: min,
           max: max,
           divisions: divisions,
-          onChanged: onChanged,
-          onChangeEnd: onChangeEnd,
+          onChanged: (next) {
+            if (_activeAdjustment != key) _preview(key, true);
+            onChanged(next);
+          },
+          onChangeEnd: (next) {
+            onChangeEnd(next);
+            _preview(key, false);
+          },
           format: semanticFormatterCallback,
         ),
       );
@@ -546,8 +676,12 @@ class _ReaderAppearanceSheetState
       min: min,
       max: max,
       divisions: divisions,
+      onChangeStart: (_) => _preview(key, true),
       onChanged: onChanged,
-      onChangeEnd: onChangeEnd,
+      onChangeEnd: (next) {
+        onChangeEnd(next);
+        _preview(key, false);
+      },
       semanticFormatterCallback: (n) =>
           '$label ${semanticFormatterCallback(n)}',
     );
@@ -682,7 +816,10 @@ class _ReaderAppearanceSheetState
           )
         : _ClassicFontSizeStepper(
             value: value.fontSize,
-            onChanged: (size) => _apply(value.copyWith(fontSize: size)),
+            onChanged: (size) {
+              _apply(value.copyWith(fontSize: size));
+              _pulseAdjust(const ValueKey('reader-font-size'));
+            },
           ),
   );
 
@@ -830,9 +967,19 @@ class _ReaderAppearanceSheetState
             min: 0,
             max: .8,
             divisions: 16,
+            onChangeStart: (_) => _preview(
+              const ValueKey('reader-custom-image-overlay-opacity'),
+              true,
+            ),
             onChanged: (opacity) =>
                 _apply(value.copyWith(customImageOverlayOpacity: opacity)),
-            onChangeEnd: (_) => flushPreferences(),
+            onChangeEnd: (_) {
+              flushPreferences();
+              _preview(
+                const ValueKey('reader-custom-image-overlay-opacity'),
+                false,
+              );
+            },
             semanticFormatterCallback: (opacity) =>
                 '遮罩浓度 ${(opacity * 100).round()}%',
           ),
@@ -849,56 +996,64 @@ class _ReaderAppearanceSheetState
           apply: (preferences, opacity) =>
               preferences.copyWith(customImageOverlayOpacity: opacity),
         ),
-      ReaderSettingsChipRow(
-        children: [
-          for (final mode in ReaderImageOverlayMode.values)
-            ReaderSettingsChip(
-              key: ValueKey('reader-image-overlay-${mode.name}'),
-              label: _overlayModeLabel(mode),
-              selected: value.customImageOverlayMode == mode,
-              onTap: () => _apply(value.copyWith(customImageOverlayMode: mode)),
-            ),
-        ],
-      ),
-      ReaderSettingsChipRow(
-        children: [
-          ReaderSettingsChip(
-            key: const ValueKey('reader-image-text-dark'),
-            label: '深色文字',
-            selected:
-                !value.customImageLightText && value.explicitTextColor == null,
-            onTap: () => _setImageText(false),
-          ),
-          ReaderSettingsChip(
-            key: const ValueKey('reader-image-text-light'),
-            label: '浅色文字',
-            selected:
-                value.customImageLightText && value.explicitTextColor == null,
-            onTap: () => _setImageText(true),
-          ),
-        ],
-      ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Row(
+      _adjustment(
+        ReaderSettingsChipRow(
           children: [
-            Expanded(
-              child: TextButton.icon(
-                key: const ValueKey('reader-custom-image-replace'),
-                onPressed: () => _openGallery(),
-                icon: const Icon(LucideIcons.replace, size: 16),
-                label: const Text('更换图片'),
+            for (final mode in ReaderImageOverlayMode.values)
+              ReaderSettingsChip(
+                key: ValueKey('reader-image-overlay-${mode.name}'),
+                label: _overlayModeLabel(mode),
+                selected: value.customImageOverlayMode == mode,
+                onTap: () =>
+                    _apply(value.copyWith(customImageOverlayMode: mode)),
               ),
+          ],
+        ),
+      ),
+      _adjustment(
+        ReaderSettingsChipRow(
+          children: [
+            ReaderSettingsChip(
+              key: const ValueKey('reader-image-text-dark'),
+              label: '深色文字',
+              selected:
+                  !value.customImageLightText &&
+                  value.explicitTextColor == null,
+              onTap: () => _setImageText(false),
             ),
-            Expanded(
-              child: TextButton.icon(
-                key: const ValueKey('reader-custom-image-delete'),
-                onPressed: _disableBackgroundImage,
-                icon: const Icon(LucideIcons.image_off, size: 16),
-                label: const Text('停用背景'),
-              ),
+            ReaderSettingsChip(
+              key: const ValueKey('reader-image-text-light'),
+              label: '浅色文字',
+              selected:
+                  value.customImageLightText && value.explicitTextColor == null,
+              onTap: () => _setImageText(true),
             ),
           ],
+        ),
+      ),
+      _adjustment(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextButton.icon(
+                  key: const ValueKey('reader-custom-image-replace'),
+                  onPressed: () => _openGallery(),
+                  icon: const Icon(LucideIcons.replace, size: 16),
+                  label: const Text('更换图片'),
+                ),
+              ),
+              Expanded(
+                child: TextButton.icon(
+                  key: const ValueKey('reader-custom-image-delete'),
+                  onPressed: _disableBackgroundImage,
+                  icon: const Icon(LucideIcons.image_off, size: 16),
+                  label: const Text('停用背景'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ],
@@ -987,6 +1142,7 @@ class _ReaderAppearanceSheetState
   /// preference owner: its values land back here and are flushed on close.
   Future<void> _openMore() async {
     _flushAll();
+    final token = Object();
     final result = await showReaderMoreSettings(
       nativeEpub: widget.nativeEpub,
       context: context,
@@ -996,6 +1152,7 @@ class _ReaderAppearanceSheetState
       backgroundLocked: _backgroundLocked,
       showListeningSource: widget.onListeningSource != null,
       onContentChanged: widget.onContentChanged,
+      onPreviewChanged: (active) => _childPreview(token, active),
       onChanged: (next) {
         if (!_alive) return;
         adoptPreferences(next);
@@ -1003,6 +1160,7 @@ class _ReaderAppearanceSheetState
       },
     );
     if (!_alive) return;
+    _childPreview(token, false);
     if (result == ReaderMoreSettingsResult.textReplacement) {
       _close(widget.onTextReplacement);
     } else if (result == ReaderMoreSettingsResult.listeningSource) {
@@ -1034,75 +1192,240 @@ class _ReaderAppearanceSheetState
 
   Future<void> _openTypography() async {
     _flushAll();
+    // 二级面板：自己维护「调整中」（只留正在调的那一行），并通知父面板，
+    // 让后面的一级面板也跟着变透明、隐去内容。
+    final token = Object();
+    var panelOpen = true;
+    Key? dragKey;
+    Key? pulseKey;
+    Timer? pulseTimer;
+    late StateSetter setPanelState;
+    late BuildContext panelContext;
+    bool canRefresh() => _alive && panelOpen && panelContext.mounted;
+    Key? effectiveKey() => dragKey ?? pulseKey;
+
+    void syncAdjust() {
+      final active = effectiveKey() != null;
+      _childPreview(token, active);
+    }
+
+    void setDragging(Key key, bool active) {
+      if (!canRefresh()) return;
+      if (active) {
+        pulseTimer?.cancel();
+        pulseTimer = null;
+        pulseKey = null;
+        dragKey = key;
+      } else if (dragKey == key) {
+        dragKey = null;
+      } else {
+        return;
+      }
+      syncAdjust();
+      setPanelState(() {});
+    }
+
+    void pulseAdjusting(Key key) {
+      if (!canRefresh() || dragKey != null) return;
+      pulseTimer?.cancel();
+      pulseKey = key;
+      syncAdjust();
+      setPanelState(() {});
+      pulseTimer = Timer(const Duration(milliseconds: 900), () {
+        if (!canRefresh()) return;
+        pulseKey = null;
+        syncAdjust();
+        setPanelState(() {});
+      });
+    }
+
+    Widget decorateSlot(Widget child, [Key? key]) => ReaderAdjustSlot(
+      adjustKey: key ?? const ValueKey('typography-other'),
+      activeKey: effectiveKey(),
+      child: child,
+    );
+
+    Widget typographySlider({
+      required String id,
+      required String label,
+      required double current,
+      required double min,
+      required double max,
+      required int divisions,
+      required String Function(double) format,
+      required ReaderPreferences Function(ReaderPreferences, double) apply,
+    }) {
+      void update(double next, {bool finish = false}) {
+        // A slider can commit from dispose after its route has closed.
+        // Its last preview is already in value and flushed on route exit.
+        if (!canRefresh()) return;
+        _apply(apply(value, next));
+        if (finish) flushPreferences();
+        setPanelState(() {});
+      }
+
+      return ReaderAdjustSlot(
+        adjustKey: ValueKey(id),
+        activeKey: effectiveKey(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: ReaderValueSlider(
+            sliderKey: ValueKey(id),
+            label: label,
+            value: current,
+            min: min,
+            max: max,
+            divisions: divisions,
+            format: format,
+            preset: _displayPreset,
+            onPreview: update,
+            onCommitted: (next) => update(next, finish: true),
+            onInteractionChanged: (active) => setDragging(ValueKey(id), active),
+          ),
+        ),
+      );
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      barrierColor: Colors.transparent,
+      backgroundColor: Colors.transparent,
+      enableDrag: false,
       builder: (context) => RawSystemInsets(
         child: StatefulBuilder(
-          builder: (context, refresh) => ReaderSettingsTheme(
-            preset: _displayPreset,
-            child: ReaderSettingsSheetFrame(
+          builder: (context, refresh) {
+            panelContext = context;
+            setPanelState = refresh;
+            return ReaderSettingsTheme(
               preset: _displayPreset,
-              title: '详细排版与标题',
-              closeTooltip: '关闭排版',
-              einkScroll: true,
-              scrollKey: const ValueKey('reader-full-typography'),
-              onClose: _flushAll,
-              children: [
-                ReaderTypographySettings(
-                  nativeEpub: widget.nativeEpub,
-                  value: value,
-                  backgroundLocked: _backgroundLocked,
-                  onPickTitleFont: widget.onPickFont,
-                  onChanged: (next) {
-                    _apply(next);
-                    refresh(() {});
-                  },
-                ),
-              ],
-            ),
-          ),
+              child: ReaderSettingsSheetFrame(
+                preset: _displayPreset,
+                title: '详细排版与标题',
+                closeTooltip: '关闭排版',
+                einkScroll: true,
+                transparent: effectiveKey() != null,
+                scrollKey: const ValueKey('reader-full-typography'),
+                onClose: _flushAll,
+                children: [
+                  ReaderTypographySettings(
+                    nativeEpub: widget.nativeEpub,
+                    value: value,
+                    backgroundLocked: _backgroundLocked,
+                    onPickTitleFont: widget.onPickFont,
+                    sliderBuilder: typographySlider,
+                    decorate: decorateSlot,
+                    onNumericAdjust: (id) =>
+                        pulseAdjusting(ValueKey('$id-numeric')),
+                    onChanged: (next) {
+                      if (!canRefresh()) return;
+                      _apply(next);
+                      refresh(() {});
+                    },
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
+    pulseTimer?.cancel();
+    panelOpen = false;
+    if (_alive) _flushAll();
+    final wasAdjusting = effectiveKey() != null;
+    dragKey = null;
+    pulseKey = null;
+    if (wasAdjusting) _childPreview(token, false);
   }
 
   Future<void> _openColors() async {
     _flushAll();
+    final token = Object();
+    var panelOpen = true;
+    var adjusting = false;
+    Timer? pulseTimer;
+    late StateSetter setPanelState;
+    late BuildContext panelContext;
+    bool canRefresh() => _alive && panelOpen && panelContext.mounted;
+    void syncAdjust() {
+      _childPreview(token, adjusting);
+    }
+
+    void pulseAdjusting() {
+      if (!canRefresh()) return;
+      pulseTimer?.cancel();
+      if (!adjusting) {
+        adjusting = true;
+        syncAdjust();
+        setPanelState(() {});
+      }
+      pulseTimer = Timer(const Duration(milliseconds: 900), () {
+        if (!canRefresh() || !adjusting) return;
+        adjusting = false;
+        syncAdjust();
+        setPanelState(() {});
+      });
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      barrierColor: Colors.transparent,
+      backgroundColor: Colors.transparent,
+      enableDrag: false,
       builder: (context) => RawSystemInsets(
         child: StatefulBuilder(
-          builder: (context, refresh) => ReaderSettingsTheme(
-            preset: _displayPreset,
-            child: ReaderSettingsSheetFrame(
+          builder: (context, refresh) {
+            panelContext = context;
+            setPanelState = refresh;
+            return ReaderSettingsTheme(
               preset: _displayPreset,
-              title: '三模式颜色与背景',
-              closeTooltip: '关闭颜色',
-              scrollKey: const ValueKey('reader-full-colors'),
-              onClose: _flushAll,
-              children: [
-                ReaderStyleColors(
-                  value: value,
-                  backgroundLocked: _backgroundLocked,
-                  onOpenGallery: (mode) => _openGallery(
-                    modeSuffix: mode,
-                    refresh: () => refresh(() {}),
+              child: ReaderSettingsSheetFrame(
+                preset: _displayPreset,
+                title: '三模式颜色与背景',
+                closeTooltip: '关闭颜色',
+                transparent: adjusting,
+                scrollKey: const ValueKey('reader-full-colors'),
+                onClose: _flushAll,
+                children: [
+                  Visibility(
+                    visible: !adjusting,
+                    maintainSize: true,
+                    maintainAnimation: true,
+                    maintainState: true,
+                    child: ReaderStyleColors(
+                      value: value,
+                      backgroundLocked: _backgroundLocked,
+                      onOpenGallery: (mode) => _openGallery(
+                        modeSuffix: mode,
+                        refresh: () {
+                          if (canRefresh()) refresh(() {});
+                        },
+                      ),
+                      onChanged: (next) {
+                        if (!canRefresh()) return;
+                        _apply(next);
+                        pulseAdjusting();
+                      },
+                    ),
                   ),
-                  onChanged: (next) {
-                    _apply(next);
-                    refresh(() {});
-                  },
-                ),
-              ],
-            ),
-          ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
+    pulseTimer?.cancel();
+    panelOpen = false;
+    if (_alive) _flushAll();
+    if (adjusting) {
+      adjusting = false;
+      _childPreview(token, false);
+    }
   }
 
   Widget _slider({
@@ -1212,6 +1535,7 @@ class _ReaderAppearanceSheetState
         nativeEpub: widget.nativeEpub,
         value: value,
         onChanged: _apply,
+        onNumericAdjust: (id) => _pulseAdjust(ValueKey('$id-numeric')),
         backgroundLocked: _backgroundLocked,
         category: category,
         onPickTitleFont: widget.onPickFont,
@@ -1231,11 +1555,21 @@ class _ReaderAppearanceSheetState
       showListeningSource: widget.onListeningSource != null,
       category: category,
       embedded: true,
+      onEmbeddedAdjust: (key) {
+        if (!mounted) return;
+        setState(() => _embeddedAdjustKey = key);
+        if (key != null) {
+          _preview(key, true);
+        } else if (_activeAdjustment != null) {
+          _preview(_activeAdjustment!, false);
+        }
+      },
       onAction: (action) => _close(switch (action) {
         ReaderMoreSettingsResult.textReplacement => widget.onTextReplacement,
         ReaderMoreSettingsResult.listeningSource => widget.onListeningSource,
       }),
     ),
+    _embeddedAdjustKey,
   );
 
   List<Widget> _items(BuildContext context) => switch (_category) {
@@ -1263,7 +1597,7 @@ class _ReaderAppearanceSheetState
       _typography(ReaderTypographyCategory.font),
     ],
     'paragraph' => [
-      _adjustment(_spacingRow()),
+      _adjustment(_spacingRow(), const ValueKey('reader-spacing')),
       _typography(ReaderTypographyCategory.paragraph),
     ],
     'page' => [
@@ -1294,11 +1628,13 @@ class _ReaderAppearanceSheetState
       ),
       if (!_backgroundLocked && !_displayPreset.isEink)
         _adjustment(ReaderTextureGallery(value: value, onChanged: _apply)),
-      ReaderStyleColors(
-        value: value,
-        backgroundLocked: _backgroundLocked,
-        onChanged: _apply,
-        onOpenGallery: (mode) => _openGallery(modeSuffix: mode),
+      _adjustment(
+        ReaderStyleColors(
+          value: value,
+          backgroundLocked: _backgroundLocked,
+          onChanged: _apply,
+          onOpenGallery: (mode) => _openGallery(modeSuffix: mode),
+        ),
       ),
       if (value.useCustomImage && !_backgroundLocked) _customImageSettings(),
       if (_backgroundLocked)
@@ -1317,13 +1653,13 @@ class _ReaderAppearanceSheetState
     ],
     'turn' => [
       _adjustment(ReaderTurnSettings(value: value, onChanged: _apply)),
-      _autoTurn(),
+      _adjustment(_autoTurn()),
       _behavior(ReaderBehaviorCategory.turn),
     ],
     'listening' => [_behavior(ReaderBehaviorCategory.listening)],
     _ => [
       _adjustment(ReaderTurnSettings(value: value, onChanged: _apply)),
-      _autoTurn(),
+      _adjustment(_autoTurn()),
       _behavior(ReaderBehaviorCategory.operations),
     ],
   };
@@ -1353,7 +1689,7 @@ class _ReaderAppearanceSheetState
                 key: ValueKey('reader-settings-scroll-${_category ?? 'grid'}'),
                 primary: false,
                 // Freeze scrolling as well as layout while a value owns the pointer.
-                physics: _activeAdjustment == null
+                physics: _adjustActiveKey == null
                     ? null
                     : const NeverScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
@@ -1364,7 +1700,7 @@ class _ReaderAppearanceSheetState
                         children: _items(context),
                       )
                     : ReaderPanelSections(
-                        transparent: _activeAdjustment != null,
+                        transparent: _panelSeeThrough,
                         children: _items(context),
                       ),
               );
@@ -1458,7 +1794,7 @@ class _ReaderAppearanceSheetState
                 decoration: ReaderPanelStyle.of(
                   context,
                   preset,
-                ).decoration(transparent: _activeAdjustment != null),
+                ).decoration(transparent: _panelSeeThrough),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxHeight: media.size.height * .82,
@@ -1621,20 +1957,23 @@ class _ReaderAppearanceSheetState
                 (value.paddingRight - option.$5).abs() < .001 &&
                 (value.paddingTop - option.$6).abs() < .001 &&
                 (value.paddingBottom - option.$6).abs() < .001,
-            onTap: () => _apply(
-              value.copyWith(
-                lineHeight: option.$3,
-                paragraphSpacing: option.$4,
-                horizontalPadding: option.$5,
-                verticalPadding: option.$6,
-                style: value.style.update({
-                  'paddingLeft': option.$5,
-                  'paddingRight': option.$5,
-                  'paddingTop': option.$6,
-                  'paddingBottom': option.$6,
-                }),
-              ),
-            ),
+            onTap: () {
+              _apply(
+                value.copyWith(
+                  lineHeight: option.$3,
+                  paragraphSpacing: option.$4,
+                  horizontalPadding: option.$5,
+                  verticalPadding: option.$6,
+                  style: value.style.update({
+                    'paddingLeft': option.$5,
+                    'paddingRight': option.$5,
+                    'paddingTop': option.$6,
+                    'paddingBottom': option.$6,
+                  }),
+                ),
+              );
+              _pulseAdjust(const ValueKey('reader-spacing'));
+            },
           ),
       ],
     ),

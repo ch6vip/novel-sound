@@ -79,8 +79,27 @@ internal fun readerEpubTimeout(handler: Handler, web: View, delay: Long, action:
 
 private class ReaderEpubFactory(private val context: Context, private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
-    override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
-        ReaderEpubView(context, messenger, viewId, args as? Map<*, *> ?: emptyMap<Any, Any>())
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        val params = args as? Map<*, *> ?: emptyMap<Any, Any>()
+        return try {
+            if (params["fluxPath"] != null) ReaderFluxView(context, messenger, viewId, params)
+            else ReaderEpubView(context, messenger, viewId, params)
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError) throw failure
+            // AndroidView creation errors bypass the per-view channel. Return a
+            // valid placeholder so even a missing WebView provider can fall back.
+            object : PlatformView {
+                private val placeholder = View(context)
+                private val channel = MethodChannel(messenger, "fqapp/reader_epub/$viewId").apply {
+                    setMethodCallHandler { _, result ->
+                        result.error("UNAVAILABLE", "阅读引擎初始化失败", null)
+                    }
+                }
+                override fun getView() = placeholder
+                override fun dispose() = channel.setMethodCallHandler(null)
+            }
+        }
+    }
 }
 
 /** Keep Chromium's native selection handles, with its actions owned by Flutter. */
