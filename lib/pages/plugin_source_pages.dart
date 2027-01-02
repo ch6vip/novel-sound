@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/app_refresh_indicator.dart';
+import '../widgets/volume_paging_region.dart';
 import '../services/app_style_tokens.dart';
 import '../models/search_scope.dart';
 import '../services/search_scope_store.dart';
@@ -724,6 +725,16 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
           );
         },
       );
+      // The channel can replace the list without rebuilding HomePage.
+      // Dispose the key binding together with the results.
+      final controller = widget.scrollController;
+      if (controller != null) {
+        content = VolumePagingRegion(
+          controller: controller,
+          obscuredExtent: MediaQuery.paddingOf(context).bottom,
+          child: content,
+        );
+      }
     }
 
     return Column(

@@ -714,16 +714,10 @@ class _HomePageState extends ConsumerState<HomePage> {
                                   DesktopShellScope.hasFrameOf(context));
                           return EinkScrollArea(
                             bottomInset: homeBottomClearance(context),
-                            child: VolumePagingRegion(
-                              controller: _scrollFor(-2),
-                              obscuredExtent: MediaQuery.paddingOf(
-                                context,
-                              ).bottom,
-                              child: PluginSourceHomeBody(
-                                plugin: effectivePlugin,
-                                scrollController: _scrollFor(-2),
-                                hasHomeToolbar: hasToolbar,
-                              ),
+                            child: PluginSourceHomeBody(
+                              plugin: effectivePlugin,
+                              scrollController: _scrollFor(-2),
+                              hasHomeToolbar: hasToolbar,
                             ),
                           );
                         }
