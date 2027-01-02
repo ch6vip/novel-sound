@@ -21,10 +21,12 @@ jobs:
         run: |
           set -euo pipefail
           devices=$(adb devices | awk 'NR > 1 && NF {print $1, $2}')
-          if [[ ! "$devices" =~ ^emulator-[0-9]+[[:space:]]device$ ]]; then
+          if [[ ! "$devices" =~ ^(emulator-[0-9]+)[[:space:]]device$ ]]; then
             echo "::error::Connect exactly one dedicated, online Android emulator."
             exit 1
           fi
+          # Both adb and connectedDebugAndroidTest honor ANDROID_SERIAL.
+          export ANDROID_SERIAL="${BASH_REMATCH[1]}"
           for property in sys.boot_completed:1 ro.build.version.sdk:35 ro.product.cpu.abi:x86_64 ro.build.type:userdebug; do
             value=$(adb shell getprop "${property%:*}" | tr -d '\r')
             if [[ "$value" != "${property#*:}" ]]; then
@@ -33,6 +35,7 @@ jobs:
             fi
           done
           adb shell su 0 id | grep -q 'uid=0'
+          printf 'ANDROID_SERIAL=%s\n' "$ANDROID_SERIAL" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
